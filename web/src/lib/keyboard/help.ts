@@ -7,14 +7,14 @@
  * row (``shortcuts``).
  */
 import type { OS } from '@/hooks/use-platform'
-import { APP_SHORTCUTS, NEXT_DOCK_TAB_CHORD, PREV_DOCK_TAB_CHORD, chordOf, dockTabStepKeys, promptStepKeys, type AppShortcutName } from '@/lib/app-shortcuts'
+import { APP_SHORTCUTS, NEXT_DOCK_TAB_CHORD, PLUGIN_PANEL_SHORTCUTS, PREV_DOCK_TAB_CHORD, chordOf, dockTabStepKeys, promptStepKeys, type AppShortcutName } from '@/lib/app-shortcuts'
 import { NEXT_REGION_CHORD, PREV_REGION_CHORD } from '@/lib/focus-regions'
 import { isPrimaryModifierOS } from '@/lib/keyboard-shortcut'
 
 import { formatChord, type KeyChord } from './chord'
 import { HISTORY_ALT_BACK, HISTORY_ALT_FORWARD, usesAltArrowHistory } from './history-keys'
 
-export interface ShortcutHelpEntry {
+interface ShortcutHelpEntry {
   label: string
   keys: string[]
   /** The APP_SHORTCUTS entries this row names. */
@@ -32,7 +32,8 @@ export interface ShortcutHelpOptions {
 }
 
 export function shortcutHelp(os: OS, { desktopApp = false }: ShortcutHelpOptions = {}): ShortcutHelpGroup[] {
-  const app = (name: AppShortcutName, label: string): ShortcutHelpEntry => ({ label, keys: [formatChord(chordOf(APP_SHORTCUTS[name]), os)], shortcuts: [name] })
+  // A shortcut the user unbound shows with no key.
+  const app = (name: AppShortcutName, label: string): ShortcutHelpEntry => ({ label, keys: APP_SHORTCUTS[name].unbound ? [] : [formatChord(chordOf(APP_SHORTCUTS[name]), os)], shortcuts: [name] })
   const keys = (label: string, ...chords: KeyChord[]): ShortcutHelpEntry => ({ label, keys: chords.map((chord) => formatChord(chord, os)) })
   // iPadOS with a keyboard follows macOS: ⌘ is its primary modifier too.
   const mac = isPrimaryModifierOS(os)
@@ -74,6 +75,7 @@ export function shortcutHelp(os: OS, { desktopApp = false }: ShortcutHelpOptions
         keys('Queue until done', { key: 'Enter', alt: true }),
         keys('Stop the run (press twice)', { key: 'Escape' }),
         app('sessionSettings', 'Model and thinking'),
+        app('runThinking', 'Thinking level'),
         app('focusChat', 'Focus the message input'),
         keys('Earlier and later sent messages', { key: 'ArrowUp' }, { key: 'ArrowDown' }),
         keys('Previous prompt', promptKeys.previous),
@@ -87,6 +89,13 @@ export function shortcutHelp(os: OS, { desktopApp = false }: ShortcutHelpOptions
         app('workspaceFiles', 'Show or hide the canvas'),
         app('maximizeDock', 'Maximize the canvas'),
         app('openGit', 'Open Changes'),
+        app('openHistory', 'Open History'),
+        app('openSideQuestions', 'Open Side questions'),
+        app('openAutomations', 'Open Automations'),
+        app('openUsage', 'Open Usage'),
+        app('openPreview', 'Open Preview'),
+        app('openTerminal', 'Open Terminal'),
+        ...PLUGIN_PANEL_SHORTCUTS.map((name, index) => app(name, `Open plugin panel ${index + 1}`)),
         app('newTab', appOnly('New tab')),
         {
           ...keys(appOnly('Tab 1 to 8, and the last'), chordOf(APP_SHORTCUTS.dockTab1), chordOf(APP_SHORTCUTS.dockTab9)),
@@ -111,6 +120,7 @@ export function shortcutHelp(os: OS, { desktopApp = false }: ShortcutHelpOptions
       title: 'Moving around',
       entries: [
         app('nextNeedsYou', 'Next session that needs you'),
+        app('dashboardToggle', 'Dashboard and the last session'),
         keys('Next and previous area', NEXT_REGION_CHORD, PREV_REGION_CHORD),
         keys('Next and previous control', { key: 'Tab' }, { key: 'Tab', shift: true }),
         keys('Previous and next sidebar row', { key: 'ArrowUp' }, { key: 'ArrowDown' }),

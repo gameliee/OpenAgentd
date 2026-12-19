@@ -1,15 +1,17 @@
 //! OpenAI Codex (ChatGPT subscription): chat, OAuth, catalog and usage.
 
+pub mod callback;
+
 use crate::oauth::TokenSlot;
 use crate::openai::{shared_client, CodexTurn, CompletionsDialect, Flavor, OpenAiProvider};
 use crate::plugin::*;
 use crate::types::*;
 use appv3_core::{settings, VERSION};
+use callback::{serve_callback, Callback};
 use serde_json::{json, Map, Value};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
-use tokio::io::AsyncReadExt;
 
 pub const CLIENT_ID: &str = "app_EMoamEEZ73f0CkXaXp7hrann";
 pub const ISSUER: &str = "https://auth.openai.com";
@@ -188,14 +190,14 @@ pub fn extract_account_id(tokens: &Map<String, Value>) -> Option<String> {
 pub async fn load_token(slot: &TokenSlot) -> Result<(String, Option<String>), String> {
     let path = slot;
     let Some(mut auth) = CodexAuth::load(path) else {
-        return Err("ChatGPT (Codex) is not signed in. Sign in under Settings → Models, or run `agentd auth codex`.".into());
+        return Err("ChatGPT (Codex) is not signed in. Sign in under Settings → Model providers, or run `agentd auth codex`.".into());
     };
     if auth.is_expired() {
         tracing::info!("codex_token_expired refreshing");
         auth = auth
             .refresh(path)
             .await
-            .map_err(|e| format!("The ChatGPT (Codex) sign-in could not be renewed: {e}. Sign in again under Settings → Models, or run `agentd auth codex`."))?;
+            .map_err(|e| format!("The ChatGPT (Codex) sign-in could not be renewed: {e}. Sign in again under Settings → Model providers, or run `agentd auth codex`."))?;
     }
     Ok((auth.access_token, auth.account_id))
 }
@@ -278,7 +280,8 @@ async fn fetch_catalog() -> Option<Value> {
         }
         let mut req = shared_client()
             .get(MODELS_URL)
-            .query(&[("client_version", "1.0.0")])
+            // The backend lists a model only to a client at least its minimal_client_version; "1.0.0" hid gpt-6.3-astra, so ask as a client newer than any model.
+            .query(&[("client_version", "999.0.0")])
             .header("Authorization", format!("Bearer {}", auth.access_token))
             .header("Content-Type", "application/json")
             .header("User-Agent", user_agent())
@@ -651,8 +654,8 @@ fn reset_redeemed(slot: &TokenSlot) {
 
 static CLI_FAILURE_REPORTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
-/// Whether a CLI-mode login already printed its `failed` message (v2 then
-/// calls `sys.exit(1)` / re-raises), so the CLI need not print the error.
+/// Whether a CLI-mode login already printed its `failed` message, so the CLI
+/// need not print the error.
 pub fn cli_failure_reported() -> bool {
     CLI_FAILURE_REPORTED.load(std::sync::atomic::Ordering::SeqCst)
 }
@@ -711,62 +714,6 @@ pub fn open_browser(url: &str) {
     let _ = appv3_core::proctree::hide_window_std(&mut std::process::Command::new(cmd)).arg(url).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).spawn();
 }
 
-enum Callback {
-    Code(String),
-    Error(String),
-}
-
-pub async fn read_request_target(sock: &mut tokio::net::TcpStream) -> String {
-    let mut buf = vec![0u8; 16384];
-    let mut n = 0;
-    loop {
-        match sock.read(&mut buf[n..]).await {
-            Ok(0) | Err(_) => break,
-            Ok(k) => {
-                n += k;
-                if buf[..n].windows(4).any(|w| w == b"\r\n\r\n") || n == buf.len() {
-                    break;
-                }
-            }
-        }
-    }
-    let req = String::from_utf8_lossy(&buf[..n]).to_string();
-    req.lines().next().and_then(|l| l.split_whitespace().nth(1)).unwrap_or("/").to_string()
-}
-
-async fn serve_callback(listener: tokio::net::TcpListener, state: String) -> Callback {
-    use crate::plugin::write_response;
-    loop {
-        let Ok((mut sock, _)) = listener.accept().await else { continue };
-        let target = read_request_target(&mut sock).await;
-        let no_frag = target.split_once('#').map(|(a, _)| a).unwrap_or(&target).to_string();
-        let (path, query) = no_frag.split_once('?').map(|(p, q)| (p.to_string(), q.to_string())).unwrap_or((no_frag.clone(), String::new()));
-        if path != "/auth/callback" {
-            write_response(&mut sock, 404, "Not Found", None).await;
-            continue;
-        }
-        let qs = parse_qs(&query);
-        let error = qs_first(&qs, "error");
-        if !error.is_empty() {
-            write_response(&mut sock, 200, "OK", Some("<h1>Authorization failed</h1><p>You can close this window.</p>".into())).await;
-            return Callback::Error(error);
-        }
-        let code = qs_first(&qs, "code");
-        if code.is_empty() || qs_first(&qs, "state") != state {
-            write_response(&mut sock, 400, "Bad Request", None).await;
-            return Callback::Error("invalid_state_or_missing_code".into());
-        }
-        write_response(
-            &mut sock,
-            200,
-            "OK",
-            Some("<h1>Authorization successful</h1><p>You can close this window and return to the terminal.</p><script>setTimeout(()=>window.close(),2000)</script>".into()),
-        )
-        .await;
-        return Callback::Code(code);
-    }
-}
-
 async fn exchange_json(url: &str, form: &[(&str, &str)]) -> Result<Map<String, Value>, String> {
     let _ = url;
     token_request(form).await.map_err(|e| match e {
@@ -783,8 +730,8 @@ fn save_tokens(tokens: &Map<String, Value>, slot: &mut TokenSlot, sink: Option<&
     say(
         sink,
         "success",
-        &format!("Saved to {}{suffix}. Use model: codex:gpt-5.4", slot.display()),
-        json!({"credential_id": slot.credential_id, "account_label": slot.label(), "account_id": account_id.unwrap_or_default(), "suggested_model": "codex:gpt-5.4"}),
+        &format!("Saved to {}{suffix}. Use model: codex:gpt-6-luna", slot.display()),
+        json!({"credential_id": slot.credential_id, "account_label": slot.label(), "account_id": account_id.unwrap_or_default(), "suggested_model": "codex:gpt-6-luna"}),
     );
     Ok(())
 }
@@ -912,16 +859,16 @@ mod tests {
     #[test]
     fn overlay_matches_v2_rules() {
         let data = json!({"models": [
-            {"slug": "gpt-5.4", "context_window": 272000},
+            {"slug": "gpt-6-luna", "context_window": 272000},
             {"slug": "GPT-X", "max_context_window": 1000, "effective_context_window_percent": 50},
             {"slug": "bad", "context_window": true},
             {"slug": "pct", "context_window": 100, "effective_context_window_percent": 0},
         ]});
         let o = model_registry_overlay(Some(&data));
-        assert_eq!(o["codex:gpt-5.4"]["limits"]["max_input_tokens"], 258400);
+        assert_eq!(o["codex:gpt-6-luna"]["limits"]["max_input_tokens"], 258400);
         assert_eq!(o["codex:gpt-x"]["limits"]["max_input_tokens"], 500);
         assert!(!o.contains_key("codex:bad") && !o.contains_key("codex:pct"));
-        assert_eq!(model_ids(Some(&data)), vec!["GPT-X", "bad", "gpt-5.4", "pct"]);
+        assert_eq!(model_ids(Some(&data)), vec!["GPT-X", "bad", "gpt-6-luna", "pct"]);
     }
 
     #[test]

@@ -1,8 +1,9 @@
 //! `plugins.json`: which plugins the user turned off.
 //!
-//! `{config_dir}/plugins.json` is `{"disabled": ["name", …]}`. Reading is
-//! forgiving (a missing or broken file means nothing is disabled); writing
-//! is atomic.
+//! `{config_dir}/plugins.json` is `{"schema_version": 1, "disabled": ["name", …]}`
+//! (`appv3_core::schema_version`). Reading is forgiving (a missing or broken
+//! file means nothing is disabled; a file from a newer OpenAgentd is not
+//! read and not overwritten); writing is atomic.
 
 use std::collections::BTreeSet;
 use std::fs;
@@ -14,6 +15,26 @@ use serde_json::{Map, Value};
 
 /// The file in the config dir that lists the disabled plugins.
 pub const STATE_FILE: &str = "plugins.json";
+
+/// `plugins.json`'s format version. This crate sits beside `appv3_core` in
+/// the layer order, so it applies the same rule (`appv3_core::schema_version`)
+/// itself: missing is 1, newer is refused. Add migrations in [`upgrade`].
+pub const SCHEMA_VERSION: u64 = 1;
+
+fn upgrade(document: &mut Map<String, Value>) -> Result<(), String> {
+    match document.get("schema_version") {
+        None | Some(Value::Null) => {}
+        Some(v) => match v.as_u64() {
+            Some(n) if (1..=SCHEMA_VERSION).contains(&n) => {}
+            Some(n) if n > SCHEMA_VERSION => {
+                return Err(format!("{STATE_FILE} was written by a newer OpenAgentd (schema_version {n}; this one reads up to {SCHEMA_VERSION}). Update OpenAgentd."))
+            }
+            _ => return Err(format!("{STATE_FILE}: schema_version must be a whole number from 1, not {v}")),
+        },
+    }
+    document.insert("schema_version".into(), Value::from(SCHEMA_VERSION));
+    Ok(())
+}
 
 /// Serialises writers in this process, so two `set_enabled` calls cannot
 /// lose each other's change. The rename makes each write atomic on disk.
@@ -33,7 +54,13 @@ pub fn disabled(config_dir: &Path) -> BTreeSet<String> {
         }
     };
     match serde_json::from_slice::<Value>(&bytes) {
-        Ok(document) => names(document.get("disabled")),
+        Ok(mut document) => match document.as_object_mut().map_or(Ok(()), upgrade) {
+            Ok(()) => names(document.get("disabled")),
+            Err(e) => {
+                tracing::warn!(path = %path.display(), error = %e, "the plugin state file cannot be read; no plugin is disabled");
+                BTreeSet::new()
+            }
+        },
         Err(e) => {
             tracing::warn!(path = %path.display(), error = %e, "the plugin state file is not valid JSON; no plugin is disabled");
             BTreeSet::new()
@@ -42,7 +69,7 @@ pub fn disabled(config_dir: &Path) -> BTreeSet<String> {
 }
 
 /// Enables or disables the plugin `name` and writes `plugins.json`
-/// atomically (a temporary file, then a rename), creating `config_dir` if
+/// atomically and durably (a synced temporary file, a rename, a synced directory), creating `config_dir` if
 /// needed. Other keys in an existing file are kept; an invalid file is
 /// replaced.
 pub fn set_enabled(config_dir: &Path, name: &str, enabled: bool) -> io::Result<()> {
@@ -57,6 +84,8 @@ pub fn set_enabled(config_dir: &Path, name: &str, enabled: bool) -> io::Result<(
         Some(Value::Object(map)) => map,
         _ => Map::new(),
     };
+    // A newer format is left alone rather than rewritten in an older one.
+    upgrade(&mut document).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
     let mut set = names(document.get("disabled"));
     if enabled {
         set.remove(name);
@@ -83,6 +112,19 @@ fn write_atomic(path: &Path, data: &[u8]) -> io::Result<()> {
     let result = result.and_then(|()| fs::rename(&temporary, path));
     if result.is_err() {
         let _ = fs::remove_file(&temporary);
+    } else if let Some(dir) = path.parent() {
+        sync_dir(dir);
     }
     result
+}
+
+/// Best-effort fsync of a directory, making a rename in it durable. Windows
+/// cannot open directories for this (and NTFS journals renames).
+fn sync_dir(dir: &Path) {
+    #[cfg(unix)]
+    if let Ok(d) = fs::File::open(dir) {
+        let _ = d.sync_all();
+    }
+    #[cfg(not(unix))]
+    let _ = dir;
 }

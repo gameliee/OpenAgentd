@@ -1,10 +1,11 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { invoke } from '@tauri-apps/api/core'
-import { listen } from '@tauri-apps/api/event'
 import { Plug, RefreshCw, WifiOff } from 'lucide-react'
 import { Wordmark } from '@/components/brand/Logo'
-import { ProviderCard, ProviderSkeleton } from './ProviderCard'
+import { useShellEvent } from '@/hooks/use-shell-event'
+import { ProviderGroupView, ProviderSkeleton } from './ProviderList'
 import { ServerPicker } from './ServerPicker'
+import { groupProviders } from './providerGroups'
 import { TRAY_STATUS_LABEL, failureReason, providerView, trayStatus } from './providerView'
 import { ariaShortcut, holdsShortcutModifier, shortcutLabel } from './shortcuts'
 import { type TrayServerOption, type TrayUsageResult, formatCheckedAt } from './usage'
@@ -42,29 +43,36 @@ function optionName(option: TrayServerOption): string {
   return option.id === AUTO_SERVER ? option.detail ?? option.name : option.name
 }
 
-/** Listen to a shell event; the cleanup also works if it runs before `listen` resolves. */
-function useShellEvent(event: string, onEvent: () => void) {
-  useEffect(() => {
-    let cancelled = false
-    let unlisten: (() => void) | undefined
-    void (async () => {
-      const stop = await listen(event, onEvent)
-      if (cancelled) stop()
-      else unlisten = stop
-    })()
+/**
+ * A ref for the scrolling list that marks it ``data-more`` while more is
+ * below, for the fade at its bottom edge. It watches the list and its body:
+ * unfolding an account grows the body without resizing a full list.
+ */
+function useMoreBelow() {
+  return useCallback((list: HTMLDivElement | null) => {
+    if (!list) return
+    const update = () => list.toggleAttribute('data-more', list.scrollTop + list.clientHeight < list.scrollHeight - 1)
+    update()
+    list.addEventListener('scroll', update, { passive: true })
+    const observer = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(update)
+    observer?.observe(list)
+    if (list.firstElementChild) observer?.observe(list.firstElementChild)
     return () => {
-      cancelled = true
-      unlisten?.()
+      list.removeEventListener('scroll', update)
+      observer?.disconnect()
     }
-  }, [event, onEvent])
+  }, [])
 }
 
 export function TrayPopup() {
   const [selectedServer, setSelectedServer] = useState(AUTO_SERVER)
   const [menuOpen, setMenuOpen] = useState(false)
   const [activeOption, setActiveOption] = useState(0)
+  /** Unfolded accounts, kept for as long as the popup runs. */
+  const [openAccounts, setOpenAccounts] = useState<ReadonlySet<string>>(() => new Set())
   const [, setClock] = useState(0)
   const rootRef = useRef<HTMLDivElement>(null)
+  const listRef = useMoreBelow()
   /** The server to read, for `load`, which must not change with it (one read per pick). */
   const selectedRef = useRef(AUTO_SERVER)
   // The reading and the read on its way (tray-reading-state). A ref, so
@@ -253,10 +261,20 @@ export function TrayPopup() {
   const noServer = status === 'no-server'
   const serverLabel = switchingTo ?? result?.server_name
   const serverName = serverLabel ?? 'the server'
-  const views = summary?.items.map((item) => providerView(item)) ?? []
+  const groups = groupProviders(summary?.items.map((item) => providerView(item)) ?? [])
   /** "checked 2m ago", for the middle of a line. */
   const checkedAge = summary ? formatCheckedAt(summary.checked_at)?.replace(/^C/, 'c') : null
   const manage = () => runAction('usage_manage')
+  const toggleAccount = (key: string) => setOpenAccounts((open) => {
+    const next = new Set(open)
+    if (!next.delete(key)) next.add(key)
+    return next
+  })
+  const refreshButton = (
+    <button type="button" className="icon-btn" onClick={refresh} disabled={refreshing} aria-label="Refresh usage limits" aria-keyshortcuts={ariaShortcut('r')}>
+      <RefreshCw size={14} strokeWidth={2} className={refreshing ? 'spin' : undefined} aria-hidden="true" />
+    </button>
+  )
 
   return (
     <div ref={rootRef} className="tray" data-entering="">
@@ -264,7 +282,18 @@ export function TrayPopup() {
         <span className="brand">
           <Wordmark height={14} title="OpenAgentd" />
         </span>
-        {!noServer && serverLabel && <span className="head-server">{serverLabel}</span>}
+        {!noServer && (servers.length > 1 ? (
+          <ServerPicker
+            servers={servers}
+            selected={selectedServer}
+            label={serverLabel ?? '…'}
+            open={menuOpen}
+            active={activeOption}
+            onOpenChange={openMenu}
+            onActiveChange={setActiveOption}
+            onChoose={chooseServer}
+          />
+        ) : serverLabel && <span className="head-server">{serverLabel}</span>)}
       </header>
 
       {noServer ? (
@@ -279,26 +308,6 @@ export function TrayPopup() {
         </div>
       ) : (
         <>
-          <div className="toolbar">
-            <span className="toolbar-label">Usage limits</span>
-            <span className="status" data-tone={status}>{TRAY_STATUS_LABEL[status]}</span>
-            <span className="toolbar-controls">
-              <ServerPicker
-                servers={servers}
-                selected={selectedServer}
-                label={serverLabel ?? '…'}
-                open={menuOpen}
-                active={activeOption}
-                onOpenChange={openMenu}
-                onActiveChange={setActiveOption}
-                onChoose={chooseServer}
-              />
-              <button type="button" className="icon-btn" onClick={refresh} disabled={refreshing} aria-label="Refresh usage limits" aria-keyshortcuts={ariaShortcut('r')}>
-                <RefreshCw size={14} strokeWidth={2} className={refreshing ? 'spin' : undefined} aria-hidden="true" />
-              </button>
-            </span>
-          </div>
-
           {status === 'loading' ? (
             <ProviderSkeleton />
           ) : status === 'offline' ? (
@@ -308,7 +317,7 @@ export function TrayPopup() {
               <p className="blank-text">{failureReason(failed)}</p>
               <button type="button" className="small-btn" onClick={refresh} disabled={refreshing}>Retry</button>
             </div>
-          ) : views.length === 0 ? (
+          ) : groups.length === 0 ? (
             <div className="blank">
               <Plug size={20} strokeWidth={1.8} aria-hidden="true" />
               <p className="blank-title">No providers connected</p>
@@ -316,8 +325,12 @@ export function TrayPopup() {
               <button type="button" className="small-btn" onClick={manage}>Open Models</button>
             </div>
           ) : (
-            <div className="list">
-              {views.map((view) => <ProviderCard key={view.key} view={view} onManage={manage} />)}
+            <div ref={listRef} className="list" role="region" aria-label="Usage limits">
+              <div className="list-body">
+                {groups.map((group) => (
+                  <ProviderGroupView key={group.key} group={group} openAccounts={openAccounts} onToggleAccount={toggleAccount} onManage={manage} />
+                ))}
+              </div>
             </div>
           )}
 
@@ -334,7 +347,10 @@ export function TrayPopup() {
               <button type="button" className="small-btn" onClick={refresh} disabled={refreshing}>Retry</button>
             </div>
           ) : (
-            <p className="foot">{formatCheckedAt(summary.checked_at) ?? 'Not checked yet'}</p>
+            <div className="foot">
+              <span>{formatCheckedAt(summary.checked_at) ?? 'Not checked yet'}</span>
+              {refreshButton}
+            </div>
           ))}
         </>
       )}

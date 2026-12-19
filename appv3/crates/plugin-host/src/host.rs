@@ -10,15 +10,47 @@ use std::cell::{Cell, OnceCell, RefCell};
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::rc::Rc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+/// A plugin's `fetch` reads at most this much of a response; more is an error.
+const MAX_FETCH_BODY: usize = 64 * 1024 * 1024;
+/// A `fetch` without its own `timeoutMs` gives up after this long.
+const DEFAULT_FETCH_TIMEOUT: Duration = Duration::from_secs(120);
+/// A `run` keeps this much of each of stdout and stderr; the rest is dropped.
+const MAX_RUN_OUTPUT: usize = 16 * 1024 * 1024;
+/// A `run` without its own `timeoutMs` is stopped after this long.
+const DEFAULT_RUN_TIMEOUT: Duration = Duration::from_secs(600);
 
 /// A synchronous JSON → JSON function other crates expose to plugins
 /// (`native(name, arg)`).
 pub type NativeFn = Arc<dyn Fn(Value) -> Result<Value, String> + Send + Sync>;
 /// A Rust closure handed to one plugin call (`{"$oadCallback": id}` in the args).
 pub type CallbackFn = Arc<dyn Fn(Vec<Value>) -> Value + Send + Sync>;
+
+/// How many times this process read the system's root certificates.
+static NATIVE_ROOT_LOADS: AtomicUsize = AtomicUsize::new(0);
+
+/// The system's root certificates, read once per process: on macOS that
+/// reads the keychain and takes seconds, and every plugin's client needs
+/// them. A client given these trusts exactly what reqwest's own native
+/// roots would: the same certificates, without those rustls cannot parse,
+/// which reqwest skips too.
+fn native_roots() -> &'static [reqwest::Certificate] {
+    static ROOTS: OnceLock<Vec<reqwest::Certificate>> = OnceLock::new();
+    ROOTS.get_or_init(|| {
+        NATIVE_ROOT_LOADS.fetch_add(1, Ordering::Relaxed);
+        let mut probe = rustls::RootCertStore::empty();
+        rustls_native_certs::load_native_certs()
+            .certs
+            .into_iter()
+            .filter(|cert| probe.add(cert.clone()).is_ok())
+            .filter_map(|cert| reqwest::Certificate::from_der(&cert).ok())
+            .collect()
+    })
+}
 
 fn natives() -> &'static Mutex<HashMap<String, NativeFn>> {
     static N: OnceLock<Mutex<HashMap<String, NativeFn>>> = OnceLock::new();
@@ -96,12 +128,14 @@ pub struct HostState {
     pub plugin: String,
     /// What a plugin bundle's code may do; `None` = unrestricted (v1 plugins).
     policy: Option<Policy>,
-    /// Built on first `fetch`: loading the native root store costs ~100 ms, and
-    /// most plugins (tool hooks) never make a request.
+    /// Built on first `fetch`: most plugins (tool hooks) never make a request.
     client: OnceCell<reqwest::Client>,
     next_id: Cell<u64>,
     servers: RefCell<HashMap<u64, Rc<tokio::net::TcpListener>>>,
     conns: RefCell<HashMap<u64, tokio::net::TcpStream>>,
+    /// Calls the plugin's code can cancel (`signal` in `fetch`, `sleep` and
+    /// `subprocess.run`), by the id it gave the call.
+    ops: RefCell<HashMap<u64, Rc<tokio::sync::Notify>>>,
     pub regexes: RefCell<crate::re::Regexes>,
 }
 
@@ -114,6 +148,7 @@ impl HostState {
             next_id: Cell::new(1),
             servers: RefCell::default(),
             conns: RefCell::default(),
+            ops: RefCell::default(),
             regexes: RefCell::default(),
         })
     }
@@ -122,9 +157,23 @@ impl HostState {
         self.next_id.set(id + 1);
         id
     }
+    /// Wakes when the plugin cancels the call `arg` names (`opId`); `None` for
+    /// a call that cannot be cancelled. A cancel that came first is kept.
+    fn stop_of(&self, arg: &Value) -> Option<Rc<tokio::sync::Notify>> {
+        let id = arg.get("opId")?.as_u64()?;
+        Some(self.ops.borrow_mut().entry(id).or_default().clone())
+    }
     fn client(&self) -> &reqwest::Client {
         self.client.get_or_init(|| {
             let mut b = reqwest::Client::builder().pool_idle_timeout(Duration::from_secs(90));
+            // With none readable, reqwest reads them itself and says why it failed.
+            let roots = native_roots();
+            if !roots.is_empty() {
+                b = b.tls_built_in_native_certs(false);
+                for cert in roots {
+                    b = b.add_root_certificate(cert.clone());
+                }
+            }
             if let Some(p) = &self.policy {
                 b = b.redirect(p.redirect_policy());
             }
@@ -168,6 +217,12 @@ pub fn sync_call(st: &HostState, name: &str, arg: Value) -> NResult {
             other => other,
         })),
         "version" => Ok(json!(appv3_core::VERSION)),
+        "cancelOp" => {
+            if let Some(stop) = st.stop_of(&json!({ "opId": arg.get("id") })) {
+                stop.notify_one();
+            }
+            Ok(Value::Null)
+        }
         "randomHex" => {
             let n = arg.get("n").and_then(|x| x.as_u64()).unwrap_or(0) as usize;
             if n > 1 << 20 {
@@ -178,10 +233,7 @@ pub fn sync_call(st: &HostState, name: &str, arg: Value) -> NResult {
             Ok(json!(hex::encode(b)))
         }
         "uuid" => Ok(json!(if arg.get("version").and_then(|x| x.as_i64()) == Some(7) { uuid::Uuid::now_v7() } else { uuid::Uuid::new_v4() }.to_string())),
-        "sha256" => {
-            use sha2::Digest;
-            Ok(json!(hex::encode(sha2::Sha256::digest(bytes_arg(&arg)?))))
-        }
+        "sha256" => Ok(json!(appv3_core::digest::sha256_hex(bytes_arg(&arg)?))),
         "base64Encode" => {
             let b = bytes_arg(&arg)?;
             let url = arg.get("url").and_then(|x| x.as_bool()).unwrap_or(false);
@@ -338,17 +390,37 @@ pub fn sync_call(st: &HostState, name: &str, arg: Value) -> NResult {
 }
 
 pub async fn async_call(st: Rc<HostState>, name: &str, arg: Value) -> NResult {
+    let result = async_native(&st, name, &arg).await;
+    if let Some(id) = arg.get("opId").and_then(Value::as_u64) {
+        st.ops.borrow_mut().remove(&id);
+    }
+    result
+}
+
+/// Runs `work` until the plugin cancels the call `arg` names.
+async fn until_cancelled(st: &HostState, arg: &Value, work: impl std::future::Future<Output = NResult>) -> NResult {
+    let Some(stop) = st.stop_of(arg) else { return work.await };
+    tokio::select! {
+        r = work => r,
+        _ = stop.notified() => Err(NativeError::error("cancelled")),
+    }
+}
+
+async fn async_native(st: &Rc<HostState>, name: &str, arg: &Value) -> NResult {
     match name {
         "sleep" => {
             let ms = arg.get("ms").and_then(|x| x.as_f64()).unwrap_or(0.0).max(0.0);
-            tokio::time::sleep(Duration::from_secs_f64(ms / 1000.0)).await;
-            Ok(Value::Null)
+            until_cancelled(st, arg, async {
+                tokio::time::sleep(Duration::from_secs_f64(ms / 1000.0)).await;
+                Ok(Value::Null)
+            })
+            .await
         }
-        "fetch" => fetch(&st, &arg).await,
-        "credentialsGet" => credentials_get(&st, &arg).await,
-        "run" => run(&st, &arg).await,
+        "fetch" => until_cancelled(st, arg, fetch(st, arg)).await,
+        "credentialsGet" => credentials_get(st, arg).await,
+        "run" => run(st, arg).await,
         "listen" => {
-            let host = s(&arg, "host").to_string();
+            let host = s(arg, "host").to_string();
             if let Some(p) = &st.policy {
                 p.check_listen(&host)?;
             }
@@ -359,14 +431,14 @@ pub async fn async_call(st: Rc<HostState>, name: &str, arg: Value) -> NResult {
             st.servers.borrow_mut().insert(id, Rc::new(l));
             Ok(json!({"id": id, "port": port}))
         }
-        "accept" => accept(&st, &arg).await,
+        "accept" => accept(st, arg).await,
         "respond" => {
             let conn = arg.get("conn").and_then(|x| x.as_u64()).unwrap_or(0);
             let Some(mut sock) = st.conns.borrow_mut().remove(&conn) else {
                 return Err(NativeError::error("connection already answered"));
             };
             let status = arg.get("status").and_then(|x| x.as_u64()).unwrap_or(200);
-            let mut head = format!("HTTP/1.0 {status} {}\r\nServer: openagentd\r\nDate: {}\r\n", s(&arg, "reason"), chrono::Utc::now().format("%a, %d %b %Y %H:%M:%S GMT"));
+            let mut head = format!("HTTP/1.0 {status} {}\r\nServer: openagentd\r\nDate: {}\r\n", s(arg, "reason"), chrono::Utc::now().format("%a, %d %b %Y %H:%M:%S GMT"));
             for h in arg.get("headers").and_then(|x| x.as_array()).into_iter().flatten() {
                 if let (Some(k), Some(v)) = (h.get(0).and_then(|x| x.as_str()), h.get(1).and_then(|x| x.as_str())) {
                     head.push_str(&format!("{k}: {v}\r\n"));
@@ -414,9 +486,8 @@ async fn fetch(st: &HostState, arg: &Value) -> NResult {
     } else if let Some(b) = arg.get("body").and_then(|x| x.as_str()) {
         req = req.body(b.to_string());
     }
-    if let Some(ms) = arg.get("timeoutMs").and_then(|x| x.as_f64()) {
-        req = req.timeout(Duration::from_secs_f64(ms.max(0.0) / 1000.0));
-    }
+    let timeout = arg.get("timeoutMs").and_then(|x| x.as_f64()).map(|ms| Duration::from_secs_f64(ms.max(0.0) / 1000.0)).unwrap_or(DEFAULT_FETCH_TIMEOUT);
+    req = req.timeout(timeout);
     let net = |e: reqwest::Error| {
         if let Some(denied) = sandbox::blocked_redirect(&e) {
             return NativeError::from(denied);
@@ -433,7 +504,10 @@ async fn fetch(st: &HostState, arg: &Value) -> NResult {
     let status = resp.status();
     let url = resp.url().to_string();
     let headers: Vec<Value> = resp.headers().iter().map(|(k, v)| json!([k.as_str(), String::from_utf8_lossy(v.as_bytes())])).collect();
-    let bytes = resp.bytes().await.map_err(net)?;
+    let bytes = read_capped(resp, MAX_FETCH_BODY).await.map_err(|e| match e {
+        Capped::TooLarge => NativeError::error(format!("fetch: the response is larger than {} MB", MAX_FETCH_BODY / (1024 * 1024))),
+        Capped::Net(e) => net(e),
+    })?;
     let binary = arg.get("binary").and_then(Value::as_bool).unwrap_or(false);
     let (key, body) = if binary { ("bodyBase64", b64.encode(&bytes)) } else { ("body", String::from_utf8_lossy(&bytes).into_owned()) };
     let mut out = json!({
@@ -444,6 +518,23 @@ async fn fetch(st: &HostState, arg: &Value) -> NResult {
     });
     out[key] = json!(body);
     Ok(out)
+}
+
+enum Capped {
+    TooLarge,
+    Net(reqwest::Error),
+}
+
+/// The body of `resp`, refused as soon as it passes `limit` bytes.
+async fn read_capped(mut resp: reqwest::Response, limit: usize) -> Result<Vec<u8>, Capped> {
+    let mut body = Vec::new();
+    while let Some(chunk) = resp.chunk().await.map_err(Capped::Net)? {
+        if body.len() + chunk.len() > limit {
+            return Err(Capped::TooLarge);
+        }
+        body.extend_from_slice(&chunk);
+    }
+    Ok(body)
 }
 
 /// A `multipart/form-data` body from `[{name, value}]` text fields and
@@ -538,7 +629,7 @@ async fn run(st: &HostState, arg: &Value) -> NResult {
         p.check_run(program)?;
     }
     let mut cmd = tokio::process::Command::new(program);
-    appv3_core::proctree::hide_window(&mut cmd);
+    appv3_core::proctree::configure(&mut cmd);
     if st.policy.is_some() {
         // A bundle's children get what the shell tool's children get: no
         // server secrets in their environment.
@@ -558,26 +649,54 @@ async fn run(st: &HostState, arg: &Value) -> NResult {
         .stderr(std::process::Stdio::piped())
         .kill_on_drop(true);
     let mut child = cmd.spawn().map_err(|e| NativeError::error(e.to_string()))?;
+    let tree = appv3_core::proctree::ProcessTree::attach(&child);
     if let (Some(text), Some(mut stdin)) = (input, child.stdin.take()) {
         tokio::spawn(async move {
             let _ = stdin.write_all(text.as_bytes()).await;
         });
     }
-    let wait = child.wait_with_output();
-    let out = match arg.get("timeoutMs").and_then(|x| x.as_f64()) {
-        Some(ms) => match tokio::time::timeout(Duration::from_secs_f64(ms.max(0.0) / 1000.0), wait).await {
-            Ok(r) => r,
-            Err(_) => return Ok(json!({"code": null, "stdout": "", "stderr": "", "timedOut": true})),
-        },
-        None => wait.await,
-    }
-    .map_err(|e| NativeError::error(e.to_string()))?;
+    let (stdout, stderr) = (child.stdout.take().expect("piped"), child.stderr.take().expect("piped"));
+    let readers = tokio::spawn(async move { tokio::join!(read_kept(stdout, MAX_RUN_OUTPUT), read_kept(stderr, MAX_RUN_OUTPUT)) });
+    let timeout = arg.get("timeoutMs").and_then(|x| x.as_f64()).map(|ms| Duration::from_secs_f64(ms.max(0.0) / 1000.0)).unwrap_or(DEFAULT_RUN_TIMEOUT);
+    let cancelled = async {
+        match st.stop_of(arg) {
+            Some(stop) => stop.notified().await,
+            None => std::future::pending().await,
+        }
+    };
+    let waited = tokio::select! {
+        r = tokio::time::timeout(timeout, child.wait()) => r.ok(),
+        _ = cancelled => {
+            tree.terminate(&mut child, Duration::from_secs(2)).await;
+            readers.abort();
+            return Err(NativeError::error("cancelled"));
+        }
+    };
+    let status = match waited {
+        Some(r) => r.map_err(|e| NativeError::error(e.to_string()))?,
+        None => {
+            // The whole tree, not just the program: its children hold the pipes.
+            tree.terminate(&mut child, Duration::from_secs(2)).await;
+            readers.abort();
+            return Ok(json!({"code": null, "stdout": "", "stderr": "", "timedOut": true}));
+        }
+    };
+    let (stdout, stderr) = readers.await.map_err(|e| NativeError::error(e.to_string()))?;
     Ok(json!({
-        "code": out.status.code(),
-        "stdout": String::from_utf8_lossy(&out.stdout),
-        "stderr": String::from_utf8_lossy(&out.stderr),
+        "code": status.code(),
+        "stdout": String::from_utf8_lossy(&stdout),
+        "stderr": String::from_utf8_lossy(&stderr),
         "timedOut": false,
     }))
+}
+
+/// Reads `pipe` to its end, keeping the first `keep` bytes: the rest is read
+/// and dropped so the program never blocks on a full pipe.
+async fn read_kept(mut pipe: impl tokio::io::AsyncRead + Unpin, keep: usize) -> Vec<u8> {
+    let mut kept = Vec::new();
+    let _ = (&mut pipe).take(keep as u64).read_to_end(&mut kept).await;
+    let _ = tokio::io::copy(&mut pipe, &mut tokio::io::sink()).await;
+    kept
 }
 
 async fn accept(st: &HostState, arg: &Value) -> NResult {
@@ -587,7 +706,12 @@ async fn accept(st: &HostState, arg: &Value) -> NResult {
     };
     let fut = async {
         loop {
-            let Ok((mut sock, _)) = listener.accept().await else { continue };
+            let Ok((mut sock, _)) = listener.accept().await else {
+                // Out of file descriptors fails every accept at once: wait
+                // instead of spinning a core until the plugin gives up.
+                tokio::time::sleep(Duration::from_millis(100)).await;
+                continue;
+            };
             let mut buf = vec![0u8; 16384];
             let mut n = 0;
             loop {
@@ -668,4 +792,55 @@ pub fn parse_iso_ts(value: Option<&str>) -> Option<i64> {
         return chrono::Local.from_local_datetime(&d.and_hms_opt(0, 0, 0)?).single().map(|d| d.timestamp());
     }
     None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn st() -> Rc<HostState> {
+        HostState::new("t", None)
+    }
+
+    #[test]
+    fn plugins_read_the_system_root_certificates_once() {
+        HostState::new("first", None).client();
+        HostState::new("second", None).client();
+        assert_eq!(NATIVE_ROOT_LOADS.load(Ordering::Relaxed), 1);
+    }
+
+    #[tokio::test]
+    async fn a_run_that_times_out_ends_the_programs_children_too() {
+        let dir = tempfile::tempdir().unwrap();
+        let marker = dir.path().join("alive");
+        // The shell starts a background child that would touch `marker` after 2 s.
+        let script = format!("(sleep 2; touch {}) & wait", marker.display());
+        let out = run(&st(), &json!({"cmd": "sh", "args": ["-c", script], "timeoutMs": 300})).await.unwrap();
+        assert_eq!(out["timedOut"], true);
+        tokio::time::sleep(Duration::from_millis(2600)).await;
+        assert!(!marker.exists(), "a child outlived the timeout");
+    }
+
+    #[tokio::test]
+    async fn a_kept_output_has_a_limit_and_the_program_still_finishes() {
+        let data = vec![b'x'; 1 << 20];
+        let kept = read_kept(std::io::Cursor::new(data), 1000).await;
+        assert_eq!(kept.len(), 1000);
+    }
+
+    #[tokio::test]
+    async fn a_response_past_the_limit_is_refused() {
+        use tokio::io::AsyncWriteExt;
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        tokio::spawn(async move {
+            let (mut sock, _) = listener.accept().await.unwrap();
+            let mut buf = [0u8; 1024];
+            let _ = sock.read(&mut buf).await;
+            let _ = sock.write_all(b"HTTP/1.1 200 OK\r\ncontent-length: 5000\r\n\r\n").await;
+            let _ = sock.write_all(&[b'x'; 5000]).await;
+        });
+        let resp = reqwest::get(format!("http://127.0.0.1:{port}/")).await.unwrap();
+        assert!(matches!(read_capped(resp, 1000).await, Err(Capped::TooLarge)));
+    }
 }

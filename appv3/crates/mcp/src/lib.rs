@@ -1,6 +1,6 @@
 //! MCP client integration (config, manager, tools).
 //! HTTP servers with an `oauth` block run the MCP SDK OAuth flow
-//! (`oauth.rs`), sharing `{CACHE_DIR}/mcp-oauth/<name>.json` with v2.
+//! (`oauth.rs`), cached in `{CACHE_DIR}/mcp-oauth/<name>.json`.
 //! Plugins can provide servers too (`plugin.rs`): they run next to the
 //! user's from the kernel's [`PluginServers`] contributions, as
 //! `<plugin>/<server>`, and are never written to `mcp.json`.
@@ -33,7 +33,7 @@ pub use state::ServerState;
 use state::{ManagerEvent, ManagerMachine, ManagerState, RunnerEvent, RunnerMachine};
 use std::path::Path;
 use std::sync::{Arc, Mutex, OnceLock, RwLock};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use tokio::sync::watch;
 use tool::{McpTool, SessionProvider};
 
@@ -233,6 +233,23 @@ impl Runner {
         publish_status(&self.name, state.server_state());
         true
     }
+    /// `Ready` → `Starting`: the server's connection ended and the runner
+    /// connects again, so its client and tools are dropped. `false` when a
+    /// stop got there first.
+    fn lose(&self, error: String) -> bool {
+        let mut d = self.details.lock().unwrap();
+        if RunnerMachine::step(&self.state(), &RunnerEvent::Lost).is_none() {
+            return false;
+        }
+        *self.client.lock().unwrap() = None;
+        self.tools.lock().unwrap().clear();
+        d.error = Some(error);
+        d.tool_names.clear();
+        let Some(state) = self.step_locked(RunnerEvent::Lost) else { return false };
+        drop(d);
+        publish_status(&self.name, state.server_state());
+        true
+    }
     /// Waits for the start attempt to end (ready or not); `false` on timeout.
     async fn wait_settled(&self, timeout: Duration) -> bool {
         let mut rx = self.state.subscribe();
@@ -362,13 +379,23 @@ fn program_in<'a>(command: &'a str, cwd: Option<&Path>) -> std::borrow::Cow<'a, 
     }
 }
 
-async fn connect(name: &str, cfg: &ServerConfig) -> Result<McpClient, RunError> {
+/// The env or headers of a server as it is launched, with `${NAME}`
+/// references filled in. A plugin's server is third-party code: it gets its
+/// values as written, never the environment or the stored keys.
+fn launch_values(name: &str, plugin: Option<&str>, values: &IndexMap<String, String>) -> IndexMap<String, String> {
+    if plugin.is_some() {
+        return values.clone();
+    }
+    config::resolve_env_dict_with(values, !project::is_project_key(name))
+}
+
+async fn connect(name: &str, plugin: Option<&str>, cfg: &ServerConfig) -> Result<McpClient, RunError> {
     match cfg {
         ServerConfig::Stdio { command, args, env, cwd, .. } => {
             let command = program_in(command, cwd.as_deref());
             let command = command.as_ref();
             // References filled in first: a `PATH` stored as a secret is a `${NAME}` here.
-            let env = config::resolve_env_dict_with(env, !project::is_project_key(name));
+            let env = launch_values(name, plugin, env);
             let configured = env.get("PATH").cloned();
             let mut path = match &configured {
                 Some(p) => p.clone(),
@@ -408,7 +435,7 @@ async fn connect(name: &str, cfg: &ServerConfig) -> Result<McpClient, RunError> 
             if oauth.is_some() && oauth::interactive_oauth_allowed(name) && unresolved_client_id(cfg) {
                 return Err(RunError::AuthRequired(oauth_credentials_required_message(name)));
             }
-            let hdrs: Vec<(String, String)> = config::resolve_env_dict_with(headers, !project::is_project_key(name)).into_iter().collect();
+            let hdrs: Vec<(String, String)> = launch_values(name, plugin, headers).into_iter().collect();
             // MCP authorization is discovered on a 401, so a server with no
             // `oauth` block still signs in (dynamic client registration).
             let discovered = OAuthConfig { client_id: None, client_secret: None };
@@ -467,76 +494,166 @@ async fn close_session(client: &McpClient, name: &str, keep: bool, kept: &sessio
     client.close().await;
 }
 
-async fn run_server(name: String, cfg: ServerConfig, runner: Arc<Runner>, kept: Arc<sessions::SessionStore>) {
-    let keep = || runner.state().keeps_session();
-    let res: Result<(), RunError> = async {
-        let client = Arc::new(connect(&name, &cfg).await?);
-        let setup = open_session(&client, &name, &cfg, &kept);
-        let stopping = runner.state.subscribe();
-        let defs = tokio::select! {
-            r = setup => match r {
-                Ok(d) => d,
-                Err(e) => {
-                    match e {
-                        McpError::Rpc(_) | McpError::Session(..) => client.close().await,
-                        McpError::Transport(..) => client.abort().await,
-                    }
-                    return Err(e.into());
-                }
-            },
-            _ = wait_stopping(stopping.clone()) => {
-                close_session(&client, &name, keep(), &kept).await;
-                return Ok(());
-            }
-        };
-        let weak: std::sync::Weak<dyn SessionProvider> = Arc::downgrade(&(runner.clone() as Arc<dyn SessionProvider>));
-        let display = runner.display_name().to_string();
-        let tools: Vec<Arc<McpTool>> = defs.into_iter().map(|d| Arc::new(McpTool::new(&display, d, weak.clone()).on_runner(&name))).collect();
-        let count = tools.len();
-        if !runner.become_ready(client.clone(), tools) {
-            close_session(&client, &name, keep(), &kept).await;
-            return Ok(());
-        }
-        tracing::info!("mcp_server_ready name={} transport={} tools={}", name, cfg.transport(), count);
-        wait_stopping(stopping).await;
-        *runner.client.lock().unwrap() = None;
-        tracing::info!("mcp_server_stopping name={}", name);
-        close_session(&client, &name, keep(), &kept).await;
-        Ok(())
-    }
-    .await;
-    match res {
-        Ok(()) => {
-            runner.settle(RunnerEvent::Finished, None);
-        }
-        Err(RunError::AuthRequired(m)) => {
+/// A server that loses its connection after it was ready is started again, up
+/// to this many times in a row, then the runner fails.
+const MAX_RECONNECTS: u32 = 5;
+/// A connection that held this long was a good one: the count of tries starts over.
+const STABLE_FOR: Duration = Duration::from_secs(60);
+/// The wait before the first new try; each next one doubles it, up to 30 times it.
+const RECONNECT_UNIT: Duration = if cfg!(test) { Duration::from_millis(10) } else { Duration::from_secs(1) };
+
+/// The wait before reconnect try `tries` (1 is the first).
+fn reconnect_delay(tries: u32) -> Duration {
+    (RECONNECT_UNIT * 2u32.saturating_pow(tries - 1)).min(RECONNECT_UNIT * 30)
+}
+
+/// How one stretch of a runner's life ended.
+enum Served {
+    /// A stop was asked for, and the client is closed.
+    Stopped,
+    /// The server was ready for `held`, then its connection ended.
+    Lost { held: Duration },
+}
+
+/// What a failed connection means for the runner.
+enum Verdict {
+    NeedsAuth(String),
+    /// `retry`: trying again can help (the server was not reached or did not answer).
+    Failed {
+        message: String,
+        retry: bool,
+    },
+}
+
+fn judge(name: &str, cfg: &ServerConfig, err: RunError) -> Verdict {
+    let e = match err {
+        RunError::AuthRequired(m) => {
             tracing::warn!("mcp_server_auth_required name={} transport={} err={}", name, cfg.transport(), m);
-            runner.settle(RunnerEvent::NeedsAuth, Some(m));
+            return Verdict::NeedsAuth(m);
         }
-        Err(RunError::Failed(e)) => {
-            if e.type_name() == "OAuthRequiredError" {
-                tracing::warn!("mcp_server_auth_required name={} transport={} err={}", name, cfg.transport(), e);
-                runner.settle(RunnerEvent::NeedsAuth, Some(e.to_string()));
+        RunError::Failed(e) => e,
+    };
+    if e.type_name() == "OAuthRequiredError" {
+        tracing::warn!("mcp_server_auth_required name={} transport={} err={}", name, cfg.transport(), e);
+        return Verdict::NeedsAuth(e.to_string());
+    }
+    // Only a server with its own Authorization header gets here on a 401: the others sign in.
+    // Signing in would not help it, so it is an error, not `auth_required`.
+    if matches!(cfg, ServerConfig::Http { .. }) && !cfg.signs_in_with_oauth() && is_http_auth_failure(&e.to_string()) {
+        let message = format!("MCP server '{name}' did not accept its Authorization header ({e}). Update the header in Settings -> MCP.");
+        tracing::warn!("mcp_server_failed name={} transport={} err={}", name, cfg.transport(), message);
+        return Verdict::Failed { message, retry: false };
+    }
+    if is_oauth_registration_failure(&e) || unresolved_client_id(cfg) {
+        let m = oauth_credentials_required_message(name);
+        tracing::warn!("mcp_server_auth_required name={} transport={} err={}", name, cfg.transport(), m);
+        return Verdict::NeedsAuth(m);
+    }
+    tracing::error!("mcp_server_failed name={} transport={} err={}", name, cfg.transport(), e);
+    Verdict::Failed { message: e.formatted(), retry: true }
+}
+
+/// Runs a server for as long as the runner lives: the first start ends in
+/// ready, auth required or error; a ready server that loses its connection is
+/// started again with a growing wait, up to [`MAX_RECONNECTS`] tries in a row.
+async fn run_server(name: String, cfg: ServerConfig, runner: Arc<Runner>, kept: Arc<sessions::SessionStore>) {
+    // Reconnect tries since the last stable connection; `lost_once`: a
+    // connection was lost, so a failed start is a failed try, not a first start.
+    let mut tries = 0u32;
+    let mut lost_once = false;
+    loop {
+        let (error, retry) = match serve(&name, &cfg, &runner, &kept).await {
+            Ok(Served::Stopped) => {
+                runner.settle(RunnerEvent::Finished, None);
                 return;
             }
-            // Only a server with its own Authorization header gets here on a 401: the others sign in.
-            // Signing in would not help it, so it is an error, not `auth_required`.
-            if matches!(&cfg, ServerConfig::Http { .. }) && !cfg.signs_in_with_oauth() && is_http_auth_failure(&e.to_string()) {
-                let m = format!("MCP server '{name}' did not accept its Authorization header ({e}). Update the header in Settings -> MCP.");
-                tracing::warn!("mcp_server_failed name={} transport={} err={}", name, cfg.transport(), m);
-                runner.settle(RunnerEvent::Failed, Some(m));
+            Ok(Served::Lost { held }) => {
+                if held >= STABLE_FOR {
+                    tries = 0;
+                }
+                lost_once = true;
+                ("The connection to the server closed.".to_string(), true)
+            }
+            Err(e) => match judge(&name, &cfg, e) {
+                Verdict::NeedsAuth(m) => {
+                    runner.settle(RunnerEvent::NeedsAuth, Some(m));
+                    return;
+                }
+                Verdict::Failed { message, retry } => (message, retry && lost_once),
+            },
+        };
+        tries += 1;
+        if !retry || tries > MAX_RECONNECTS {
+            let message = if lost_once && retry { format!("{error} It did not come back after {MAX_RECONNECTS} tries.") } else { error };
+            // After a stop got there first this is refused, and the stop ends the runner.
+            if !runner.settle(RunnerEvent::Failed, Some(message)) {
+                wait_stopping(runner.state.subscribe()).await;
+                runner.settle(RunnerEvent::Finished, None);
+            }
+            return;
+        }
+        tracing::warn!("mcp_server_reconnecting name={} transport={} try={} err={}", name, cfg.transport(), tries, error);
+        if !runner.lose(format!("{error} Reconnecting.")) {
+            wait_stopping(runner.state.subscribe()).await;
+            runner.settle(RunnerEvent::Finished, None);
+            return;
+        }
+        let stopping = runner.state.subscribe();
+        tokio::select! {
+            _ = tokio::time::sleep(reconnect_delay(tries)) => {}
+            _ = wait_stopping(stopping) => {
+                runner.settle(RunnerEvent::Finished, None);
                 return;
             }
-            if is_oauth_registration_failure(&e) || unresolved_client_id(&cfg) {
-                let m = oauth_credentials_required_message(&name);
-                tracing::warn!("mcp_server_auth_required name={} transport={} err={}", name, cfg.transport(), m);
-                runner.settle(RunnerEvent::NeedsAuth, Some(m));
-                return;
-            }
-            tracing::error!("mcp_server_failed name={} transport={} err={}", name, cfg.transport(), e);
-            runner.settle(RunnerEvent::Failed, Some(e.formatted()));
         }
     }
+}
+
+/// One connection of a runner: connect, list the tools, become ready, then
+/// wait for a stop or for the connection to end.
+async fn serve(name: &str, cfg: &ServerConfig, runner: &Arc<Runner>, kept: &Arc<sessions::SessionStore>) -> Result<Served, RunError> {
+    let keep = || runner.state().keeps_session();
+    let client = Arc::new(connect(name, runner.plugin.as_deref(), cfg).await?);
+    let setup = open_session(&client, name, cfg, kept);
+    let stopping = runner.state.subscribe();
+    let defs = tokio::select! {
+        r = setup => match r {
+            Ok(d) => d,
+            Err(e) => {
+                match e {
+                    McpError::Rpc(_) | McpError::Session(..) => client.close().await,
+                    McpError::Transport(..) => client.abort().await,
+                }
+                return Err(e.into());
+            }
+        },
+        _ = wait_stopping(stopping.clone()) => {
+            close_session(&client, name, keep(), kept).await;
+            return Ok(Served::Stopped);
+        }
+    };
+    let weak: std::sync::Weak<dyn SessionProvider> = Arc::downgrade(&(runner.clone() as Arc<dyn SessionProvider>));
+    let display = runner.display_name().to_string();
+    let tools: Vec<Arc<McpTool>> = defs.into_iter().map(|d| Arc::new(McpTool::new(&display, d, weak.clone()).on_runner(name))).collect();
+    let count = tools.len();
+    if !runner.become_ready(client.clone(), tools) {
+        close_session(&client, name, keep(), kept).await;
+        return Ok(Served::Stopped);
+    }
+    let ready_at = Instant::now();
+    tracing::info!("mcp_server_ready name={} transport={} tools={}", name, cfg.transport(), count);
+    tokio::select! {
+        _ = wait_stopping(stopping) => {}
+        _ = client.lost() => {
+            tracing::warn!("mcp_server_lost name={} transport={}", name, cfg.transport());
+            client.abort().await;
+            return Ok(Served::Lost { held: ready_at.elapsed() });
+        }
+    }
+    *runner.client.lock().unwrap() = None;
+    tracing::info!("mcp_server_stopping name={}", name);
+    close_session(&client, name, keep(), kept).await;
+    Ok(Served::Stopped)
 }
 
 impl McpManager {

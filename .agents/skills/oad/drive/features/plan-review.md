@@ -40,8 +40,8 @@ anything else, which withdraws it (a draft again, with no Approve).
   comments, Reply in chat is in the plan's **⋯**) and a split **Approve**
   whose **⌄** (**More ways to approve**) opens a sheet with Approve,
   Approve and keep going and the turns. No hint line, no turns row; the
-  page's bar says "Canvas · Plan · rev N · Needs you" and holds the ⋯, and
-  one open tab has no strip. Approving plays the success haptic (not
+  page's bar says "Canvas · rev N · Needs you" and holds the ⋯, and
+  the strip under it names the one open tab. Approving plays the success haptic (not
   visible in a browser).
 - Approving posts `/plan/approve`; the server sends a user message that
   tells the model to implement the plan from its first step, in order,
@@ -96,6 +96,12 @@ anything else, which withdraws it (a draft again, with no Approve).
   wait for it.
 - `modelRequests()` throws until the stub has answered once; count with a
   guard in a fresh sandbox.
+- The transcript row reads the `plan` call's stored result: the question
+  placeholder while the review waits (the plan says which revision), then
+  `plan::decision` texts, after a "Plan saved as revision N" line when the
+  call also wrote the plan. A text the card does not know reads "Closed
+  without a review"; the journey reloads once while the plan waits to catch
+  that.
 
 - The text "Needs you · plan rev N" shows on the transcript row and the
   strip above the composer ("Needs you · plan to review" in the Result tab);
@@ -104,3 +110,7 @@ anything else, which withdraws it (a draft again, with no Approve).
   calls `scrollIntoView` on an element in it scrolls `<body>` and slides the
   chat sideways; the journey waits 400 ms after **Reply in chat** and checks
   the card's left edge, since nothing on screen marks that moment.
+- Once answered, the plan card is one more step of its turn's work
+  (`ReaderTurn/segments.ts`), so a turn can fold it behind its work row
+  ("1 plan update") at either width, sometimes a moment after the card
+  showed. The journey opens that row and retries until the card shows.

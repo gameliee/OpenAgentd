@@ -15,6 +15,7 @@ pub mod grok;
 pub mod http;
 pub mod images;
 pub mod js_plugin;
+pub mod media;
 pub mod mock;
 pub mod oauth;
 pub mod openai;
@@ -28,5 +29,5 @@ pub mod types;
 pub mod usage;
 pub mod web_search;
 
-pub use factory::{build_provider, UnconfiguredProvider};
+pub use factory::build_provider;
 pub use types::*;

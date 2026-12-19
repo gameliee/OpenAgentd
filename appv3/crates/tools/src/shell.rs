@@ -28,6 +28,8 @@ const TERM_GRACE: Duration = Duration::from_secs(2);
 const OUTPUT_MAX_LINES: usize = 300;
 const OUTPUT_MAX_BYTES: usize = 131_072;
 const SPILL_MAX_BYTES: usize = 10 * 1024 * 1024;
+/// Joins the cut-output notice to the spill file's path in a result.
+const SPILL_NOTE: &str = " — full output saved to ";
 const STREAM_INTERVAL: Duration = Duration::from_millis(500);
 const LIVE_MAX_CHARS: usize = 100_000;
 const LIVE_MAX_LINES: usize = 100;
@@ -36,9 +38,9 @@ const LIVE_TRUNCATED: &str = "... [truncated live output] ...\n";
 /// user runs. `server serve` already drops them from its own environment;
 /// this also covers embedders that do not. Children are scrubbed with the
 /// wider [`appv3_core::env::child_env_blocklist`], which adds provider keys
-/// and other `.env` / API-saved values. v2 stripped its own Python/venv
-/// variables here; the native server sets none, so a user's venv passes
-/// through consistently with `PATH`.
+/// and other `.env` / API-saved values. Python/venv variables are not
+/// stripped: the server sets none, so a user's venv passes through
+/// consistently with `PATH`.
 pub const LEAK_KEYS: &[&str] = &appv3_core::auth::CHILD_ENV_SECRETS;
 const BLACKLIST: &[&str] = &["fish", "nu", "nushell"];
 
@@ -406,6 +408,14 @@ pub(crate) fn clip(command: &str) -> String {
     command.chars().take(200).collect()
 }
 
+/// The file a shell result says its full output was saved to: the notice
+/// sits on the line after the status line.
+pub fn spill_path(result: &str) -> Option<&str> {
+    let notice = result.lines().take(3).find(|l| l.starts_with("...output truncated"))?;
+    let (_, path) = notice.split_once(SPILL_NOTE)?;
+    Some(path).filter(|p| !p.is_empty())
+}
+
 pub fn format_exit_code(code: Option<i32>, signal: Option<i32>) -> String {
     if let Some(s) = signal {
         let name = match s {
@@ -430,14 +440,14 @@ fn snapshot_cache() -> &'static crate::shell_snapshot::Cache {
 }
 
 /// argv that sources a cached rc snapshot instead of the rc files
-/// themselves (see `shell_snapshot`); `None` = use v2's [`build_argv`].
+/// themselves (see `shell_snapshot`); `None` = use [`build_argv`].
 async fn snapshot_argv(shell_bin: &str, command: &str) -> Option<Vec<String>> {
     use crate::shell_snapshot as snap;
     if !cfg!(unix) || !snap::enabled() {
         return None;
     }
     let kind = snap::Kind::of(&shell_name_of(shell_bin))?;
-    // v2's rc-sourcing prelude, so the snapshot sees what v2's shell sees.
+    // The plain argv's rc-sourcing prelude, so the snapshot sees what that shell sees.
     let prefix = build_argv(shell_bin, "").get(2)?.strip_suffix("eval \"$1\"")?.to_string();
     let blocked = appv3_core::env::child_env_blocklist();
     let mut env: std::collections::HashMap<String, String> =
@@ -461,8 +471,7 @@ pub fn prewarm_snapshot() {
 }
 
 /// Stops the foreground process group if the tool future is cancelled (the
-/// user stopped the turn). v2 SIGKILLs the group on `CancelledError`; v3
-/// sends SIGTERM first and SIGKILL after [`TERM_GRACE`], like the timeout
+/// user stopped the turn): SIGTERM first and SIGKILL after [`TERM_GRACE`], like the timeout
 /// path, so commands can clean up: git removes `.git/index.lock` on
 /// SIGTERM, while SIGKILL strands it and blocks every later git command.
 struct GroupGuard {
@@ -525,13 +534,15 @@ impl Tool for ShellTool {
         let command = if stop.is_some() { a.str_or(&["command", "cmd"], "") } else { a.req_str(&["command", "cmd"]) };
         let description = a.str_or(&["description"], "");
         let workdir = a.opt_str(&["workdir", "cwd", "dir"]);
-        let timeout_s = a.opt_int(&["timeout_seconds"], Some(1), None).map(|n| n as u64).unwrap_or(DEFAULT_TIMEOUT_SECONDS).min(MAX_TIMEOUT_SECONDS);
+        // `timeout_seconds` was the name until 2026-12; older transcripts and scripts still send it.
+        let timeout_s = a.opt_int(&["timeout", "timeout_seconds"], Some(1), None).map(|n| n as u64).unwrap_or(DEFAULT_TIMEOUT_SECONDS).min(MAX_TIMEOUT_SECONDS);
         let background = a.bool_or(&["background"], false);
         let wait = a.bool_or(&["wait"], false);
         a.finish()?;
-        if let Some(number) = stop {
-            if !command.trim().is_empty() || background {
-                return Err(ToolError::Argument("shell: give either a command to run or stop=<number> to end a background command, not both.".into()));
+        // A command to run wins: some models fill every field, `stop` included.
+        if let Some(number) = stop.filter(|_| command.trim().is_empty()) {
+            if background {
+                return Err(ToolError::Argument("shell: stop=<number> ends a background command; leave background false.".into()));
             }
             return stop_background(ctx, number).await;
         }
@@ -539,8 +550,7 @@ impl Tool for ShellTool {
             None => ctx.paths.workspace_root.clone(),
             Some(w) => {
                 let home = appv3_core::home::home_dir_opt().map(|h| h.to_string_lossy().into_owned()).unwrap_or_default();
-                let expanded = if let Some(rest) = w.strip_prefix("~") { format!("{home}{rest}") } else { w.clone() };
-                ctx.paths.resolve_input(&expanded)?
+                ctx.paths.resolve_input(&expand_home(w, &home))?
             }
         };
         let shell_bin = acceptable();
@@ -665,28 +675,21 @@ impl Tool for ShellTool {
                 handed.then_some(out)
             }
         };
-        let mut aborted = false;
         let mut reading = tokio::spawn(read_all);
         // The call ends when the shell does. A process it left running in
         // the background (`server &`) may hold the pipe open for ever: after
         // a short grace, its output is no longer collected and it runs on.
-        let mut left_running = false;
-        let status = match tokio::time::timeout(Duration::from_secs(timeout_s), async {
-            let st = child.wait().await;
-            let held = tokio::time::timeout(jobs::READER_GRACE, &mut reading).await.is_err();
-            (st, held)
-        })
-        .await
-        {
-            Ok((st, held)) => {
-                left_running = held;
+        let mut ending = Ending::TimedOut;
+        let status = match tokio::time::timeout(Duration::from_secs(timeout_s), child.wait()).await {
+            Ok(st) => {
+                // Only the command had the time limit; this wait for the pipe is its own.
+                ending = Ending::Exited { left_running: tokio::time::timeout(jobs::READER_GRACE, &mut reading).await.is_err() };
                 st.ok()
             }
             Err(_) if timeout_s >= hand_off_at() && reports_ends(ctx) => {
                 give_back.notify_one();
                 if let Ok(Some(out)) = reading.await {
                     drop(live);
-                    group_guard.armed = false;
                     let inline = collector.lock().unwrap().finalize().0;
                     let spec = jobs::Start {
                         session_id: ctx.session_id.as_deref().unwrap_or(""),
@@ -697,17 +700,17 @@ impl Tool for ShellTool {
                         reports: true,
                         check_in: Some(jobs::check_in_every()),
                     };
+                    // Until the job owns the process the guard still ends its group, so a failed hand-off leaves nothing running.
                     let job = jobs::adopt(child, out, spec, inline.as_bytes(), Duration::from_secs(timeout_s))
                         .map_err(|e| ToolError::Execution(format!("Command execution failed: {e}")))?;
+                    group_guard.armed = false;
                     tracing::info!("shell_execute_handed_off number={} after_s={}{}", job.number, timeout_s, desc_tag);
                     return Ok(ToolOutput::Text(handed_off_text(&job, timeout_s, &inline)));
                 }
                 // The reader had already ended: nothing to hand over.
-                aborted = true;
                 terminate(pid, &mut child).await
             }
             Err(_) => {
-                aborted = true;
                 let st = terminate(pid, &mut child).await;
                 if tokio::time::timeout(jobs::READER_GRACE, &mut reading).await.is_err() {
                     reading.abort();
@@ -722,6 +725,7 @@ impl Tool for ShellTool {
         let mut col = collector.lock().unwrap();
         tracing::info!("shell_execute_complete exit_code={:?} output_bytes={}{}", code, col.total, desc_tag);
         let ok = code == Some(0) && signal.is_none();
+        let aborted = ending == Ending::TimedOut;
         let status_line = if !aborted && ok {
             "[Succeeded]".to_string()
         } else if aborted {
@@ -733,7 +737,7 @@ impl Tool for ShellTool {
         let mut result = if cut {
             match &col.spill_path {
                 Some(p) => {
-                    format!("{status_line}\n\n...output truncated{} — full output saved to {}\n\n{inline}", if col.capped { " (spill file capped)" } else { "" }, p.display())
+                    format!("{status_line}\n\n...output truncated{}{SPILL_NOTE}{}\n\n{inline}", if col.capped { " (spill file capped)" } else { "" }, p.display())
                 }
                 None => format!("{status_line}\n\n...output truncated\n\n{inline}"),
             }
@@ -747,13 +751,32 @@ impl Tool for ShellTool {
         if aborted {
             result.push_str(&timeout_hint(timeout_s, &command));
         }
-        if left_running {
+        if ending == (Ending::Exited { left_running: true }) {
             result.push_str(
                 "\n\n<shell_metadata>\nThe command exited, but a process it started is still running in the background and holds its output; that output is not shown. Send a long-running process's output to a file (`cmd > out.log 2>&1 &`), or start it with background=true.\n</shell_metadata>",
             );
         }
         Ok(ToolOutput::Text(result))
     }
+}
+
+/// `~` and `~/rest` name the home folder; `~name` is another user's and is
+/// left for `resolve_input` to refuse.
+fn expand_home(path: &str, home: &str) -> String {
+    match path.strip_prefix('~') {
+        Some(rest) if rest.is_empty() || rest.starts_with('/') || rest.starts_with(std::path::MAIN_SEPARATOR) => format!("{home}{rest}"),
+        _ => path.to_string(),
+    }
+}
+
+/// How a foreground call ended, when it was not handed to the background.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Ending {
+    /// The shell exited by itself. A process it started may still hold the
+    /// output pipe; that output is no longer collected.
+    Exited { left_running: bool },
+    /// It ran past the time limit and was ended.
+    TimedOut,
 }
 
 /// `stop`: end background command `number` of this session, wait until it
@@ -805,7 +828,7 @@ fn handed_off_text(job: &jobs::Job, after_s: u64, so_far: &str) -> String {
 fn timeout_hint(timeout_s: u64, command: &str) -> String {
     let advice = if timeout_s < MAX_TIMEOUT_SECONDS {
         format!(
-            "If this command legitimately takes longer, retry with a higher timeout_seconds value (at most {MAX_TIMEOUT_SECONDS}), or run it with background=true if it may exceed {MAX_TIMEOUT_SECONDS}s."
+            "If this command legitimately takes longer, retry with a higher timeout value (at most {MAX_TIMEOUT_SECONDS}), or run it with background=true if it may exceed {MAX_TIMEOUT_SECONDS}s."
         )
     } else {
         format!(

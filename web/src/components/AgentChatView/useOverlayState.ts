@@ -102,8 +102,6 @@ import { useGitPanelStore } from '@/stores/useGitPanelStore'
 import { sessionTouchedPaths } from './helpers'
 import { overlaysToClose, type MobileOverlay } from './mobileOverlays'
 
-export type { AttachmentTabRequest, DiffTabRequest, DockView, DockViewRequest, PreviewTabRequest }
-
 /**
  * How long a deep-link request for the scheduler waits for a workspace before
  * settling for the overlay. ``/scheduler`` is a route of its own, so the chat
@@ -564,7 +562,7 @@ export function useOverlayState({
   }, [closeOtherMobileOverlays, schedulerInDock])
 
   // A surface asked for (``overlayRequest``: a ``/scheduler`` or
-  // ``/telemetry`` link, the home-screen widget, Usage from anywhere),
+  // ``/telemetry`` link, Usage from anywhere),
   // possibly before this view mounted. Taken once, so a remount does not
   // reopen it; ``serveOverlayRequestWhen`` says whether now, or after a
   // restored workspace has had time to arrive and give it the canvas.
@@ -671,6 +669,7 @@ export function useOverlayState({
       [APP_EVENTS.searchSessions, handleSearchSessions],
       [APP_EVENTS.openTerminal, handleOpenTerminal],
       [APP_EVENTS.openPlan, handleOpenPlan],
+      [APP_EVENTS.openChanges, handleOpenGit],
       [APP_EVENTS.resetLayout, () => useLayoutStore.getState().resetLayout()],
       [APP_EVENTS.openReviewPanel, revealReviewPanel],
     ]
@@ -678,7 +677,7 @@ export function useOverlayState({
     return () => {
       for (const [event, handler] of routes) window.removeEventListener(event, handler)
     }
-  }, [handleOpenPlan, handleOpenScheduler, handleOpenTerminal, handleOpenWorkspaceDialog, handleSearchSessions, handleToggleScheduler, revealReviewPanel])
+  }, [handleOpenGit, handleOpenPlan, handleOpenScheduler, handleOpenTerminal, handleOpenWorkspaceDialog, handleSearchSessions, handleToggleScheduler, revealReviewPanel])
 
   // ── Mobile edge-swipe drawers ──────────────────────────────────────────────
   //

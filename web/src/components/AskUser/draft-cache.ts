@@ -11,7 +11,7 @@
  * a draft can never leak into a different question. Answering or dismissing
  * drops the entry.
  */
-import { createPersistedDraftMap } from '@/lib/persisted-drafts'
+import { createPersistedDraftMap } from '@/lib/composer/persisted-drafts'
 
 export interface QuestionDraft {
   /** Selected option labels per question index. */
@@ -32,7 +32,7 @@ const MAX_DRAFTS = 20
 
 const drafts = createPersistedDraftMap<QuestionDraft>({ storageKey: 'oa.drafts.question.v1', max: MAX_DRAFTS })
 
-export function emptyQuestionDraft(): QuestionDraft {
+function emptyQuestionDraft(): QuestionDraft {
   return { selected: {}, customText: {}, customActive: {}, step: 0 }
 }
 

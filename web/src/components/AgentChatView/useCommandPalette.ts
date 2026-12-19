@@ -8,7 +8,7 @@
  * hook avoids threading the same dozen callbacks through two separate
  * places in the shell.
  */
-import { useCallback, useMemo } from 'react'
+import { useCallback, useEffect, useMemo } from 'react'
 import type { Dispatch, SetStateAction } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import {
@@ -17,10 +17,15 @@ import {
 } from '@/queries/workspace-files'
 import { useIsMobile } from '@/hooks/use-mobile'
 import { appShortcut, useShortcuts } from '@/lib/keyboard/hooks'
+import { PLUGIN_PANEL_SHORTCUTS } from '@/lib/app-shortcuts'
+import { usePluginContributionsQuery } from '@/queries/usePluginContributionsQuery'
+import { useSideQuestions } from '@/queries/useSideQuestionsQuery'
+import { openTelemetry } from '@/stores/useTelemetryStore'
 import { APP_EVENTS, dispatchAppEvent } from '@/lib/app-events'
 import { useFileRevealStore } from '@/stores/useFileRevealStore'
 import { useLayoutStore } from '@/stores/useLayoutStore'
 import { useUIStore } from '@/stores/useUIStore'
+import { isOverlayOpen, runPickerFocusOf } from '@/stores/overlay-state'
 import type { WorkspaceFileInfo } from '@/api/types'
 import type { UseAgentCommandsGoal } from './useAgentCommands'
 import type { Command } from '../CommandPalette'
@@ -28,11 +33,14 @@ import { useAgentCommands } from './useAgentCommands'
 import { usePaletteSwitchCommands } from './usePaletteSwitchCommands'
 import { usePaletteServerCommands } from './usePaletteServerCommands'
 import { usePalettePluginCommands } from './usePalettePluginCommands'
+import { usePaletteSkillForms } from './usePaletteSkillForms'
 import { switchPagePath } from './paletteSwitchCommands'
 import { buildDockTabCommands } from './paletteDockTabCommands'
 import { usePalettePinCommand } from './usePalettePinCommand'
 import { useDockTabListStore } from '../WorkspacePanel/dock-tab-list'
 import { requestDockAddMenu } from '../WorkspacePanel/dock-add-menu-request'
+import { pluginDockPanels } from '../WorkspacePanel/usePluginDockPanels'
+import { openPluginPanel } from '../plugins/open-plugin-panel'
 
 export interface UseCommandPaletteArgs {
   workspace: string | null
@@ -134,6 +142,15 @@ export function useCommandPalette({
     [sessionIdState, openSideQuestions],
   )
 
+  // The canvas menu's other rows take a key each. A key runs only where its
+  // row is listed (``dockOpenItems``): Side questions once the session has
+  // one, plugin panels by their place in the menu. The queries are the ones
+  // the canvas itself reads, so they share its cache.
+  const sideQuestions = useSideQuestions(sessionIdState, { countEnabled: !isMobile && Boolean(workspace), listEnabled: false })
+  const hasSideQuestions = sideQuestions.total > 0 || sideQuestions.live !== null
+  const { data: pluginContributions } = usePluginContributionsQuery(Boolean(workspace))
+  const pluginPanels = useMemo(() => pluginDockPanels(pluginContributions), [pluginContributions])
+
   const agentCommands = useAgentCommands({
     toggleRunPicker: handleToggleRunPicker,
     toggleScheduler: handleToggleScheduler,
@@ -155,6 +172,7 @@ export function useCommandPalette({
   const switchCommands = usePaletteSwitchCommands({ workspace, sessionId: sessionIdState })
   const serverCommands = usePaletteServerCommands()
   const pluginCommands = usePalettePluginCommands({ workspace, sessionId: sessionIdState })
+  const skillFormCommands = usePaletteSkillForms(workspace)
   const pinCommand = usePalettePinCommand({ sessionId: sessionIdState, paletteOpen })
   // Switch tab…: the canvas's open tabs; a pick shows the canvas too.
   // Read only while the palette is open, so switching tabs does not
@@ -169,8 +187,8 @@ export function useCommandPalette({
       })
     : []), [workspace, dockTabList, setWorkspacePanel])
   const paletteCommands = useMemo(
-    () => [...agentCommands, ...pinCommand, ...tabCommands, ...pluginCommands, ...switchCommands, ...serverCommands],
-    [agentCommands, pinCommand, tabCommands, pluginCommands, switchCommands, serverCommands],
+    () => [...agentCommands, ...pinCommand, ...tabCommands, ...skillFormCommands, ...pluginCommands, ...switchCommands, ...serverCommands],
+    [agentCommands, pinCommand, tabCommands, skillFormCommands, pluginCommands, switchCommands, serverCommands],
   )
 
   // ── Workspace file search (the palette's Files group, ⌘P's Find file) ──────
@@ -205,12 +223,23 @@ export function useCommandPalette({
     if (line) useFileRevealStore.getState().reveal(file.path, line, endLine)
   }, [setFileViewer, setFileOpenKey, setWorkspacePanel])
 
+  useEffect(() => {
+    window.addEventListener(APP_EVENTS.newSession, handleNewSession)
+    return () => window.removeEventListener(APP_EVENTS.newSession, handleNewSession)
+  }, [handleNewSession])
+
   // The shell's shortcut map. Behind a dialog or overlay the dispatcher blocks
   // these (switchers aside), so none of them act on the app underneath.
   useShortcuts([
     appShortcut('newSession', () => { handleNewSession() }),
     appShortcut('openWorkspace', () => { dispatchAppEvent(APP_EVENTS.openWorkspace) }),
     appShortcut('sessionSettings', () => { handleToggleRunPicker() }),
+    // The run chip's thinking menu; pressed again while it is open, it closes.
+    appShortcut('runThinking', () => {
+      const ui = useUIStore.getState()
+      if (isOverlayOpen(ui, 'runPicker') && runPickerFocusOf(ui.uiOverlay) === 'thinking') ui.closeRunPicker()
+      else ui.openRunPicker('thinking')
+    }),
     appShortcut('workspaceFiles', () => { handleWorkspaceFiles() }),
     appShortcut('maximizeDock', () => { handleToggleDockMaximized() }, { enabled: !isMobile && Boolean(workspace) }),
     appShortcut('quickOpen', () => { handleToggleQuickOpen() }, { enabled: !isMobile && hasQuickOpenWorkspace }),
@@ -236,6 +265,16 @@ export function useCommandPalette({
       within: () => document.getElementById('main'),
     }),
     appShortcut('openGit', () => { handleOpenGit?.() }, { enabled: handleOpenGit !== undefined }),
+    appShortcut('openHistory', () => { handleOpenHistory?.() }, { enabled: handleOpenHistory !== undefined }),
+    appShortcut('openSideQuestions', () => { if (sessionIdState) openSideQuestions(sessionIdState) }, { enabled: !isMobile && Boolean(workspace) && Boolean(sessionIdState) && hasSideQuestions }),
+    appShortcut('openAutomations', () => { handleToggleScheduler() }, { enabled: Boolean(workspace) }),
+    appShortcut('openUsage', () => { openTelemetry() }, { enabled: Boolean(workspace) }),
+    appShortcut('openPreview', () => { handleOpenPreview?.() }, { enabled: handleOpenPreview !== undefined }),
+    appShortcut('openTerminal', () => { handleOpenTerminal() }, { enabled: Boolean(workspace) }),
+    ...PLUGIN_PANEL_SHORTCUTS.map((name, index) => appShortcut(name, () => {
+      const panel = pluginPanels[index]
+      if (panel) openPluginPanel({ plugin: panel.plugin, panel: panel.panel, title: panel.title, icon: panel.icon })
+    }, { enabled: Boolean(workspace) && index < pluginPanels.length })),
   ])
 
   return {

@@ -1,8 +1,8 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState, type CSSProperties, type MouseEvent } from 'react'
 import { invoke } from '@tauri-apps/api/core'
-import { listen } from '@tauri-apps/api/event'
 import { Check, CircleAlert, CircleX, Pause, WifiOff, X } from 'lucide-react'
 import { DURATIONS_S } from '@/lib/motion'
+import { useShellEvent } from '@/hooks/use-shell-event'
 import { ISLAND_SETTINGS_EVENT } from '@/lib/island-setting'
 import {
   DEFAULT_ISLAND_SETTINGS,
@@ -60,6 +60,8 @@ const EXIT_MS = DURATIONS_S.base * 1000
 const NO_HOVER = { inside: false, hit: null }
 const MARK_ALL_READ_COMMAND = 'island_mark_all_read'
 const MARK_ALL_READ_HIT = 'mark-all-read'
+const OPEN_DASHBOARD_COMMAND = 'island_open_dashboard'
+const OPEN_DASHBOARD_HIT = 'open-dashboard'
 /** A list opened by a click closes once the pointer has been away this long. */
 const PINNED_LEAVE_MS = 2500
 /** A failed first read of the shell's state is tried again this often, this many times. */
@@ -68,23 +70,6 @@ const STATE_RETRIES = 5
 
 function openSession(sessionId: string | null) {
   if (sessionId) void invoke(OPEN_COMMAND, { sessionId }).catch(() => {})
-}
-
-/** Listen to a shell event; the cleanup also works if it runs before `listen` resolves. */
-function useShellEvent<T>(event: string, onPayload: (payload: T) => void) {
-  useEffect(() => {
-    let cancelled = false
-    let unlisten: (() => void) | undefined
-    void (async () => {
-      const stop = await listen<T>(event, (e) => onPayload(e.payload))
-      if (cancelled) stop()
-      else unlisten = stop
-    })()
-    return () => {
-      cancelled = true
-      unlisten?.()
-    }
-  }, [event, onPayload])
 }
 
 /**
@@ -454,10 +439,10 @@ export function Island() {
                   onLater={(item) => putOff(`server:${item.id}`, serverSignature(item))}
                 />
               ))}
-              {(unread.length > 1 || moreUnread > 0) && (
-                <li className="island-foot">
-                  {/* Finished rows past the few on show: reading these brings them up. */}
-                  {moreUnread > 0 && <span className="island-more">+{moreUnread} more</span>}
+              <li className="island-foot">
+                {/* Finished rows past the few on show: reading these brings them up. */}
+                {moreUnread > 0 && <span className="island-more">+{moreUnread} more</span>}
+                {(unread.length > 1 || moreUnread > 0) && (
                   <button
                     type="button"
                     className="island-mark-read"
@@ -467,8 +452,17 @@ export function Island() {
                   >
                     Mark all read
                   </button>
-                </li>
-              )}
+                )}
+                <button
+                  type="button"
+                  className="island-mark-read"
+                  data-hit={OPEN_DASHBOARD_HIT}
+                  data-hover={hit === OPEN_DASHBOARD_HIT ? '' : undefined}
+                  onClick={() => void invoke(OPEN_DASHBOARD_COMMAND).catch(() => {})}
+                >
+                  Open Dashboard
+                </button>
+              </li>
             </ul>
           )}
         </div>

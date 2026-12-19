@@ -71,7 +71,6 @@ pub struct UserMessage {
     pub model_provided: bool,
     pub thinking_level: Option<String>,
     pub thinking_level_provided: bool,
-    pub service_tier: Option<String>,
     pub mentions: Option<Vec<String>>,
     /// `user` | `scheduler` | `agent` | `workspace` (another workspace's agent)
     pub origin: String,
@@ -122,6 +121,10 @@ pub struct AgentSession {
     turn_task: Mutex<Option<tokio::task::JoinHandle<()>>>,
     turn_generation: tokio::sync::watch::Sender<u64>,
     config_dirty: AtomicBool,
+    /// The last message came from a one-shot `agentd run`: the turns it
+    /// leads to (a background command's report) are unattended too. The
+    /// next message clears or sets it.
+    one_shot_run: AtomicBool,
     /// What the running turn will pause on when it ends, from its run
     /// metadata.
     /// Cleared when a turn starts; moved into the status when it pauses.
@@ -135,9 +138,10 @@ pub struct AgentSession {
     /// continued with; that answer's own resume call must start nothing
     /// (see [`crate::question::QuestionState`]).
     question_track: Mutex<crate::question::Tracked>,
-    last_error: Mutex<Option<String>>,
     /// The last failed turn's `format_agent_error` (message, title, code,
-    /// category), which a member's failure report hands to its lead.
+    /// category), which a member's failure report hands to its lead. The
+    /// error's text is derived from it ([`AgentSession::last_error`]), so the
+    /// two cannot disagree.
     last_error_info: Mutex<Option<Value>>,
     /// The session and the `seq` of its newest assistant row when the turn
     /// now running began: prompts after it started or steered this turn (see
@@ -150,7 +154,7 @@ pub struct AgentSession {
     idle_compaction_delay: Mutex<Duration>,
     /// Pending expiry of the question the session waits on
     /// ([`crate::question_expiry`]); a new one replaces it.
-    question_timer: Mutex<Option<tokio::task::JoinHandle<()>>>,
+    question_timer: Mutex<Option<(String, tokio::task::JoinHandle<()>)>>,
     question_reply_window: Mutex<Duration>,
     /// How long a stopped turn may wind down before it is force-ended.
     stop_grace: Mutex<Duration>,
@@ -169,6 +173,10 @@ pub struct AgentSession {
     request_frame: crate::side_question::FrameSlot,
     /// The goal turn running now, if any (see [`crate::goal`]).
     goal_turn: Mutex<Option<crate::goal::GoalTurn>>,
+    /// The turn whose `turn.completed` hook has not fired yet. The close
+    /// and the stop that may stand in for it take it, so exactly one of
+    /// them tells the plugins.
+    pending_turn: Mutex<Option<PendingTurn>>,
     /// Held across each read-modify-write of the session's goal row: a
     /// turn's accounting, Stop, the API and `update_goal` all write it.
     /// It also guards the goal state that is not stored.
@@ -176,9 +184,30 @@ pub struct AgentSession {
     me: Weak<AgentSession>,
 }
 
+/// A turn's plugin completion, waiting for the close (or the stop that
+/// stands in for it) to take it.
+#[derive(Debug, Clone)]
+pub(crate) struct PendingTurn {
+    pub(crate) session_id: String,
+    pub(crate) run_id: String,
+    /// The newest assistant row before this turn; its answer is the newest
+    /// one after it.
+    pub(crate) answer_after: Option<i64>,
+}
+
 /// Turn metadata key: the `seq` of the newest assistant row when the turn
-/// began (a lead's turn only), for [`agent_only_since`].
-pub const TURN_FLOOR_META: &str = "turn_floor_seq";
+/// began (a lead's turn only), for [`agent_only_turn`].
+pub(crate) const TURN_FLOOR_META: &str = "turn_floor_seq";
+
+/// Whether only agents worked in the running turn so far (see
+/// [`agent_only_since`]). `false` outside a lead's turn, which has no floor.
+pub(crate) async fn agent_only_turn(pool: &DbPool, session_id: &str, meta: &crate::hooks::SharedMeta) -> bool {
+    let floor = meta.lock().unwrap().get(TURN_FLOOR_META).and_then(serde_json::Value::as_i64);
+    match floor {
+        Some(seq) => agent_only_since(pool, session_id, seq).await,
+        None => false,
+    }
+}
 
 /// Whether only agents worked in the turn whose prompts come after
 /// `after_seq`: nothing the user typed, in a session another workspace's
@@ -234,10 +263,10 @@ impl AgentSession {
             turn_task: Mutex::new(None),
             turn_generation: tokio::sync::watch::channel(0).0,
             config_dirty: AtomicBool::new(false),
+            one_shot_run: AtomicBool::new(false),
             turn_suspension: Mutex::new(Suspension::None),
             question_gate: tokio::sync::Mutex::new(()),
             question_track: Mutex::new(Default::default()),
-            last_error: Mutex::new(None),
             last_error_info: Mutex::new(None),
             turn_floor: Mutex::new(None),
             idle_timer: Mutex::new(None),
@@ -251,6 +280,7 @@ impl AgentSession {
             test_hooks: Mutex::new(vec![]),
             request_frame: Default::default(),
             goal_turn: Mutex::new(None),
+            pending_turn: Mutex::new(None),
             goal_lock: tokio::sync::Mutex::new(Default::default()),
             me: me.clone(),
         })
@@ -302,6 +332,17 @@ impl AgentSession {
     }
     pub fn state(&self) -> String {
         self.status().as_str().to_string()
+    }
+
+    /// The running turn's plugin completion, while it is still owed.
+    pub(crate) fn pending_turn_run_id(&self, session_id: &str) -> Option<String> {
+        self.pending_turn.lock().unwrap().as_ref().filter(|p| p.session_id == session_id).map(|p| p.run_id.clone())
+    }
+
+    /// Take the completion of `(session_id, run_id)`: the close and the
+    /// stop race for it, and only one wins.
+    pub(crate) fn take_turn_completion(&self, session_id: &str, run_id: &str) -> Option<PendingTurn> {
+        self.pending_turn.lock().unwrap().take_if(|p| p.session_id == session_id && p.run_id == run_id)
     }
 
     fn status(&self) -> SessionStatus {
@@ -374,10 +415,7 @@ impl AgentSession {
     }
 
     pub fn last_error(&self) -> Option<String> {
-        self.last_error.lock().unwrap().clone()
-    }
-    pub fn last_error_info(&self) -> Option<Value> {
-        self.last_error_info.lock().unwrap().clone()
+        self.last_error_info.lock().unwrap().as_ref()?["message"].as_str().map(String::from)
     }
     pub fn is_busy(&self) -> bool {
         self.control.lock().unwrap().is_busy()
@@ -389,9 +427,6 @@ impl AgentSession {
     /// while a command runs.
     pub fn is_active(&self) -> bool {
         self.is_busy() || crate::background_commands::has_waited(&self.session_id())
-    }
-    pub fn has_active_user_turn(&self) -> bool {
-        self.is_busy()
     }
     pub fn is_awaiting_question_answer(&self) -> bool {
         matches!(self.control.lock().unwrap().status(), SessionStatus::WaitingInput { .. })
@@ -491,15 +526,6 @@ impl AgentSession {
     #[doc(hidden)]
     pub fn push_test_hook(&self, hook: HookRef) {
         self.test_hooks.lock().unwrap().push(hook);
-    }
-
-    /// Read as paused on `question_id`, as a turn that asked it leaves the
-    /// session, without running one (tests only).
-    #[doc(hidden)]
-    pub fn suspend_on_question(&self, question_id: &str) {
-        for t in [Transition::Begin, Transition::WaitForQuestion(question_id.into()), Transition::ReleaseTurn] {
-            self.transition(t);
-        }
     }
 
     /// Resolves [`STOP_GRACE`] after a hard stop. A summary is not stoppable:
@@ -665,7 +691,8 @@ impl AgentSession {
     /// The body of [`Self::handle_user_message`] once the session is claimed.
     async fn start_user_turn(&self, m: UserMessage) -> Result<(String, String), SessionError> {
         let sid = m.session_id.clone();
-        let title: Option<String> = if m.content.is_empty() { None } else { Some(m.content.chars().take(100).collect()) };
+        let typed = crate::hooks::title::typed_prompt(&m.content);
+        let title: Option<String> = if typed.is_empty() { None } else { Some(typed.chars().take(100).collect()) };
         self.bind_session(&sid, m.workspace.as_deref(), title.as_deref()).await?;
 
         // The workspace snapshot (the state before this turn, for revert)
@@ -692,9 +719,6 @@ impl AgentSession {
             extra.insert("thinking_level".into(), json!(level));
         } else if m.thinking_level_provided {
             extra.insert("thinking_level".into(), Value::Null);
-        }
-        if let Some(t) = &m.service_tier {
-            extra.insert("service_tier".into(), json!(t));
         }
         if let Some(ms) = m.mentions.as_ref().filter(|x| !x.is_empty()) {
             extra.insert("mentions".into(), json!(ms));
@@ -755,10 +779,20 @@ impl AgentSession {
             note.kind = Some("note".into());
             db::save_message(&self.pool, &sid, note).await?;
         }
+        // A one-shot run (`agentd run`) has no next turn for pending work,
+        // so the agent learns that before it plans its reply.
+        let one_shot_run = crate::agent::is_one_shot_run() || m.extra.as_ref().and_then(|e| e.get(crate::agent::ONE_SHOT_RUN_EXTRA)).and_then(Value::as_bool).unwrap_or(false);
+        self.one_shot_run.store(one_shot_run, Ordering::Relaxed);
+        if one_shot_run {
+            let mut note = NewMessage::user(crate::prompts::s("one_shot_run_note").to_string());
+            note.extra = Some(Map::from_iter([("hidden_from_user".to_string(), json!(true))]));
+            note.kind = Some("note".into());
+            note.pinned = Some(true);
+            db::save_message(&self.pool, &sid, note).await?;
+        }
         store().init_turn(&sid, true);
         *self.turn_suspension.lock().unwrap() = Suspension::None;
-        let one_shot_run = m.extra.as_ref().and_then(|e| e.get(crate::agent::ONE_SHOT_RUN_EXTRA)).and_then(Value::as_bool).unwrap_or(false);
-        self.spawn_turn(TurnOptions::of(TurnOrigin::Message { unattended: m.origin == "scheduler", one_shot: one_shot_run }));
+        self.spawn_turn(TurnOptions::of(TurnOrigin::Message { unattended: m.origin == "scheduler" }));
         Ok((sid, db::codec::api_uuid(&persisted.id)))
     }
 
@@ -774,6 +808,9 @@ impl AgentSession {
 
     async fn handle_stop_with(&self, keep_goal: bool, cause: StopCause) -> bool {
         let sid = self.session_id();
+        // Stop can land while a paused turn still owns the session until it
+        // releases the wait; that pause has no close of its own.
+        let was_paused = self.is_awaiting_question_answer();
         // Ownership, not the status, says a turn is alive: Stop reads idle
         // while the task drains, and a second Stop must still reach it.
         if !self.is_busy() {
@@ -808,6 +845,10 @@ impl AgentSession {
             self.pause_goal_on_stop(&sid).await;
         }
         self.dismiss_pending_question("dismissed", None).await;
+        // A turn paused on a question had no close: this Stop ends it.
+        if was_paused || !self.owns_turn() {
+            self.finish_paused_turn(crate::plugins::TurnCompletedStatus::Stopped).await;
+        }
         if moved {
             self.emit_status(None);
         }

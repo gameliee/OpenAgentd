@@ -10,16 +10,14 @@
 //! fall back to their trace's turn, and only when the trace has one.
 //!
 //! Results are memoised per 5 s bucket + file signatures `(path, size,
-//! mtime_ns, inode)` exactly like v2's `lru_cache` wrappers, so repeated
-//! calls inside one bucket return the same window.
-//! v3 also keeps the latest window's parsed spans and turn index (see
+//! mtime_ns, inode)`, so repeated calls inside one bucket return the same
+//! window. The latest window's parsed spans and turn index are kept too (see
 //! `spans::SpanWindowCache`), so filter changes and the page's other requests
 //! reuse one parse until a span file changes.
 //!
-//! v3 additions (not in v2): workspace / model filters, `by_workspace`,
-//! filter `facets`, per-day cost, and `workspace` on trace rows. Filters
-//! apply per turn — a span belongs to the workspace and model of its
-//! turn — so every aggregate stays consistent.
+//! Workspace / model filters, `by_workspace`, filter `facets`, per-day cost
+//! and `workspace` on trace rows apply per turn — a span belongs to the
+//! workspace and model of its turn — so every aggregate stays consistent.
 //! A span's workspace is, in order: its turn's, its own
 //! (`openagentd.workspace` on chat / tool / summarization spans), its
 //! session's from spans in the window, one another span in its trace
@@ -27,17 +25,23 @@
 //! cover traces without an `agent_run` span (a turn still running;
 //! compaction and failed runs recorded before v3.21) and turns recorded
 //! before spans carried a workspace.
-//! Also v3: a `session` filter and the `by_session` breakdown, under the
+//! Also: a `session` filter and the `by_session` breakdown, under the
 //! same per-turn rule (spans outside a run use their own conversation id
 //! and their own `provider:model`). The session filter is a set: the route
 //! adds the selected session's sub-agent sessions.
-//! Also v3: streaming speed from `chat` spans — time to first chunk
+//! Also: streaming speed from `chat` spans — time to first chunk
 //! (`latency_ms.ttft_*`, `by_model[].ttft_p50_ms`) and output tokens per
 //! second (`output_tps`, `by_model[].output_tps_p50`). Calls recorded
 //! before spans carried them count as calls but not as samples.
+//! Also: `by_session` rolls agent sessions up under their lead (the
+//! session at the top of the chain that started them, `SessionLeads`):
+//! leads are ranked and limited by `with_agents`, their own numbers plus
+//! every agent's, and each lead's agents follow it with `lead_session_id`.
+//! `totals.agent_cost_usd` is what agent sessions spent. The workspace
+//! filter is a set: the route adds a repository's worktrees and subfolders.
 
 use appv3_agent::hooks::otel::{OUTPUT_TPS_ATTR, TTFT_ATTR, WORKSPACE_ATTR};
-use appv3_core::pyjson::truthy;
+use appv3_core::pyjson::{py_str, truthy};
 use appv3_core::pymath::py_round;
 use chrono::{DateTime, Duration, TimeZone, Utc};
 use indexmap::IndexMap;
@@ -56,12 +60,16 @@ const NO_SESSION: &str = "no-session";
 /// `by_session` keeps the top sessions by spend; the rest stay reachable
 /// through the session filter.
 const BY_SESSION_LIMIT: usize = 100;
+/// Agent rows listed under each lead in `by_session`; `with_agents`
+/// counts them all.
+const AGENTS_PER_LEAD: usize = 20;
 
 /// Optional narrowing for the summary and trace list.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Filters {
-    /// Workspace root, exactly as recorded on the `agent_run` span.
-    pub workspace: Option<String>,
+    /// Workspace roots, exactly as recorded on the `agent_run` span: the
+    /// selected one plus, for a repository, its worktrees and subfolders.
+    pub workspaces: Option<BTreeSet<String>>,
     /// `provider:model`, as in `by_model[].provider_model`.
     pub model: Option<String>,
     /// Session ids, as recorded in `gen_ai.conversation.id`: the selected
@@ -71,12 +79,12 @@ pub struct Filters {
 
 impl Filters {
     fn is_empty(&self) -> bool {
-        self.workspace.is_none() && self.model.is_none() && self.sessions.is_none()
+        self.workspaces.is_none() && self.model.is_none() && self.sessions.is_none()
     }
 
     fn key_parts(&self) -> [String; 3] {
-        let sessions = self.sessions.as_ref().map(|ids| ids.iter().cloned().collect::<Vec<_>>().join(",")).unwrap_or_default();
-        [self.workspace.clone().unwrap_or_default(), self.model.clone().unwrap_or_default(), sessions]
+        let join = |set: &Option<BTreeSet<String>>| set.as_ref().map(|ids| ids.iter().cloned().collect::<Vec<_>>().join(",")).unwrap_or_default();
+        [join(&self.workspaces), self.model.clone().unwrap_or_default(), join(&self.sessions)]
     }
 }
 
@@ -86,48 +94,6 @@ fn py_iso(dt: DateTime<Utc>) -> String {
         dt.format("%Y-%m-%dT%H:%M:%S+00:00").to_string()
     } else {
         dt.format("%Y-%m-%dT%H:%M:%S%.6f+00:00").to_string()
-    }
-}
-
-fn py_repr(v: &Value) -> String {
-    match v {
-        Value::String(s) => {
-            let q = if s.contains('\'') && !s.contains('"') { '"' } else { '\'' };
-            let mut out = String::from(q);
-            for c in s.chars() {
-                match c {
-                    '\\' => out.push_str("\\\\"),
-                    '\n' => out.push_str("\\n"),
-                    '\r' => out.push_str("\\r"),
-                    '\t' => out.push_str("\\t"),
-                    c if c == q => {
-                        out.push('\\');
-                        out.push(c);
-                    }
-                    c => out.push(c),
-                }
-            }
-            out.push(q);
-            out
-        }
-        other => py_str(other),
-    }
-}
-
-/// Python `str(value)` for a JSON-decoded value.
-fn py_str(v: &Value) -> String {
-    match v {
-        Value::Null => "None".into(),
-        Value::Bool(true) => "True".into(),
-        Value::Bool(false) => "False".into(),
-        Value::Number(n) => match (n.as_i64(), n.as_u64()) {
-            (Some(i), _) => i.to_string(),
-            (_, Some(u)) => u.to_string(),
-            _ => appv3_core::pyjson::float_repr(n.as_f64().unwrap_or(0.0)),
-        },
-        Value::String(s) => s.clone(),
-        Value::Array(a) => format!("[{}]", a.iter().map(py_repr).collect::<Vec<_>>().join(", ")),
-        Value::Object(o) => format!("{{{}}}", o.iter().map(|(k, v)| format!("{}: {}", py_repr(&json!(k)), py_repr(v))).collect::<Vec<_>>().join(", ")),
     }
 }
 
@@ -290,6 +256,32 @@ struct TurnKey {
 /// workspace (turns recorded before spans carried one).
 pub type KnownWorkspaces = HashMap<String, String>;
 
+/// Agent session id → its lead's id, both in the stored (hex) form: the
+/// session at the top of the chain of sessions that started it. Sessions
+/// a person started are not keys.
+pub type SessionLeads = HashMap<String, String>;
+
+/// [`SessionLeads`] from `(id, parent_session_id)` pairs. A chain that
+/// loops ends at the last session before it repeats.
+pub fn session_leads(parents: Vec<(String, String)>) -> SessionLeads {
+    let parent: HashMap<String, String> = parents.into_iter().map(|(id, p)| (appv3_db::codec::db_id(&id), appv3_db::codec::db_id(&p))).collect();
+    parent
+        .keys()
+        .map(|id| {
+            let mut lead = id.clone();
+            let mut seen = std::collections::HashSet::from([id.clone()]);
+            while let Some(p) = parent.get(&lead) {
+                if !seen.insert(p.clone()) {
+                    break;
+                }
+                lead = p.clone();
+            }
+            (id.clone(), lead)
+        })
+        .filter(|(id, lead)| id != lead)
+        .collect()
+}
+
 /// Turn identity per run, built from the `agent_run` spans in a window,
 /// plus what any span in a trace says about its session and workspace, for
 /// spans without a run span (a turn still running, compaction runs and
@@ -419,8 +411,8 @@ impl Resolver<'_> {
                 return false;
             }
         }
-        match &f.workspace {
-            Some(ws) => self.workspace_of(s).as_ref() == Some(ws),
+        match &f.workspaces {
+            Some(set) => self.workspace_of(s).is_some_and(|ws| set.contains(&ws)),
             None => true,
         }
     }
@@ -474,6 +466,8 @@ struct Totals {
     cache_write: i64,
     cost: f64,
     errors: i64,
+    /// Spend of agent sessions (see [`SessionLeads`]).
+    agent_cost: f64,
 }
 
 /// The ranked per-dimension tables of a summary.
@@ -505,6 +499,7 @@ fn summary_json(start: DateTime<Utc>, end: DateTime<Utc>, t: Totals, lat: [f64; 
             "cache_percent": percent(t.cached as f64, t.input as f64),
             "estimated_cost_usd": t.cost,
             "errors": t.errors,
+            "agent_cost_usd": t.agent_cost,
         },
         "latency_ms": {"turn_p50": lat[0], "turn_p95": lat[1], "llm_p50": lat[2], "llm_p95": lat[3], "ttft_p50": lat[4], "ttft_p95": lat[5]},
         "output_tps": {"p50": tps[0], "p5": tps[1]},
@@ -569,7 +564,7 @@ struct SessionAgg {
     agent: Option<String>,
 }
 
-fn run_queries(spans: &[&Map<String, Value>], index: &Resolver, start: DateTime<Utc>, end: DateTime<Utc>) -> Value {
+fn run_queries(spans: &[&Map<String, Value>], index: &Resolver, leads: &SessionLeads, start: DateTime<Utc>, end: DateTime<Utc>) -> Value {
     if spans.is_empty() {
         return empty_summary(start, end);
     }
@@ -763,22 +758,8 @@ fn run_queries(spans: &[&Map<String, Value>], index: &Resolver, start: DateTime<
         })
         .collect();
 
-    let mut sv_rows: Vec<_> = sessions.into_iter().collect();
-    sv_rows.sort_by(|a, b| cmp_f64(b.1.cost, a.1.cost).then(b.1.turns.cmp(&a.1.turns)).then(b.1.last_active_ms.cmp(&a.1.last_active_ms)));
-    let by_session = sv_rows
-        .into_iter()
-        .take(BY_SESSION_LIMIT)
-        .map(|(id, d)| {
-            json!({
-                "session_id": id, "workspace": d.workspace, "model": d.model, "agent_name": d.agent,
-                "turns": d.turns, "errors": d.errors,
-                "input_tokens": d.input, "output_tokens": d.output, "cached_tokens": d.cached,
-                "cache_percent": percent(d.cached as f64, d.input as f64),
-                "estimated_cost_usd": py_round(d.cost, 8),
-                "last_active_ms": d.last_active_ms,
-            })
-        })
-        .collect();
+    let (by_session, agent_cost) = session_rows(sessions, leads);
+    t.agent_cost = py_round(agent_cost, 8);
 
     t.cost = py_round(t.cost, 8);
     let q = |v: &[f64], p: f64| py_round(quantile(v, p), 1);
@@ -786,12 +767,93 @@ fn run_queries(spans: &[&Map<String, Value>], index: &Resolver, start: DateTime<
     summary_json(start, end, t, lat, [q(&tps_d, 0.5), q(&tps_d, 0.05)], Breakdowns { daily: daily_turns, by_model, by_step, by_tool, by_workspace, by_session })
 }
 
+fn session_row(id: &str, d: &SessionAgg) -> Value {
+    json!({
+        "session_id": id, "workspace": d.workspace, "model": d.model, "agent_name": d.agent,
+        "turns": d.turns, "errors": d.errors,
+        "input_tokens": d.input, "output_tokens": d.output, "cached_tokens": d.cached,
+        "cache_percent": percent(d.cached as f64, d.input as f64),
+        "estimated_cost_usd": py_round(d.cost, 8),
+        "last_active_ms": d.last_active_ms,
+    })
+}
+
+/// A lead session and the agent sessions under it, as `by_session` lists them.
+struct SessionGroup {
+    /// The lead's id as its spans recorded it, or the API form when it
+    /// has no spans in the window.
+    lead_id: String,
+    lead: SessionAgg,
+    agents: Vec<(String, SessionAgg)>,
+    total: SessionAgg,
+}
+
+/// `by_session` rows: leads ranked by their total with agents, the top
+/// [`BY_SESSION_LIMIT`], each followed by its [`AGENTS_PER_LEAD`] most
+/// expensive agents. A lead with no turns in the window still heads its
+/// agents, with zero numbers of its own. Also returns the agents' spend.
+fn session_rows(sessions: IndexMap<String, SessionAgg>, leads: &SessionLeads) -> (Vec<Value>, f64) {
+    let mut groups: IndexMap<String, SessionGroup> = IndexMap::new();
+    let mut agent_cost = 0.0;
+    let group = |groups: &mut IndexMap<String, SessionGroup>, key: String| -> usize {
+        let entry = groups.entry(key.clone());
+        let i = entry.index();
+        entry.or_insert_with(|| SessionGroup { lead_id: appv3_db::codec::api_uuid(&key), lead: SessionAgg::default(), agents: vec![], total: SessionAgg::default() });
+        i
+    };
+    for (id, agg) in sessions {
+        let key = appv3_db::codec::db_id(&id);
+        let i = group(&mut groups, leads.get(&key).cloned().unwrap_or_else(|| key.clone()));
+        let g = &mut groups[i];
+        let t = &mut g.total;
+        t.turns += agg.turns;
+        t.errors += agg.errors;
+        t.input += agg.input;
+        t.output += agg.output;
+        t.cached += agg.cached;
+        t.cost += agg.cost;
+        t.last_active_ms = t.last_active_ms.max(agg.last_active_ms);
+        if leads.contains_key(&key) {
+            agent_cost += agg.cost;
+            g.agents.push((id, agg));
+        } else {
+            g.lead_id = id;
+            g.lead = agg;
+        }
+    }
+    let mut ranked: Vec<SessionGroup> = groups.into_values().collect();
+    let by_total = |a: &SessionAgg, b: &SessionAgg| cmp_f64(b.cost, a.cost).then(b.turns.cmp(&a.turns)).then(b.last_active_ms.cmp(&a.last_active_ms));
+    ranked.sort_by(|a, b| by_total(&a.total, &b.total));
+    let mut rows = vec![];
+    for mut g in ranked.into_iter().take(BY_SESSION_LIMIT) {
+        let mut lead = session_row(&g.lead_id, &g.lead);
+        if g.lead.turns == 0 && g.lead.last_active_ms == 0 {
+            lead["last_active_ms"] = json!(g.total.last_active_ms);
+        }
+        let t = &g.total;
+        lead["lead_session_id"] = Value::Null;
+        lead["with_agents"] = json!({
+            "turns": t.turns, "errors": t.errors, "agent_count": g.agents.len(),
+            "cache_percent": percent(t.cached as f64, t.input as f64),
+            "estimated_cost_usd": py_round(t.cost, 8),
+        });
+        rows.push(lead);
+        g.agents.sort_by(|a, b| by_total(&a.1, &b.1));
+        for (id, agg) in g.agents.iter().take(AGENTS_PER_LEAD) {
+            let mut row = session_row(id, agg);
+            row["lead_session_id"] = json!(g.lead_id);
+            rows.push(row);
+        }
+    }
+    (rows, agent_cost)
+}
+
 /// `summarize(days)`, narrowed by `filters`. `facets` always covers the
 /// whole window so the filter options do not collapse to the selection.
 /// `known` fills in workspaces the spans do not record; it only adds
 /// attribution, so it stays out of the cache key (the 5 s bucket bounds
-/// any staleness).
-pub fn summarize(days: i64, filters: &Filters, known: &KnownWorkspaces) -> Value {
+/// any staleness). `leads` only groups sessions, and stays out likewise.
+pub fn summarize(days: i64, filters: &Filters, known: &KnownWorkspaces, leads: &SessionLeads) -> Value {
     let days = days.clamp(1, 90);
     let (now, bucket, dir, sigs) = cache_context(days);
     let ratio = appv3_core::otel::sample_ratio();
@@ -804,7 +866,7 @@ pub fn summarize(days: i64, filters: &Filters, known: &KnownWorkspaces) -> Value
         }
         let w = span_windows().get(&dir, &sigs, start, now);
         let r = Resolver { index: &w.index, known };
-        let mut v = run_queries(&apply_filters(&w.spans, &r, filters), &r, start, now);
+        let mut v = run_queries(&apply_filters(&w.spans, &r, filters), &r, leads, start, now);
         v["facets"] = facets(&w.spans, &r);
         Some(v)
     })

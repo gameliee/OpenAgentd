@@ -22,7 +22,7 @@ interface PickerOption {
   kind: 'chat' | 'repo' | 'worktree' | 'folder'
 }
 
-export function pickerOptions(chat: CodingWorkspaceTreeChat | null, repositories: readonly CodingWorkspaceTreeRepository[]): PickerOption[] {
+function pickerOptions(chat: CodingWorkspaceTreeChat | null, repositories: readonly CodingWorkspaceTreeRepository[]): PickerOption[] {
   const options: PickerOption[] = []
   if (chat) options.push({ path: chat.path, label: chat.name, kind: 'chat' })
   for (const repo of repositories) {
@@ -34,6 +34,23 @@ export function pickerOptions(chat: CodingWorkspaceTreeChat | null, repositories
     for (const item of checkouts.filter((c) => c.kind === 'folder')) options.push({ path: item.path, label: item.name, kind: 'folder' })
   }
   return options
+}
+
+/**
+ * What a workspace is, in the chip's own word: "Repo" for a Git repository
+ * (a worktree is a checkout of one), "Folder" for a folder without Git, and
+ * nothing for Chat or a path the tree does not list (yet).
+ */
+function workspaceKindWord(
+  path: string,
+  chat: CodingWorkspaceTreeChat | null,
+  repositories: readonly CodingWorkspaceTreeRepository[],
+): 'Repo' | 'Folder' | null {
+  if (chat && sameWorkspacePath(path, chat.path)) return null
+  const repository = repositories.find((repo) => sameWorkspacePath(repo.path, path) || repo.worktrees.some((item) => sameWorkspacePath(item.path, path)))
+  if (!repository) return null
+  // ``git`` is absent from a server before v3.56.0: it may be a repository.
+  return repository.git === false ? 'Folder' : 'Repo'
 }
 
 /**
@@ -67,6 +84,7 @@ export function WorkspacePicker({
   const triggerRef = useRef<HTMLButtonElement>(null)
   const all = useMemo(() => pickerOptions(chat, repositories), [chat, repositories])
   const needle = query.trim().toLowerCase()
+  const kind = workspaceKindWord(workspace, chat, repositories)
   const options = needle
     ? all.filter((option) => option.label.toLowerCase().includes(needle) || option.path.toLowerCase().includes(needle))
     : all
@@ -123,9 +141,10 @@ export function WorkspacePicker({
       <PopoverTrigger
         ref={triggerRef}
         aria-haspopup="listbox"
-        aria-label={`Workspace: ${label}. Change workspace`}
+        aria-label={`${kind ?? 'Workspace'}: ${label}. Change workspace`}
         className="h-7 max-w-full items-center rounded-control px-2 text-sm font-semibold text-(--color-text) transition-colors hover:bg-(--color-fill-hover) aria-expanded:bg-(--bg-key) pointer-coarse:h-9 phone:h-(--phone-control)"
       >
+        {kind && <span className="mr-1 shrink-0 font-normal text-(--color-text-muted)" aria-hidden="true">{kind}:</span>}
         <span className="min-w-0 truncate">{label}</span>
       </PopoverTrigger>
       <PopoverContent align="start" className="w-[min(18rem,calc(100vw-1rem))] gap-0 p-1">

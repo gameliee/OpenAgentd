@@ -55,7 +55,7 @@ pub struct NewMessage {
     pub tool_call_id: Option<String>,
     pub name: Option<String>,
     pub extra: Option<Map<String, Value>>,
-    /// Explicit kind; derived like v2 when `None`.
+    /// Explicit kind; derived from the message when `None`.
     pub kind: Option<String>,
     pub is_summary: bool,
     pub pinned: Option<bool>,
@@ -94,7 +94,7 @@ pub async fn get_message<'e, E: sqlx::SqliteExecutor<'e>>(ex: E, id: &str) -> Re
     Ok(sqlx::query_as::<_, SessionMessage>("SELECT * FROM session_messages WHERE id = ?").bind(db_id(id)).fetch_optional(ex).await?)
 }
 
-/// The values `save_message` inserts, derived like v2.
+/// The values `save_message` inserts.
 struct InsertRow {
     id: String,
     sid: String,
@@ -269,7 +269,7 @@ struct LlmWindow {
 impl LlmWindow {
     async fn load(pool: &DbPool, session_id: &str, exclude_queued: bool) -> Result<Self> {
         let sid = db_id(session_id);
-        // v2 tolerates a missing session row (no revert boundary then).
+        // A missing session row is tolerated (no revert boundary then).
         let boundary = match get_session(pool, &sid).await? {
             Some(session) => revert_boundary(pool, &session).await?,
             None => None,
@@ -601,6 +601,7 @@ async fn release_queued(pool: &DbPool, session_id: &str, snapshot: Option<&str>,
     // the updates cannot interleave with a concurrent `save_message`.
     let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
     let max: Option<i64> = sqlx::query_scalar("SELECT MAX(seq) FROM session_messages WHERE session_id = ?").bind(&sid).fetch_one(&mut *tx).await?;
+    let attachments = attachment_owners(&mut tx, &sid).await?;
     let mut next_seq = max.unwrap_or(0) + SEQ_STEP;
     let mut moved: i64 = 0;
     let mut out = Vec::with_capacity(queued.len());
@@ -625,15 +626,8 @@ async fn release_queued(pool: &DbPool, session_id: &str, snapshot: Option<&str>,
         moved += 1;
         starts_turn |= QueuedState::of_kind(&row.kind).starts_turn();
         out.push(promoted);
-        let attached: Vec<String> = sqlx::query_scalar(
-            "SELECT id FROM session_messages WHERE session_id = ? \
-             AND json_extract(extra, '$.attachment_for_message_id') IN (?, ?) ORDER BY seq ASC, id ASC",
-        )
-        .bind(&sid)
-        .bind(crate::codec::api_uuid(&row.id))
-        .bind(&row.id)
-        .fetch_all(&mut *tx)
-        .await?;
+        let (by_uuid, by_id) = (crate::codec::api_uuid(&row.id), &row.id);
+        let attached: Vec<String> = attachments.iter().filter(|(owner, _)| *owner == by_uuid || owner == by_id).map(|(_, id)| id.clone()).collect();
         for id in attached {
             let row = sqlx::query_as::<_, SessionMessage>("UPDATE session_messages SET seq = ?, created_at = ?, pinned = 1 WHERE id = ? RETURNING *")
                 .bind(next_seq)
@@ -652,15 +646,34 @@ async fn release_queued(pool: &DbPool, session_id: &str, snapshot: Option<&str>,
     Ok(Released { rows: out, starts_turn })
 }
 
+/// `(owner message id, attachment row id)` for every attachment row of the
+/// session, in transcript order. Both mention context and skill notes are
+/// user messages. Exclude tool results before SQLite parses their large JSON.
+async fn attachment_owners(conn: &mut sqlx::SqliteConnection, sid: &str) -> Result<Vec<(String, String)>> {
+    let rows: Vec<(String, String)> = sqlx::query_as(
+        "SELECT json_extract(extra, '$.attachment_for_message_id') AS owner, id FROM session_messages \
+         WHERE session_id = ? AND role = 'user' AND typeof(owner) = 'text' ORDER BY seq ASC, id ASC",
+    )
+    .bind(sid)
+    .fetch_all(&mut *conn)
+    .await?;
+    Ok(rows)
+}
+
 /// Cancel a queued user message. Returns false when not a queued row of
 /// this session. Attachment files listed in `extra.attachments[].path` are
 /// deleted best-effort, as are mention rows tied to it.
 pub async fn cancel_queued_user_message(pool: &DbPool, session_id: &str, message_id: &str) -> Result<bool> {
     let sid = db_id(session_id);
-    let Some(row) = get_message(pool, message_id).await? else { return Ok(false) };
-    if row.session_id != sid || !may_cancel(&row) {
+    // The row is read and removed under one write lock: a release that
+    // promotes it to `chat` cannot slip in between and lose the message.
+    let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
+    let Some(row) = get_message(&mut *tx, message_id).await? else { return Ok(false) };
+    if row.session_id != sid || !may_cancel(&row) || !take_back(&mut tx, &sid, &row).await? {
         return Ok(false);
     }
+    bump_history_revision(&mut *tx, &sid, true).await?;
+    tx.commit().await?;
     if let Some(Value::Array(atts)) = row.extra_json().and_then(|e| e.get("attachments").cloned()) {
         for att in atts {
             if let Some(p) = att.get("path").and_then(|p| p.as_str()) {
@@ -668,19 +681,25 @@ pub async fn cancel_queued_user_message(pool: &DbPool, session_id: &str, message
             }
         }
     }
-    let mut tx = pool.begin().await?;
+    Ok(true)
+}
+
+/// Delete `row` and the rows attached to it, only if it is still of the kind
+/// it was judged cancellable as. False when it moved on (a stale read).
+async fn take_back(conn: &mut sqlx::SqliteConnection, sid: &str, row: &SessionMessage) -> Result<bool> {
+    let gone = sqlx::query("DELETE FROM session_messages WHERE id = ? AND session_id = ? AND kind = ?").bind(&row.id).bind(sid).bind(&row.kind).execute(&mut *conn).await?;
+    if gone.rows_affected() != 1 {
+        return Ok(false);
+    }
     sqlx::query(
         "DELETE FROM session_messages WHERE session_id = ? \
          AND json_extract(extra, '$.attachment_for_message_id') IN (?, ?)",
     )
-    .bind(&sid)
+    .bind(sid)
     .bind(crate::codec::api_uuid(&row.id))
     .bind(&row.id)
-    .execute(&mut *tx)
+    .execute(&mut *conn)
     .await?;
-    sqlx::query("DELETE FROM session_messages WHERE id = ?").bind(&row.id).execute(&mut *tx).await?;
-    tx.commit().await?;
-    bump_history_revision(pool, &sid, true).await?;
     Ok(true)
 }
 
@@ -782,18 +801,17 @@ pub async fn snapshot_marks(pool: &DbPool, db_session_id: &str) -> Result<Vec<St
 }
 
 /// `extra.sent_from` of the newest user row that came from another
-/// workspace (for hop counting), queued rows included.
+/// workspace (for hop counting), queued rows included. `None` when a prompt
+/// the user wrote is newer: the user picked the work back up, so a chain
+/// of agents messaging each other starts again from them.
 pub async fn latest_sent_from(pool: &DbPool, session_id: &str) -> Result<Option<Value>> {
-    let row: Option<(Option<String>,)> = sqlx::query_as(concat!(
-        "SELECT json_extract(extra, '$.sent_from') FROM session_messages WHERE session_id = ? AND role = 'user' \
-         AND (kind = 'chat' OR kind IN ",
+    let sql = format!(
+        "SELECT json_extract(extra, '$.sent_from') FROM session_messages WHERE session_id = ? AND (({PROMPT}) OR (role = 'user' \
+         AND (kind = 'chat' OR kind IN {}) AND extra LIKE '%\"sent_from\"%' \
+         AND json_extract(extra, '$.sent_from') IS NOT NULL)) ORDER BY seq DESC, id DESC LIMIT 1",
         queued_kinds!(),
-        ") AND extra LIKE '%\"sent_from\"%' \
-         AND json_extract(extra, '$.sent_from') IS NOT NULL ORDER BY seq DESC, id DESC LIMIT 1",
-    ))
-    .bind(db_id(session_id))
-    .fetch_optional(pool)
-    .await?;
+    );
+    let row: Option<(Option<String>,)> = sqlx::query_as(sqlx::AssertSqlSafe(&*sql)).bind(db_id(session_id)).fetch_optional(pool).await?;
     Ok(row.and_then(|r| r.0).and_then(|s| serde_json::from_str(&s).ok()))
 }
 
@@ -819,6 +837,11 @@ pub async fn newest_memory_note(pool: &DbPool, session_id: &str) -> Result<Optio
     newest_note_extra(pool, session_id, crate::MEMORY_NOTE_KEY).await
 }
 
+/// Whether commit trailers were enabled in the latest attribution note.
+pub async fn newest_attribution_note(pool: &DbPool, session_id: &str) -> Result<Option<bool>> {
+    Ok(newest_note_extra(pool, session_id, crate::ATTRIBUTION_NOTE_KEY).await?.and_then(|v| v.as_bool()))
+}
+
 /// `extra.current_date` of the session's newest `<current_date>` note
 /// ([`crate::DATE_NOTE_KEY`]), in any kind but `reverted`; `None` when it
 /// has none.
@@ -838,6 +861,13 @@ pub async fn newest_global_instructions_note(pool: &DbPool, session_id: &str) ->
 /// has none.
 pub async fn newest_skills_note(pool: &DbPool, session_id: &str) -> Result<Option<Value>> {
     newest_note_extra(pool, session_id, crate::SKILLS_NOTE_KEY).await
+}
+
+/// `extra.agents_note` of the session's newest `<agents>` note
+/// ([`crate::AGENTS_NOTE_KEY`]), in any kind but `reverted`; `None` when it
+/// has none.
+pub async fn newest_agents_note(pool: &DbPool, session_id: &str) -> Result<Option<Value>> {
+    newest_note_extra(pool, session_id, crate::AGENTS_NOTE_KEY).await
 }
 
 async fn newest_note_extra(pool: &DbPool, session_id: &str, key: &'static str) -> Result<Option<Value>> {

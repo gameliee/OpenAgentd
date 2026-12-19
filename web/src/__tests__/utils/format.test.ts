@@ -1,6 +1,7 @@
 import { describe, it, expect } from "bun:test";
-import { formatRelativeDate, formatCompactRelative, formatCompactDate, formatCompactUpcoming, isSleepMessage, extractSleepPrefix, shortId, formatTime, formatDateTime, formatFullDateTime, lastTurnText, finalAnswerBlocks, getTimezoneOffsetMinutes, wallClockToISO, isoToWallClock, formatInTimezone, formatDurationWords } from "@/utils/format";
+import { formatRelativeDate, formatCompactRelative, formatCompactDate, formatCompactUpcoming, formatTime, formatDateTime, formatFullDateTime, lastTurnText, finalAnswerBlocks, getTimezoneOffsetMinutes, wallClockToISO, isoToWallClock, formatInTimezone, formatDurationWords } from "@/utils/format";
 import { formatCommitTime } from "@/components/WorkspacePanel/diff-helpers";
+
 
 // ---------------------------------------------------------------------------
 // IANA timezone helpers (formatters are cached per zone; results must not mix)
@@ -115,115 +116,6 @@ describe("formatFullDateTime", () => {
 });
 
 // ---------------------------------------------------------------------------
-// extractSleepPrefix
-// ---------------------------------------------------------------------------
-
-describe("extractSleepPrefix", () => {
-  it("returns empty string for bare '<sleep>'", () => {
-    expect(extractSleepPrefix("<sleep>")).toBe("");
-  });
-
-  it("returns empty string for bare '[sleep]'", () => {
-    expect(extractSleepPrefix("[sleep]")).toBe("");
-  });
-
-  it("returns prefix text when content precedes sentinel", () => {
-    expect(extractSleepPrefix("hello <sleep>")).toBe("hello");
-    expect(extractSleepPrefix("some text [sleep]")).toBe("some text");
-  });
-
-  it("trims trailing whitespace from the prefix", () => {
-    expect(extractSleepPrefix("hello   <sleep>")).toBe("hello");
-    expect(extractSleepPrefix("hi\n[sleep]")).toBe("hi");
-  });
-
-  it("returns null for empty string", () => {
-    expect(extractSleepPrefix("")).toBeNull();
-  });
-
-  it("returns null for plain text without sentinel", () => {
-    expect(extractSleepPrefix("hello")).toBeNull();
-  });
-
-  it("returns null when sentinel is not at end", () => {
-    expect(extractSleepPrefix("<sleep> extra")).toBeNull();
-    expect(extractSleepPrefix("[sleep] trailing")).toBeNull();
-  });
-
-  it("returns null for wrong casing", () => {
-    expect(extractSleepPrefix("<SLEEP>")).toBeNull();
-    expect(extractSleepPrefix("[SLEEP]")).toBeNull();
-  });
-});
-
-// ---------------------------------------------------------------------------
-// isSleepMessage
-// ---------------------------------------------------------------------------
-
-describe("isSleepMessage", () => {
-  it("returns true for '<sleep>'", () => {
-    expect(isSleepMessage("<sleep>")).toBe(true);
-  });
-
-  it("returns true for '[sleep]'", () => {
-    expect(isSleepMessage("[sleep]")).toBe(true);
-  });
-
-  it("returns true when content precedes sentinel", () => {
-    expect(isSleepMessage("some text <sleep>")).toBe(true);
-    expect(isSleepMessage("hello [sleep]")).toBe(true);
-  });
-
-  it("returns true when trailing whitespace follows sentinel", () => {
-    expect(isSleepMessage("  <sleep>  ")).toBe(true);
-    expect(isSleepMessage("\t[sleep]\n")).toBe(true);
-  });
-
-  it("returns false for empty string", () => {
-    expect(isSleepMessage("")).toBe(false);
-  });
-
-  it("returns false for plain text", () => {
-    expect(isSleepMessage("hello")).toBe(false);
-  });
-
-  it("returns false when sentinel is not at end", () => {
-    expect(isSleepMessage("<sleep> extra")).toBe(false);
-  });
-
-  it("returns false for wrong casing", () => {
-    expect(isSleepMessage("<SLEEP>")).toBe(false);
-    expect(isSleepMessage("[SLEEP]")).toBe(false);
-  });
-});
-
-// ---------------------------------------------------------------------------
-// shortId
-// ---------------------------------------------------------------------------
-
-describe("shortId", () => {
-  it("returns the first 8 characters of a UUID", () => {
-    expect(shortId("550e8400-e29b-41d4-a716-446655440000")).toBe("550e8400");
-  });
-
-  it("returns the first 8 characters of any string", () => {
-    expect(shortId("abcdefghijklmnop")).toBe("abcdefgh");
-  });
-
-  it("returns the full string when shorter than 8 characters", () => {
-    expect(shortId("abc")).toBe("abc");
-  });
-
-  it("returns empty string for empty input", () => {
-    expect(shortId("")).toBe("");
-  });
-
-  it("returns exactly 8 characters when input is exactly 8", () => {
-    expect(shortId("12345678")).toBe("12345678");
-  });
-});
-
-// ---------------------------------------------------------------------------
 // formatTime
 // ---------------------------------------------------------------------------
 
@@ -307,31 +199,6 @@ describe("lastTurnText", () => {
     expect(lastTurnText(blocks)).toBe("reply 2");
   });
 
-  it("skips a pure sleep-sentinel text block", () => {
-    const blocks = [
-      block("user", "hi"),
-      block("text", "working on it <sleep>"),
-      block("text", "done"),
-    ];
-    expect(lastTurnText(blocks)).toBe("working on it\n\ndone");
-  });
-
-  it("keeps prefix before sleep sentinel and continues with later text", () => {
-    const blocks = [
-      block("text", "thinking... <sleep>"),
-      block("text", "final answer"),
-    ];
-    expect(lastTurnText(blocks)).toBe("thinking...\n\nfinal answer");
-  });
-
-  it("drops a text block that is only the sentinel", () => {
-    const blocks = [
-      block("text", "<sleep>"),
-      block("text", "result"),
-    ];
-    expect(lastTurnText(blocks)).toBe("result");
-  });
-
   it("handles no user block — treats all blocks as the last turn", () => {
     const blocks = [block("text", "a"), block("text", "b")];
     expect(lastTurnText(blocks)).toBe("a\n\nb");
@@ -348,13 +215,12 @@ describe("lastTurnText", () => {
 });
 
 describe("finalAnswerBlocks", () => {
-  it("is the prose after the turn's last tool call, blank and sentinel-only blocks left out", () => {
+  it("is the prose after the turn's last tool call, blank blocks left out", () => {
     const turn = [
       { id: "t1", type: "text", content: "Let me look." },
       { id: "x1", type: "tool", content: "" },
       { id: "h1", type: "thinking", content: "hmm" },
       { id: "t2", type: "text", content: "  " },
-      { id: "t3", type: "text", content: "<sleep>" },
       { id: "t4", type: "text", content: "Found it." },
     ] as import("@/api/types").ContentBlock[];
     expect(finalAnswerBlocks(turn).map((b) => b.id)).toEqual(["t4"]);

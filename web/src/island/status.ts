@@ -4,7 +4,7 @@
  */
 
 /** `done` and `failed` are finished sessions not opened yet (unread). */
-export type SessionState = 'running' | 'needs_input' | 'done' | 'failed'
+type SessionState = 'running' | 'needs_input' | 'done' | 'failed'
 
 /**
  * A session's goal: how far it has got while it works, and on a finished
@@ -76,9 +76,9 @@ export interface IslandSettings {
 
 export const DEFAULT_ISLAND_SETTINGS: IslandSettings = {
   enabled: true,
-  showWhenFrontmost: false,
+  showWhenFrontmost: true,
   showFinished: true,
-  expandOnHover: false,
+  expandOnHover: true,
 }
 
 export interface IslandView {

@@ -312,6 +312,10 @@ function PopoverContent({
         '--anchor-width': `${pos?.anchorWidth ?? 0}px`,
       } as React.CSSProperties}
       onClick={(e) => e.stopPropagation()}
+      // Closing, it plays its exit and is about to unmount: content that
+      // focuses a field on its next frame must not take focus from the
+      // control Escape just handed it back to.
+      inert={!open}
       {...props}
     >
       <KeyLayerScope layer={layer}>{children}</KeyLayerScope>
@@ -322,16 +326,8 @@ function PopoverContent({
 
 // ─── Semantic sub-parts ──────────────────────────────────────────────────────
 
-function PopoverHeader({ className, ...props }: ComponentPropsWithRef<'div'>) {
-  return <div data-slot="popover-header" className={cn('flex flex-col gap-0.5 text-sm', className)} {...props} />
-}
-
-function PopoverTitle({ className, ...props }: ComponentPropsWithRef<'h3'>) {
-  return <h3 data-slot="popover-title" className={cn('font-semibold text-(--color-text)', className)} {...props} />
-}
-
 function PopoverDescription({ className, ...props }: ComponentPropsWithRef<'p'>) {
   return <p data-slot="popover-description" className={cn('text-(--color-text-2)', className)} {...props} />
 }
 
-export { Popover, PopoverContent, PopoverDescription, PopoverHeader, PopoverTitle, PopoverTrigger }
+export { Popover, PopoverContent, PopoverDescription, PopoverTrigger }

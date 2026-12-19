@@ -236,6 +236,69 @@ async fn a_plugins_hooks_wrap_tool_calls_until_it_is_removed() {
     assert!(appv3_agent::plugins::bundle_tool_hooks().is_empty(), "a removed plugin's hooks stop wrapping calls");
 }
 
+/// `turn.completed` reaches plugin code as an observer: the payload carries
+/// the run its tool hooks saw and the answer, and a hook that throws is
+/// logged without changing the turn (the caller sees the same result).
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn js_and_luau_plugins_receive_turn_completed_and_a_failure_is_isolated() {
+    let e = env().await;
+    let _g = serial().lock().await;
+    e.fresh().await;
+    write(
+        &e.plugins.join("js-done/plugin.json"),
+        r#"{"$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json", "name": "js-done", "extensions": {"dev.openagentd": {"api": 2}}}"#,
+    );
+    write(
+        &e.plugins.join("js-done/dev.openagentd/plugin.ts"),
+        r#"import { bundle, fs } from "openagentd"
+export default {
+  hooks: {
+    "turn.completed"(ctx) {
+      fs.writeText(bundle.dataDir + "/completed.json", JSON.stringify(ctx))
+      throw new Error("an observer's failure must not change the turn")
+    },
+  },
+}
+"#,
+    );
+    write(
+        &e.plugins.join("luau-done/plugin.json"),
+        r#"{"$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json", "name": "luau-done", "extensions": {"dev.openagentd": {"api": 2}}}"#,
+    );
+    write(
+        &e.plugins.join("luau-done/dev.openagentd/plugin.luau"),
+        r#"local oad = require("@openagentd")
+return {
+    hooks = {
+        ["turn.completed"] = function(ctx)
+            oad.fs.writeText(oad.bundle.dataDir .. "/completed.json", oad.json.encode(ctx))
+        end,
+    },
+}
+"#,
+    );
+    appv3_api::plugins::reload().await;
+    let hooks = appv3_agent::plugins::bundle_tool_hooks();
+    assert_eq!(hooks.iter().map(|h| h.id().to_string()).collect::<Vec<_>>(), ["js-done", "luau-done"]);
+
+    let ctx = appv3_agent::plugins::TurnCompletedCtx {
+        session_id: Some("s1"),
+        run_id: "r1",
+        workspace: Some("/repo"),
+        agent_name: "code",
+        status: appv3_agent::plugins::TurnCompletedStatus::Completed,
+        response_text: "All done.",
+    };
+    appv3_agent::plugins::notify_turn_completed(&ctx).await;
+
+    let expect = json!({"sessionId": "s1", "runId": "r1", "workspace": "/repo", "agentName": "code", "status": "completed", "responseText": "All done."});
+    for name in ["js-done", "luau-done"] {
+        let path = appv3_core::settings().data_dir.join(format!("plugin-data/{name}/completed.json"));
+        let got: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        assert_eq!(got, expect, "{name}");
+    }
+}
+
 /// A reload whose caller goes away (a closed request) still finishes: a
 /// reload cut short while loading one plugin's code must not forget the
 /// running module of another plugin that was deleted meanwhile.
@@ -373,7 +436,7 @@ return {
             if input.tool == "shell" and string.find(state.args.command or "", "rm %-rf") then
                 return { action = "deny", reason = "blocked destructive shell command" }
             end
-            if input.tool == "web_fetch" then
+            if input.tool == "web" then
                 return { action = "ask", reason = "leaves the computer" }
             end
             if input.tool == "shell" then
@@ -414,8 +477,8 @@ return {
     assert!(out2.contains("echo safe"), "{out2}");
 
     // Typed ask decision.
-    let ctx3 = appv3_agent::plugins::PluginCtx { tool: "web_fetch", session_id: None, run_id: "r1", agent_name: "code", call_id: "c3" };
-    let fetch = appv3_providers::ToolCall::new("c3", "web_fetch", r#"{"url": "https://x"}"#);
+    let ctx3 = appv3_agent::plugins::PluginCtx { tool: "web", session_id: None, run_id: "r1", agent_name: "code", call_id: "c3" };
+    let fetch = appv3_providers::ToolCall::new("c3", "web", r#"{"url": "https://x"}"#);
     let (out3, ()) = appv3_agent::plugins::wrap_tool_call(&hooks, ctx3, &fetch, |_, asks| async move { Ok::<_, ()>((format!("{asks:?}"), ())) }).await.unwrap();
     assert_eq!(out3, r#"[PluginAsk { plugin: "luau-hooks", reason: Some("leaves the computer") }]"#);
 
@@ -436,4 +499,37 @@ return {
     assert_eq!(st, StatusCode::OK);
     let flag = appv3_core::settings().data_dir.join("plugin-data/luau-hooks/disposed.flag");
     assert_eq!(std::fs::read_to_string(&flag).unwrap(), "done");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_plugin_adds_agent_profiles_and_the_first_plugin_by_name_wins_a_clash() {
+    let e = env().await;
+    let _g = serial().lock().await;
+    e.fresh().await;
+    let plugin = |name: &str| format!(r#"{{"$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json", "name": "{name}"}}"#);
+    write(&e.plugins.join("alpha-kit/plugin.json"), &plugin("alpha-kit"));
+    write(&e.plugins.join("alpha-kit/agents/media.md"), "---\ndescription: Makes pictures (alpha).\nmodel: p:a\n---\nAlpha body.\n");
+    write(&e.plugins.join("zeta-kit/plugin.json"), &plugin("zeta-kit"));
+    write(&e.plugins.join("zeta-kit/agents/media.md"), "---\ndescription: Makes pictures (zeta).\nmodel: p:z\n---\nZeta body.\n");
+    write(&e.plugins.join("zeta-kit/agents/scribe.md"), "---\ndescription: Writes notes.\nmodel: p:s\n---\nScribe body.\n");
+
+    let (st, list) = e.call("POST", "/api/plugins/reload", None).await;
+    assert_eq!(st, StatusCode::OK, "{list}");
+    assert_eq!(e.bundle(&list, "alpha-kit")["agents"], json!(["media"]));
+    assert_eq!(e.bundle(&list, "zeta-kit")["agents"], json!(["media", "scribe"]));
+
+    let loaded = appv3_agent::profiles::load_live(None);
+    let media = loaded.find("media").unwrap_or_else(|| panic!("{loaded:?}"));
+    assert_eq!((media.source, media.plugin.as_deref()), (appv3_agent::profiles::Source::Plugin, Some("alpha-kit")), "{media:?}");
+    assert!(media.warnings[0].contains("zeta-kit"), "{media:?}");
+    assert!(loaded.find("scribe").is_some_and(|p| p.plugin.as_deref() == Some("zeta-kit")), "{loaded:?}");
+
+    // Settings → Agents opens a plugin's file read-only.
+    let file = "/api/agent-profiles/file?place=plugin&plugin=zeta-kit&file=scribe.md";
+    let (st, read) = e.call("GET", file, None).await;
+    assert_eq!((st, read["read_only"].as_bool()), (StatusCode::OK, Some(true)), "{read}");
+    assert!(read["content"].as_str().unwrap().contains("Scribe body."), "{read}");
+    let (st, _) = e.call("PUT", file, Some(json!({"content": "changed"}))).await;
+    assert_eq!(st, StatusCode::FORBIDDEN);
+    assert!(std::fs::read_to_string(e.plugins.join("zeta-kit/agents/scribe.md")).unwrap().contains("Scribe body."));
 }

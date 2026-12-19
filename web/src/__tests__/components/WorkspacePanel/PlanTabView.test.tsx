@@ -56,11 +56,14 @@ interface FetchCall {
 
 let calls: FetchCall[] = []
 let goalSettings: Record<string, unknown> = {}
+// Workspace files the stat route finds; any other path answers 404.
+let workspaceFiles: string[] = []
 const markTurnResuming = mock(() => {})
 
 beforeEach(() => {
   calls = []
-  goalSettings = { max_turns: 50, default_max_turns: 50, allow_questions: true, keep_going_default: false }
+  workspaceFiles = []
+  goalSettings = { max_turns: 50, default_max_turns: 50, allow_questions: true, keep_going_default: true }
   markTurnResuming.mockClear()
   clearQuestionDrafts()
   clearPlanReviewDrafts()
@@ -74,6 +77,10 @@ beforeEach(() => {
     const url = String(input)
     const method = init?.method ?? 'GET'
     calls.push({ url, method, body: init?.body ? JSON.parse(String(init.body)) : null })
+    if (url.includes('/workspace/files/stat')) {
+      const path = new URL(url, 'http://test').searchParams.get('path') ?? ''
+      return workspaceFiles.includes(path) ? new Response(JSON.stringify({ path, name: path })) : new Response('{}', { status: 404 })
+    }
     if (url.endsWith('/plan/revisions')) {
       return new Response(JSON.stringify({ current: 2, revisions: [{ revision: 1, author: 'agent', at: PLAN.updated_at, submitted: true, approved: false }, { revision: 2, author: 'agent', at: PLAN.updated_at, submitted: true, approved: false }] }))
     }
@@ -492,7 +499,7 @@ describe('PlanTabView — Approve and Approve and keep going', () => {
   })
 
   it('reads Approve, then Approve and keep going with the turns behind its ⌄, once', async () => {
-    goalSettings = { ...goalSettings, max_turns: 30 }
+    goalSettings = { ...goalSettings, max_turns: 30, keep_going_default: false }
     renderTab({ plan: WITH_DONE_WHEN })
     await screen.findByRole('button', { name: 'Approve and keep going (30 turns)' })
     expect(deckNames()).toEqual(['Reply in chat', 'Approve', 'Approve and keep going (30 turns)', 'Change turns'])
@@ -503,7 +510,7 @@ describe('PlanTabView — Approve and Approve and keep going', () => {
   })
 
   it('offers only Approve and keep going when Settings say to keep going', async () => {
-    goalSettings = { ...goalSettings, keep_going_default: true, max_turns: 30 }
+    goalSettings = { ...goalSettings, max_turns: 30 }
     renderTab({ plan: WITH_DONE_WHEN })
     const keepGoing = await screen.findByRole('button', { name: 'Approve and keep going (30 turns)' })
     await waitFor(() => expect(keepGoing.getAttribute('data-variant')).toBe('primary'))
@@ -518,7 +525,7 @@ describe('PlanTabView — Approve and Approve and keep going', () => {
   })
 
   it('approves and keeps going with ⌘↵ when Settings say to keep going', async () => {
-    goalSettings = { ...goalSettings, keep_going_default: true }
+    // keep_going_default is true by default now
     usePlanSurface.setState({ tabShown: true })
     renderTab({ plan: WITH_DONE_WHEN })
     await screen.findByRole('button', { name: /^Approve and keep going/ })
@@ -529,13 +536,14 @@ describe('PlanTabView — Approve and Approve and keep going', () => {
   })
 
   it('offers plain Approve without a Done when, even when Settings say to keep going', async () => {
-    goalSettings = { ...goalSettings, keep_going_default: true }
+    // keep_going_default is true by default now
     renderTab()
     await waitFor(() => expect(calls.some((call) => call.url.includes('/settings/goals'))).toBe(true))
     expect(deckNames()).toEqual(['Reply in chat', 'Approve'])
   })
 
   it('starts no goal with plain Approve', async () => {
+    goalSettings = { ...goalSettings, keep_going_default: false }
     renderTab({ plan: WITH_DONE_WHEN })
     await screen.findByRole('button', { name: /^Approve and keep going/ })
     fireEvent.click(screen.getByRole('button', { name: 'Approve' }))
@@ -554,6 +562,7 @@ describe('PlanTabView — Approve and Approve and keep going', () => {
   })
 
   it('blocks only Approve and keep going on turns out of range', async () => {
+    goalSettings = { ...goalSettings, keep_going_default: false }
     renderTab({ plan: WITH_DONE_WHEN })
     fireEvent.click(await screen.findByRole('button', { name: 'Change turns' }))
     fireEvent.change(await screen.findByLabelText('Turns for this goal'), { target: { value: '0' } })
@@ -591,7 +600,8 @@ const VISUAL_PLAN: SessionPlan = {
 describe('PlanTabView — links, images and the Appendix', () => {
   beforeEach(() => localStorage.clear())
 
-  it('opens HTML attachments in Preview and other workspace files as file tabs', () => {
+  it('opens HTML attachments in Preview and other workspace files as file tabs', async () => {
+    workspaceFiles = ['.agents/plans/ship-it-0000abcd/mockup.html', '.agents/plans/ship-it-0000abcd/b.html', 'docs/notes.md']
     const onOpenFile = mock((..._args: unknown[]) => {})
     const onOpenPreview = mock((..._args: unknown[]) => {})
     renderTab({ plan: VISUAL_PLAN, onOpenFile, onOpenPreview, workspace: '/repo/project' })
@@ -599,15 +609,41 @@ describe('PlanTabView — links, images and the Appendix', () => {
     fireEvent.click(screen.getByRole('link', { name: 'mockup' }))
     fireEvent.click(screen.getByRole('link', { name: 'absolute mockup' }))
     fireEvent.click(screen.getByRole('link', { name: 'notes' }))
-    expect(onOpenPreview.mock.calls.map(([path]) => path)).toEqual(['.agents/plans/ship-it-0000abcd/mockup.html', '.agents/plans/ship-it-0000abcd/b.html'])
+    await waitFor(() => expect(onOpenFile).toHaveBeenCalledTimes(1))
+    await waitFor(() => expect(onOpenPreview).toHaveBeenCalledTimes(2))
+    expect(onOpenPreview.mock.calls.map(([path]) => String(path)).sort((a, b) => a.localeCompare(b))).toEqual(['.agents/plans/ship-it-0000abcd/b.html', '.agents/plans/ship-it-0000abcd/mockup.html'])
     expect(onOpenFile.mock.calls.map(([path]) => path)).toEqual(['docs/notes.md'])
     expect(screen.getByRole('link', { name: 'the site' }).getAttribute('target')).toBe('_blank')
   })
 
-  it('opens an HTML attachment as a file when previews are unavailable', () => {
+  it('opens a link written from the plan file, as GitHub reads it', async () => {
+    workspaceFiles = ['.agents/plans/ship-it-0000abcd/mockup.html', '.agents/mockups/side.html']
+    const onOpenPreview = mock((..._args: unknown[]) => {})
+    const plan = { ...PLAN, content: '# Ship it\n\n[beside](ship-it-0000abcd/mockup.html) and [up](../mockups/side.html)' }
+    renderTab({ plan, onOpenPreview, workspace: '/repo/project' })
+
+    fireEvent.click(screen.getByRole('link', { name: 'beside' }))
+    fireEvent.click(screen.getByRole('link', { name: 'up' }))
+    await waitFor(() => expect(onOpenPreview).toHaveBeenCalledTimes(2))
+    expect(onOpenPreview.mock.calls.map(([path]) => String(path)).sort((a, b) => a.localeCompare(b))).toEqual(['.agents/mockups/side.html', '.agents/plans/ship-it-0000abcd/mockup.html'])
+  })
+
+  it('says so when a linked file is not in the workspace', async () => {
+    const onOpenPreview = mock((..._args: unknown[]) => {})
+    const plan = { ...PLAN, content: '# Ship it\n\n[gone](ship-it-0000abcd/gone.html)' }
+    renderTab({ plan, onOpenPreview, workspace: '/repo/project' })
+
+    fireEvent.click(screen.getByRole('link', { name: 'gone' }))
+    await waitFor(() => expect(useToastStore.getState().toasts.map((t) => t.title)).toEqual(['File not found']))
+    expect(onOpenPreview).not.toHaveBeenCalled()
+  })
+
+  it('opens an HTML attachment as a file when previews are unavailable', async () => {
+    workspaceFiles = ['.agents/plans/ship-it-0000abcd/mockup.html']
     const onOpenFile = mock((..._args: unknown[]) => {})
     renderTab({ plan: VISUAL_PLAN, onOpenFile, workspace: '/repo/project' })
     fireEvent.click(screen.getByRole('link', { name: 'mockup' }))
+    await waitFor(() => expect(onOpenFile).toHaveBeenCalledTimes(1))
     expect(onOpenFile.mock.calls.map(([path]) => path)).toEqual(['.agents/plans/ship-it-0000abcd/mockup.html'])
   })
 

@@ -6,9 +6,8 @@
  * .showModal() / .close() calls that conflict with controlled React state;
  * a portal div gives the same stacking-context isolation without the mismatch.
  *
- * API (drop-in for the previous base-ui version):
+ * API:
  *   <Dialog open onOpenChange={fn}>
- *     <DialogTrigger>…</DialogTrigger>
  *     <DialogContent showCloseButton?>…</DialogContent>
  *   </Dialog>
  *
@@ -84,17 +83,6 @@ function Dialog({ open: controlledOpen, onOpenChange, defaultOpen = false, child
     <DialogContext.Provider value={{ open, setOpen, titleId }}>
       {children}
     </DialogContext.Provider>
-  )
-}
-
-// ─── Trigger ────────────────────────────────────────────────────────────────
-
-function DialogTrigger({ children, ...props }: ComponentPropsWithRef<'button'>) {
-  const { setOpen } = useDialog()
-  return (
-    <button type="button" onClick={() => setOpen(true)} {...props}>
-      {children}
-    </button>
   )
 }
 
@@ -378,24 +366,11 @@ function DialogDescription({ className, ...props }: ComponentPropsWithRef<'p'>) 
   )
 }
 
-function DialogClose({ children, ...props }: ComponentPropsWithRef<'button'>) {
-  const { setOpen } = useDialog()
-  return (
-    <button type="button" onClick={() => setOpen(false)} {...props}>
-      {children}
-    </button>
-  )
-}
-
 export {
   Dialog,
-  DialogClose,
   DialogContent,
   DialogDescription,
   DialogFooter,
   DialogHeader,
-  DialogOverlay,
-  DialogPortal,
   DialogTitle,
-  DialogTrigger,
 }

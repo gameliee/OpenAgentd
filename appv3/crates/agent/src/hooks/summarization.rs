@@ -1,20 +1,20 @@
 //! `SummarizationHook` — context-window summarization.
 
-use super::{AgentState, Hook, ModelRequest, RunContext};
+use super::{AgentState, Hook, ModelRequest, RunContext, RunMode};
 use crate::events::{self, UsageFrame};
 use crate::plan;
 use crate::prompts;
 use crate::stream_store::store;
-use crate::streaming::{merge_consecutive_user_messages, RetryItem, RetryStream};
-use appv3_providers::{registry::get_model_limits, usage::usage_to_dict, ChatMessage, ContentBlock, Kwargs, LlmProvider, MessageMeta};
+use crate::streaming::merge_consecutive_user_messages;
+use appv3_providers::{registry::get_model_limits, ChatMessage, ContentBlock, LlmProvider, MessageMeta};
 use async_trait::async_trait;
 use serde_json::{json, Map, Value};
 use std::collections::{HashMap, HashSet};
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, SystemTime};
+use std::time::Duration;
 
-use super::otel::{set_usage_span_attributes, WORKSPACE_ATTR};
+use super::otel::WORKSPACE_ATTR;
 use appv3_core::otel::{self, Span, SpanKind};
 
 /// Who a summarization span belongs to. The LLM-call span carries it too:
@@ -27,14 +27,6 @@ fn span_identity(ctx: &RunContext) -> Vec<(&'static str, Value)> {
         attrs.push((WORKSPACE_ATTR, json!(ws)));
     }
     attrs
-}
-
-/// A failed summariser LLM call (`type(exc).__name__`, qualified name, `str(exc)`).
-struct LlmFailure {
-    name: String,
-    qualified: String,
-    message: String,
-    cancelled: bool,
 }
 
 pub const DEFAULT_PROMPT_TOKEN_THRESHOLD: i64 = 250_000;
@@ -192,62 +184,6 @@ fn summary_max_tokens(cap: i64, context_window: Option<i64>, prompt_tokens: i64)
     Some((window - prompt_tokens - margin).clamp(MIN_SUMMARY_TOKENS.min(cap), cap))
 }
 
-pub fn prompt_token_threshold_for_model(model_id: Option<&str>) -> i64 {
-    let l = get_model_limits(model_id);
-    let known: Vec<i64> = [l.context_length, l.max_input_tokens].into_iter().flatten().collect();
-    match known.iter().min() {
-        Some(m) => (*m as f64 * CONTEXT_RATIO) as i64,
-        None => DEFAULT_PROMPT_TOKEN_THRESHOLD,
-    }
-}
-
-pub fn resolve_prompt_token_threshold(model_id: Option<&str>, custom: Option<i64>) -> i64 {
-    let auto = prompt_token_threshold_for_model(model_id);
-    match custom {
-        Some(c) if c < auto => c,
-        _ => auto,
-    }
-}
-
-/// Source of the user's `summarization.prompt_token_threshold` override.
-pub type CustomThreshold = Arc<dyn Fn() -> Option<i64> + Send + Sync>;
-
-fn custom_threshold_from_settings() -> Option<i64> {
-    cached_custom_threshold(&appv3_core::settings::settings().runtime_settings_path())
-}
-
-/// Files modified this recently are always re-read: on filesystems with
-/// coarse mtimes a second save in the same tick keeps the same stamp.
-const RACY_WINDOW: Duration = Duration::from_secs(2);
-
-struct CachedThreshold {
-    path: PathBuf,
-    /// `(mtime, len)` of `settings.yaml`, `None` when it could not be stat'ed.
-    stamp: Option<(SystemTime, u64)>,
-    value: Option<i64>,
-}
-
-static CUSTOM_THRESHOLD_CACHE: Mutex<Option<CachedThreshold>> = Mutex::new(None);
-
-fn file_stamp(path: &Path) -> Option<(SystemTime, u64)> {
-    let meta = std::fs::metadata(path).ok()?;
-    Some((meta.modified().ok()?, meta.len()))
-}
-
-/// `summarization.prompt_token_threshold` from `path`, re-parsed only when the
-/// file's mtime or size changes (a stat is ~1µs; a parse is ~1ms).
-fn cached_custom_threshold(path: &Path) -> Option<i64> {
-    let stamp = file_stamp(path);
-    let racy = stamp.is_some_and(|(mtime, _)| SystemTime::now().duration_since(mtime).map_or(true, |age| age < RACY_WINDOW));
-    let mut cache = CUSTOM_THRESHOLD_CACHE.lock().unwrap_or_else(|e| e.into_inner());
-    if let Some(hit) = cache.as_ref().filter(|c| !racy && c.path == path && c.stamp == stamp) {
-        return hit.value;
-    }
-    let value = appv3_core::runtime_settings::load_runtime_settings_from(path).ok().and_then(|s| s.summarization.prompt_token_threshold);
-    *cache = Some(CachedThreshold { path: path.to_path_buf(), stamp, value });
-    value
-}
-
 /// Called with `(session_id, summary)` after each successful compaction of a
 /// session, and the newest message the user wrote that it covered (`None`
 /// when it covered none); see [`crate::hooks::title::build_summary_retitle`].
@@ -321,7 +257,14 @@ pub struct SummarizationHook {
     keep_brief: bool,
     /// The session's guard, held while a summary runs.
     guard: Option<Arc<CompactionGuard>>,
+    /// When the last automatic summary failed: no new one is tried for
+    /// [`RETRY_AFTER_FAILURE`], since the history is still as long.
+    failed_at: Mutex<Option<std::time::Instant>>,
 }
+
+/// After a summary fails, automatic compaction waits this long. `/compact`
+/// and idle compaction are the user's or the timer's own request and still run.
+const RETRY_AFTER_FAILURE: Duration = Duration::from_secs(120);
 
 /// `build_summarization_hook`.
 pub fn build_summarization_hook(provider: Arc<dyn LlmProvider>, mode: &str, model_id: Option<&str>, support_interrupt: bool) -> Option<SummarizationHook> {
@@ -352,6 +295,7 @@ pub fn build_summarization_hook(provider: Arc<dyn LlmProvider>, mode: &str, mode
         on_summary: None,
         keep_brief: false,
         guard: None,
+        failed_at: Mutex::new(None),
     })
 }
 
@@ -475,9 +419,10 @@ fn skill_tool_pairs(messages: &[ChatMessage], pool: &[usize]) -> HashSet<usize> 
 
 /// The newest note of each of [`appv3_db::KEPT_NOTE_KEYS`] in `pool`: the
 /// `<workspace>` and `<project_instructions>` notes (`crate::workspace_note`),
+/// `<workspace_files>` (`crate::workspace_files`),
 /// `<global_instructions>` (`crate::global_note`), `<openagentd_memory>`
 /// (`crate::memory_note`) and `<current_date>` (`crate::date_note`). The
-/// skills notes are [`skills_list`]'s.
+/// skills and agents notes are [`skills_list`]'s and [`agents_list`]'s.
 ///
 /// Each is written once, and again only when the workspace moves, so
 /// compacting them away would leave the agent without its root, its
@@ -488,33 +433,53 @@ fn skill_tool_pairs(messages: &[ChatMessage], pool: &[usize]) -> HashSet<usize> 
 fn workspace_notes(messages: &[ChatMessage], pool: &[usize]) -> impl Iterator<Item = usize> {
     let newest =
         |key: &str| pool.iter().rev().copied().find(|&i| messages[i].meta().kind == appv3_db::kind::NOTE && messages[i].meta().extra.as_ref().is_some_and(|e| e.contains_key(key)));
-    appv3_db::KEPT_NOTE_KEYS.into_iter().filter(|k| *k != appv3_db::SKILLS_NOTE_KEY).filter_map(newest).collect::<Vec<_>>().into_iter()
+    appv3_db::KEPT_NOTE_KEYS.into_iter().filter(|k| *k != appv3_db::SKILLS_NOTE_KEY && *k != appv3_db::AGENTS_NOTE_KEY).filter_map(newest).collect::<Vec<_>>().into_iter()
 }
 
-/// What compaction keeps of the `<available_skills>` notes it folds away
-/// (`crate::skills_note`): the newest of them when it lists every skill
+/// What compaction keeps of a kind of list note (`<available_skills>`,
+/// `<agents>`) it folds away: the newest of them when it lists everything
 /// (`Ok`, kept in place), or the list as of it, for a full note in its
 /// place (`Err`). Notes after it stay as they are. `None` when none is
-/// folded.
-fn skills_list(messages: &[ChatMessage], to_summarise: &[usize]) -> Option<Result<usize, crate::skills_note::Skills>> {
-    let (i, record) = to_summarise.iter().rev().find_map(|&i| {
+/// folded. `record` reads a note's `(full, list)`.
+fn folded_list<T>(messages: &[ChatMessage], to_summarise: &[usize], record: impl Fn(Option<&Map<String, Value>>) -> Option<(bool, T)>) -> Option<Result<usize, T>> {
+    let (i, (full, list)) = to_summarise.iter().rev().find_map(|&i| {
         let m = &messages[i];
-        (m.meta().kind == appv3_db::kind::NOTE).then(|| crate::skills_note::Record::of(m.meta().extra.as_ref())).flatten().map(|r| (i, r))
+        (m.meta().kind == appv3_db::kind::NOTE).then(|| record(m.meta().extra.as_ref())).flatten().map(|r| (i, r))
     })?;
-    Some(if record.full { Ok(i) } else { Err(record.skills) })
+    Some(if full { Ok(i) } else { Err(list) })
 }
 
-/// Restate the skill list in a full `<available_skills>` note just before
-/// the summary at `summary_at`, in place of the change notes folded away.
-fn carry_skills(state: &mut AgentState, summary_at: usize, skills: crate::skills_note::Skills) {
-    let record = crate::skills_note::Record { full: true, skills };
-    let text = crate::skills_note::full_text(&record.skills);
+/// The skills notes compaction folds away (`crate::skills_note`).
+fn skills_list(messages: &[ChatMessage], to_summarise: &[usize]) -> Option<Result<usize, crate::skills_note::Skills>> {
+    folded_list(messages, to_summarise, |e| crate::skills_note::Record::of(e).map(|r| (r.full, r.skills)))
+}
+
+/// The agents notes compaction folds away (`crate::agents_note`).
+fn agents_list(messages: &[ChatMessage], to_summarise: &[usize]) -> Option<Result<usize, crate::agents_note::Agents>> {
+    folded_list(messages, to_summarise, |e| crate::agents_note::Record::of(e).map(|r| (r.full, r.agents)))
+}
+
+/// Restate a list in a full note just before the summary at `summary_at`, in
+/// place of the change notes folded away.
+fn carry_list(state: &mut AgentState, summary_at: usize, key: &str, text: String, record: Value) {
     let mut extra = Map::new();
     extra.insert("hidden_from_user".into(), json!(true));
     extra.insert("hidden_from_summary".into(), json!(true));
-    extra.insert(appv3_db::SKILLS_NOTE_KEY.into(), serde_json::to_value(&record).unwrap_or(Value::Null));
+    extra.insert(key.into(), record);
     let meta = MessageMeta { kind: appv3_db::kind::NOTE.into(), pinned: true, extra: Some(extra), ..Default::default() };
     state.messages.insert(summary_at, ChatMessage::User { content: Some(text), parts: None, meta });
+}
+
+fn carry_skills(state: &mut AgentState, summary_at: usize, skills: crate::skills_note::Skills) {
+    let record = crate::skills_note::Record { full: true, skills };
+    let text = crate::skills_note::full_text(&record.skills);
+    carry_list(state, summary_at, appv3_db::SKILLS_NOTE_KEY, text, serde_json::to_value(&record).unwrap_or(Value::Null));
+}
+
+fn carry_agents(state: &mut AgentState, summary_at: usize, agents: crate::agents_note::Agents) {
+    let record = crate::agents_note::Record { full: true, agents };
+    let text = crate::agents_note::full_text(&record.agents);
+    carry_list(state, summary_at, appv3_db::AGENTS_NOTE_KEY, text, serde_json::to_value(&record).unwrap_or(Value::Null));
 }
 
 /// Restate the session plan in a pinned note just before the summary at
@@ -606,122 +571,10 @@ impl SummarizationHook {
         }
     }
 
-    /// The LLM call inside the `summarization_llm_call` CLIENT span.
-    async fn call_llm(&self, ctx: &RunContext, messages: Vec<ChatMessage>, tools: Option<&[Value]>, max_tokens: Option<i64>) -> Result<(String, Option<Value>), LlmFailure> {
-        let span = Span::start("summarization_llm_call", SpanKind::Client, span_identity(ctx));
-        let t0 = std::time::Instant::now();
-        let model_id = self.model_id.clone().or_else(|| self.provider.cost_model_id()).filter(|m| !m.is_empty());
-        let mut provider_name = self.provider.provider_name().filter(|p| !p.is_empty()).map(String::from);
-        span.set_attr("gen_ai.operation.name", "summarization");
-        if let Some(p) = &provider_name {
-            span.set_attr("gen_ai.provider.name", p.as_str());
+    fn note_failure(&self, forced: bool) {
+        if !forced {
+            *self.failed_at.lock().unwrap() = Some(std::time::Instant::now());
         }
-        if let Some(mid) = &model_id {
-            let mut model_name = mid.clone();
-            if let Some((pp, pm)) = mid.split_once(':') {
-                if provider_name.is_none() {
-                    provider_name = Some(pp.to_string()).filter(|p| !p.is_empty());
-                }
-                if !pm.is_empty() {
-                    model_name = pm.to_string();
-                }
-            }
-            span.set_attr("gen_ai.request.model", model_name);
-            if let Some(p) = &provider_name {
-                span.set_attr("gen_ai.provider.name", p.as_str());
-            }
-        }
-        if let Some(m) = max_tokens {
-            span.set_attr("gen_ai.request.max_tokens", m);
-        }
-        let res =
-            otel::scope(Some(span.ctx()), self.call_llm_inner(ctx, messages, tools, max_tokens, model_id.clone(), crate::streaming::routes_by_session(provider_name.as_deref())))
-                .await;
-        match res {
-            Err(f) => {
-                if f.cancelled {
-                    span.exit_with_exception("asyncio.exceptions.CancelledError", "");
-                } else {
-                    span.set_attr("error.type", f.name.as_str());
-                    span.set_error();
-                    span.exit_with_exception(&f.qualified, &f.message);
-                }
-                Err(f)
-            }
-            Ok((text, last_usage)) => {
-                span.set_attr("summarization.llm_duration_s", json!(appv3_core::pymath::py_round(t0.elapsed().as_secs_f64(), 3)));
-                span.set_attr("summarization.response_length", text.chars().count());
-                let usage = last_usage.map(|u| usage_to_dict(&u, model_id.as_deref()));
-                if let Some(u) = &usage {
-                    tracing::info!(
-                        "summarization_usage model={:?} input={:?} output={:?} cache={}",
-                        model_id,
-                        u.get("input"),
-                        u.get("output"),
-                        u.get("cache").cloned().unwrap_or(json!(0))
-                    );
-                    set_usage_span_attributes(&span, u);
-                }
-                span.set_ok();
-                span.end();
-                Ok((text.trim().to_string(), usage))
-            }
-        }
-    }
-
-    async fn call_llm_inner(
-        &self,
-        ctx: &RunContext,
-        messages: Vec<ChatMessage>,
-        tools: Option<&[Value]>,
-        max_tokens: Option<i64>,
-        model_id: Option<String>,
-        send_session_id: bool,
-    ) -> Result<(String, Option<appv3_providers::Usage>), LlmFailure> {
-        let mut kw = Kwargs::new();
-        if let Some(m) = max_tokens {
-            kw.insert("max_tokens".into(), json!(m));
-        }
-        kw.insert("tool_choice".into(), json!("none"));
-        if send_session_id {
-            if let Some(s) = &ctx.session_id {
-                kw.insert("session_id".into(), json!(s));
-            }
-        }
-        let label = model_id.clone().unwrap_or_else(|| "summarizer".into());
-        let messages = crate::streaming::fit_request_images(messages, &label).await;
-        let mut rs = RetryStream::new(self.provider.clone(), label, &messages, tools, kw, None, None);
-        let mut text = String::new();
-        let mut last_usage = None;
-        loop {
-            match rs.next().await {
-                Ok(Some(RetryItem::Restart)) => text.clear(),
-                Ok(Some(RetryItem::Chunk(c))) => {
-                    if c.usage.is_some() {
-                        last_usage = c.usage.clone();
-                    }
-                    if let Some(content) = c.choices.first().and_then(|ch| ch.delta.content.clone()).filter(|s| !s.is_empty()) {
-                        text.push_str(&content);
-                        if let Some(sid) = &ctx.session_id {
-                            store().push_event(sid, &events::summarization_content(&ctx.agent_name, &content), false);
-                        }
-                    }
-                }
-                Ok(None) => break,
-                Err(e) => {
-                    return Err(match e {
-                        crate::streaming::ModelError::Agent(a) => {
-                            let (name, qualified) = crate::errors::python_exception_names(&a);
-                            LlmFailure { name: name.into(), qualified, message: a.to_string(), cancelled: matches!(a, crate::errors::AgentError::Cancelled) }
-                        }
-                        crate::streaming::ModelError::Transient { error_type, message } => {
-                            LlmFailure { qualified: format!("httpx2.{error_type}"), name: error_type, message, cancelled: false }
-                        }
-                    })
-                }
-            }
-        }
-        Ok((text, last_usage))
     }
 
     fn emit_end(&self, ctx: &RunContext, summary: &str, error: bool, forced: bool) {
@@ -741,12 +594,12 @@ impl SummarizationHook {
         let _pass = self.guard.as_ref().map(|g| g.enter());
         tracing::info!("summarization_started session_id={:?} agent={}", ctx.session_id, ctx.agent_name);
         let mut attrs = span_identity(ctx);
-        attrs.push(("summarization.prompt_tokens", json!(state.usage.last_prompt_tokens)));
+        attrs.push(("summarization.prompt_tokens", json!(state.last_prompt_tokens)));
         attrs.push(("summarization.threshold", json!(self.threshold())));
         let span = Span::start("summarization", SpanKind::Internal, attrs);
         let (done, cancelled) = otel::scope(Some(span.ctx()), self.summarise_inner(ctx, state, system_prompt, &span)).await;
         if cancelled {
-            span.exit_with_exception("asyncio.exceptions.CancelledError", "");
+            span.exit_with_exception(crate::errors::CANCELLED, "");
         } else {
             span.end();
         }
@@ -756,7 +609,7 @@ impl SummarizationHook {
     /// Returns `(summarised, cancelled)`.
     async fn summarise_inner(&self, ctx: &RunContext, state: &mut AgentState, system_prompt: &str, span: &Span) -> (bool, bool) {
         // `/compact` and idle compaction run alone, not inside an agent run.
-        let forced = state.meta_get("force_summarization") == Some(Value::Bool(true));
+        let forced = state.mode == RunMode::Compaction;
         // Every visible message, runtime notes included: the request must
         // match the main turn's history to read its prompt cache.
         let eligible: Vec<usize> =
@@ -799,7 +652,16 @@ impl SummarizationHook {
             Some(Err(skills)) => Some(skills),
             None => None,
         };
+        let agents_restated = match agents_list(&state.messages, &to_summarise) {
+            Some(Ok(i)) => {
+                retained.insert(i);
+                None
+            }
+            Some(Err(agents)) => Some(agents),
+            None => None,
+        };
         let has_prior = to_summarise.iter().any(|&i| state.messages[i].meta().is_summary());
+        let log = ledger::of_summarised(&state.messages, &to_summarise);
         let request_line = prompts::s(if has_prior { "summary_merge" } else { "summary_request" });
         let plan_note = self.plan_dir.as_deref().and_then(plan::carry_note);
         let mut prefix = Vec::new();
@@ -839,6 +701,7 @@ impl SummarizationHook {
                 tracing::error!("summarization_llm_failed session_id={:?} error={}", ctx.session_id, e.message);
                 span.set_attr("error.type", e.name.as_str());
                 span.set_error();
+                self.note_failure(forced);
                 self.emit_end(ctx, "", true, forced);
                 return (false, false);
             }
@@ -847,6 +710,7 @@ impl SummarizationHook {
             tracing::warn!("summarization_skipped_empty_response session_id={:?} agent={}", ctx.session_id, ctx.agent_name);
             span.set_attr("summarization.skipped", "empty_llm_response");
             span.set_ok();
+            self.note_failure(forced);
             self.emit_end(ctx, "", true, forced);
             return (false, false);
         }
@@ -895,9 +759,13 @@ impl SummarizationHook {
             meta.extra = Some(e);
         }
         state.messages.insert(first_kept, ChatMessage::User { content: Some(text.clone()), parts: None, meta });
+        ledger::carry(state, first_kept, log);
         let plan_carried = carry_plan(state, first_kept, plan_note);
         if let Some(skills) = skills_restated {
             carry_skills(state, first_kept, skills);
+        }
+        if let Some(agents) = agents_restated {
+            carry_agents(state, first_kept, agents);
         }
         let delegated = match ctx.session_id.as_deref() {
             Some(sid) => crate::delegation::carry::note(sid).await,
@@ -942,6 +810,7 @@ impl SummarizationHook {
                 f(sid, &text, latest.text());
             }
         }
+        *self.failed_at.lock().unwrap() = None;
         tracing::info!("summarization_complete session_id={:?} summarised={}", ctx.session_id, to_summarise.len());
         (true, false)
     }
@@ -950,7 +819,7 @@ impl SummarizationHook {
 #[async_trait]
 impl Hook for SummarizationHook {
     async fn before_model(&self, ctx: &RunContext, state: &mut AgentState, _req: &ModelRequest) -> Option<ModelRequest> {
-        let force = state.meta_get("force_summarization") == Some(Value::Bool(true));
+        let force = state.mode == RunMode::Compaction;
         // A steer may have switched the turn's model; its window sets the trigger.
         let threshold = match state.meta_str("effective_model") {
             Some(m) if Some(&m) != self.model_id.as_ref() => resolve_prompt_token_threshold(Some(&m), (self.custom_threshold)()),
@@ -959,7 +828,10 @@ impl Hook for SummarizationHook {
         if threshold <= 0 && !force {
             return None;
         }
-        if state.usage.last_prompt_tokens < threshold && !force {
+        if state.last_prompt_tokens < threshold && !force {
+            return None;
+        }
+        if !force && self.failed_at.lock().unwrap().is_some_and(|at| at.elapsed() < RETRY_AFTER_FAILURE) {
             return None;
         }
         if self.min_since_last > 0 && !force {
@@ -971,7 +843,7 @@ impl Hook for SummarizationHook {
         if !self.support_interrupt && !force && !Self::at_user_turn_boundary(state) {
             return None;
         }
-        tracing::info!("summarization_triggered agent={} last_prompt_tokens={}", ctx.agent_name, state.usage.last_prompt_tokens);
+        tracing::info!("summarization_triggered agent={} last_prompt_tokens={}", ctx.agent_name, state.last_prompt_tokens);
         *self.pending.lock().unwrap() = true;
         None
     }
@@ -984,6 +856,11 @@ impl Hook for SummarizationHook {
         self.summarise(ctx, state, system_prompt).await
     }
 }
+
+pub mod ledger;
+mod llm;
+pub mod threshold;
+use threshold::{custom_threshold_from_settings, resolve_prompt_token_threshold, CustomThreshold};
 
 #[cfg(test)]
 mod tests;

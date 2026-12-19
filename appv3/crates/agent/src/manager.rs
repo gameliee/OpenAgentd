@@ -48,10 +48,6 @@ pub fn try_pool() -> Option<DbPool> {
     MANAGER.get().map(|m| m.pool.clone())
 }
 
-pub fn provider_factory() -> ProviderFactory {
-    mgr().factory.clone()
-}
-
 const BLOCKED: &[&str] = &["/etc", "/proc", "/sys", "/dev", "/run", "/boot", "/sbin", "/bin", "/usr/bin", "/usr/sbin", "/private/etc"];
 
 fn expanduser(p: &str) -> PathBuf {
@@ -72,11 +68,10 @@ pub fn validate_workspace(workspace: &str, require_exists: bool) -> Result<Strin
     Ok(resolved.display().to_string())
 }
 
-/// Whether the agent can load: `Ok(true)` with a model chosen, `Ok(false)`
-/// while it waits for one, `Err` when `settings.yaml` cannot be read.
-pub fn agent_model_configured() -> Result<bool, String> {
-    let a = appv3_core::runtime_settings::agent_settings().map_err(|e| e.to_string())?;
-    Ok(!loader::is_unconfigured_model(a.model.as_deref()))
+/// Whether the default agent has a model; `false` while the app waits for
+/// one (no `openagentd.md`, or one without a model).
+pub fn agent_model_configured() -> bool {
+    crate::profiles::default::default_settings().model.is_some()
 }
 
 /// `is_active` covers working, waiting on a question and waiting for a
@@ -106,7 +101,7 @@ pub async fn evict_idle_sessions(now: Option<Instant>) {
                 out.push(s);
             }
             last.remove(&k);
-            m.start_locks.lock().unwrap().remove(&k);
+            crate::util::forget_unused_lock(&mut m.start_locks.lock().unwrap(), &k);
         }
         out
     };
@@ -233,7 +228,7 @@ pub async fn evict_sessions(ids: &std::collections::HashSet<String>) {
                 out.push(s);
             }
             m.last_used.lock().unwrap().remove(&k);
-            m.start_locks.lock().unwrap().remove(&k);
+            crate::util::forget_unused_lock(&mut m.start_locks.lock().unwrap(), &k);
         }
         out
     };

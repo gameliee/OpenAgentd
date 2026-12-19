@@ -48,7 +48,7 @@ fn reg_err(m: String) -> McpError {
 // ── cache file ──────────────────────────────────────────────────────────────
 
 /// The cache file's name for server `name`. A name from `mcp.json` (letters,
-/// digits, `_`, `-`) is the file's stem as v2 stored it. A byte outside
+/// digits, `_`, `-`) is the file's stem, as earlier releases stored it. A byte outside
 /// `[A-Za-z0-9._~-]` is written as `%XX`: a plugin's server is
 /// `<plugin>/<server>`, and encoded (`<plugin>%2F<server>`) that stays one
 /// file in `mcp-oauth/` that no name from `mcp.json` can reach (it has
@@ -146,6 +146,14 @@ fn norm_url(raw: &str, http_only: bool) -> Option<String> {
 
 fn norm_http(raw: &str) -> Option<String> {
     norm_url(raw, true)
+}
+
+/// [`norm_http`] for an address the sign-in sends secrets to or opens: plain
+/// `http` only for this machine, as for a plugin's remote servers.
+fn norm_secure_http(raw: &str) -> Option<String> {
+    let url = norm_http(raw)?;
+    let parsed = url::Url::parse(&url).ok()?;
+    (parsed.scheme() == "https" || parsed.host_str().is_some_and(|h| appv3_core::auth::is_loopback_host(h.trim_start_matches('[').trim_end_matches(']')))).then_some(url)
 }
 
 /// `resource_url_from_server_url`.
@@ -397,9 +405,18 @@ struct AsMeta {
 }
 
 fn opt_url(o: &Map<String, Value>, k: &str) -> Result<Option<String>, ()> {
+    opt_with(o, k, norm_http)
+}
+
+/// [`opt_url`] for an endpoint of the authorization server.
+fn opt_endpoint(o: &Map<String, Value>, k: &str) -> Result<Option<String>, ()> {
+    opt_with(o, k, norm_secure_http)
+}
+
+fn opt_with(o: &Map<String, Value>, k: &str, norm: fn(&str) -> Option<String>) -> Result<Option<String>, ()> {
     match o.get(k) {
         None | Some(Value::Null) => Ok(None),
-        Some(Value::String(s)) => norm_http(s).map(Some).ok_or(()),
+        Some(Value::String(s)) => norm(s).map(Some).ok_or(()),
         Some(_) => Err(()),
     }
 }
@@ -422,7 +439,7 @@ impl AsMeta {
     /// `OAuthMetadata.model_validate`; `None` on a validation error.
     fn validate_value(v: &Value) -> Option<AsMeta> {
         let o = v.as_object()?;
-        let req = |k: &str| opt_url(o, k).ok().flatten();
+        let req = |k: &str| opt_endpoint(o, k).ok().flatten();
         for k in ["service_documentation", "op_policy_uri", "op_tos_uri", "revocation_endpoint", "introspection_endpoint"] {
             opt_url(o, k).ok()?;
         }
@@ -449,7 +466,7 @@ impl AsMeta {
             issuer: req("issuer")?,
             authorization_endpoint: req("authorization_endpoint")?,
             token_endpoint: req("token_endpoint")?,
-            registration_endpoint: opt_url(o, "registration_endpoint").ok()?,
+            registration_endpoint: opt_endpoint(o, "registration_endpoint").ok()?,
             scopes_supported: opt_list(o, "scopes_supported").ok()?,
             authorization_response_iss_parameter_supported: opt_bool(o, "authorization_response_iss_parameter_supported").ok()?,
         })
@@ -484,7 +501,7 @@ impl Prm {
         if servers.is_empty() {
             return None;
         }
-        let authorization_servers = servers.iter().map(|s| s.as_str().and_then(norm_http)).collect::<Option<Vec<_>>>()?;
+        let authorization_servers = servers.iter().map(|s| s.as_str().and_then(norm_secure_http)).collect::<Option<Vec<_>>>()?;
         Some(Prm { resource: opt_url(o, "resource").ok().flatten()?, authorization_servers, scopes_supported: opt_list(o, "scopes_supported").ok()? })
     }
 }
@@ -850,8 +867,8 @@ impl OAuthProvider {
 
     /// `async_auth_flow` for one transport request.
     ///
-    /// `started` fires once the flow lock is held (request ordering matches
-    /// v2, where the auth lock serializes transport requests).
+    /// `started` fires once the flow lock is held: the auth lock serializes
+    /// transport requests, so they reach the server in order.
     pub async fn send(&self, client: &reqwest::Client, req: reqwest::Request, started: Option<tokio::sync::oneshot::Sender<()>>) -> Result<reqwest::Response, McpError> {
         let mut ctx = self.ctx.lock().await;
         if let Some(tx) = started {
@@ -1104,7 +1121,7 @@ impl OAuthProvider {
         Ok(())
     }
 
-    /// AS metadata parse with v2's root-slash issuer normalization.
+    /// AS metadata parse with root-slash issuer normalization.
     fn parse_asm(&self, ctx: &Ctx, r: &Resp) -> Option<AsMeta> {
         let mut v: Value = serde_json::from_slice(&r.body).ok()?;
         let path = r.url.path();
@@ -1157,14 +1174,14 @@ impl OAuthProvider {
                 if let Err(e) = open_browser(&url) {
                     tracing::warn!("mcp_oauth_browser_open_failed name={} error={}", self.name, e);
                 }
-                self.callback.wait().await?
+                self.callback.wait(&state).await?
             }
             Mode::Client(c) if c.relay.is_none() => {
                 let from_client = callback::expect_client(&self.name, c, &state);
                 c.announce(&url);
                 // The browser reaches the loopback listener; a pasted address or Cancel, the client.
                 tokio::select! {
-                    r = self.callback.wait() => r?,
+                    r = self.callback.wait(&state) => r?,
                     r = from_client.wait() => r?,
                 }
             }

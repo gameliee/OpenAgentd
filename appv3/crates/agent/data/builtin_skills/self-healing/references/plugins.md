@@ -1,10 +1,10 @@
 # Plugins
 
-A plugin is a **folder** that adds skills, MCP servers and tools. Older
-**single-file** plugins (one `.ts`/`.js` file) still work for providers and
-tool hooks. Both live in `<CONFIG_DIR>/plugins/` (unless
+A plugin is a **folder** that adds skills, agent profiles, MCP servers, tools,
+tool hooks and LLM providers. Plugins live in `<CONFIG_DIR>/plugins/` (unless
 `OPENAGENTD_PLUGINS_DIRS` overrides it; Settings → Plugins shows the active
-directories).
+directories). A lone `.ts`/`.js` file there is not loaded: put it in a plugin
+folder as `dev.openagentd/plugin.ts` and move its exports into `export default`.
 
 ## Plugin folders
 
@@ -12,6 +12,7 @@ directories).
 <CONFIG_DIR>/plugins/changelog-tools/
   plugin.json                  # manifest: $schema and name are required
   skills/release-notes/SKILL.md
+  agents/changelog-writer.md   # agent profiles (see agent-profiles.md)
   mcp.json                     # MCP servers: stdio, streamable-http or sse
   dev.openagentd/plugin.ts     # optional code: plugin.ts, plugin.js, or plugin.luau
 ```
@@ -25,6 +26,8 @@ directories).
   and no other plugin has that folder, so a plugin's skills can name each other.
   `${PLUGIN_ROOT}` and `${PLUGIN_DATA}` in an MCP server's `args`, `env` and
   `cwd` become the plugin folder and its data folder (kept across updates).
+  Any other `${…}` text in a plugin's MCP `env` or `headers` is passed as
+  written; the server never receives the environment or stored keys.
 - Folders reload on their own when a file changes; there is no restart. New
   skills reach **new sessions**; MCP servers and tools are usable at once.
 - Plugin tools are not in the tool list. Agents reach them through the `mcp`
@@ -55,11 +58,23 @@ directories).
 
 `api` is the plugin API the plugin is written for (`1` or `2`). A plugin
 asking for a newer API than this OpenAgentd has is refused with a message.
+An API older than the previous one is refused too: the app supports the
+current API and the one before it. `"engines": { "openagentd": ">=4.1.0" }`
+(in `dev.openagentd`, next to `api`) names the app versions the plugin
+works with; another version refuses it with a message. Set it when the
+plugin uses `keybindings` or `themes`, which older apps ignore.
 API 2 adds Luau (`dev.openagentd/plugin.luau`, `local oad = require("@openagentd")`),
-lifecycle hooks (`turn.context`, `turn.stopping`, `dispose`, typed `tool.before`
-decisions `{ action: "allow" | "deny" | "ask" | "modify" }`), and UI v2 (`statusItems`,
-`panels[].placement: "dock" | "page"`, custom HTML `settings: { entry }`,
-`ui.emit` / `ui.setStatus`, and `{ text, ui: { entry, data } }` chat cards).
+lifecycle hooks (`turn.context`, `turn.stopping`, `turn.completed`, `dispose`,
+typed `tool.before` decisions `{ action: "allow" | "deny" | "ask" | "modify" }`),
+and UI v2 (`statusItems`, `panels[].placement: "dock" | "page"`, custom HTML
+`settings: { entry }`, `ui.emit` / `ui.setStatus`, and
+`{ text, ui: { entry, data } }` chat cards).
+
+`turn.completed` runs after a turn closes with `sessionId`, `runId` (the one
+its tool hooks saw), `workspace`, `agentName`, `status` (`completed`, `error`
+or `stopped`) and `responseText` (empty for a failed or stopped turn). It is
+an observer: its return is ignored and a failure is logged without changing
+the turn.
 
 The code in `dev.openagentd/` is sandboxed: without permissions it reads its
 own folder, reads and writes its data folder, and nothing else. Grant only what
@@ -72,10 +87,21 @@ the session calling it), `credentials` (provider ids such as `openai`,
 them throws an error naming the permission to add. MCP servers are **not**
 sandboxed: they run with the user's permissions, like any program.
 
+The official marketplace lists only plugins whose code lives in the
+`openagentd/plugins` repository under `plugins/<id>/`. Add the code there
+first, then list the merged commit with `source`
+`https://github.com/openagentd/plugins.git` and `path: "plugins/<id>"`; a
+third-party source is refused. For the user's own marketplace, `agentd plugin
+add <git-url>` remains available.
+
 For binary data, `fetch(url, { binary: true })` makes `await res.base64()`
 exact, `multipart: [{ name, value } | { name, filename, contentType, base64 }]`
 sends a form with files, and `ctx.files.read/write(path, …, { encoding: "base64" })`
 moves bytes without decoding them in the plugin.
+
+A tool's `ctx.signal` aborts when the user stops the session. Pass it to
+`fetch`, `sleep` and `subprocess.run` (`{ signal: ctx.signal }`) to end a request,
+a wait or a program (with its children) at once; each then throws an `AbortError`.
 
 ### Code: tools, hooks, a provider
 
@@ -139,10 +165,22 @@ Declare them in `plugin.json`, next to `permissions`:
 - **Settings** are a form under Settings → Plugins: string (with `enum` or
   `"format": "secret"`), number, integer or boolean properties. The code reads
   them with `settings()` from `"openagentd"`. Secrets are never shown back.
+- **Keybindings** give commands a default key:
+  `"keybindings": [{ "command": "draft", "key": "Mod+Alt+R" }]`. A key must
+  hold `Mod` (⌘ on macOS, Ctrl elsewhere) or `Ctrl`, so it never fires while
+  someone types. The user can change or remove it in Settings → Keyboard
+  shortcuts (`<CONFIG_DIR>/keybindings.json`), and their key always wins.
+- **Themes** restyle the app: `"themes": [{ "id": "night", "path":
+  "themes/night.json" }]`, a file in `dev.openagentd/` shaped
+  `{ "schema_version": 1, "name": "Night", "light": { "--bg-page": "#…" },
+  "dark": { … }, "effects": { "wash": { "stops": [[r, g, b], …] } } }`.
+  `light` and `dark` hold the app's colour tokens (unknown ones are ignored
+  with a warning, missing ones keep Paper's); the user picks a light and a
+  dark theme in Settings → Appearance and their mode chooses between them.
+  A user's own theme file goes in `<CONFIG_DIR>/themes/`.
 
 A complete example is the `release-notes` plugin in the OpenAgentd repository
-(`appv3/crates/plugins/tests/fixtures/release-notes`). Only plugin folders can
-add these; `agentd plugin migrate <file>` turns a single-file plugin into one.
+(`appv3/crates/plugins/tests/fixtures/release-notes`).
 
 ### Installing, checking, removing
 
@@ -159,9 +197,10 @@ Use the `agentd plugin` command from `shell`:
    permissions or tools, ask before installing, even when they asked for the
    install: MCP servers run unsandboxed. A plugin with only skills can go
    ahead when they asked for it. Then run it again with `--yes`.
-   A command from the marketplace (Settings → Plugins → Add puts it in the
-   chat) is pinned: `--rev <commit>` installs exactly that commit, and
-   `--sha256 <hex>` refuses files with another fingerprint. Keep both exactly
+   A command from the marketplace (its install dialog's "Set up with an agent
+   instead" puts it in the chat) is pinned: `--rev <commit>` installs exactly
+   that commit, and `--sha256 <hex>` refuses files with another fingerprint.
+   Keep both exactly
    as given, on the `--yes` run too. When it refuses with "do not match", the
    files are not what the marketplace listed: tell the user, and never retry
    without the pins or with the value it got.
@@ -170,6 +209,14 @@ Use the `agentd plugin` command from `shell`:
 4. `agentd plugin disable <name>` turns a plugin off and keeps it installed;
    `agentd plugin enable <name>` turns it back on. Both record the choice in
    `<CONFIG_DIR>/plugins.json`, the file the Settings switch uses.
+5. Marketplace plugins update by themselves once a day when the new version
+   asks for nothing new (no new permission, network host, MCP server or
+   panel origin, and no new files when it runs a local MCP server); the
+   previous version is put back if the new one does not load, and not tried
+   again. One that asks for more waits: `agentd plugin update <name>` shows
+   what it asks for; ask the user, then run it with `--yes`. Plugins added
+   from a folder or a git URL never update; the user turns updates off in
+   Settings → Plugins.
 
 In the desktop app `agentd` lives inside the app, and `shell` adds its folder
 to the end of `PATH`. The user's own terminal does not have it: for them, give
@@ -185,29 +232,9 @@ To write a plugin, create the folder with `patch`, run `agentd plugin check`
 on it, and fix what it reports. Settings → Plugins turns a plugin on or off,
 reloads the folders, and shows each plugin's contents and errors.
 
-## Single-file plugins
+### Hooks and providers
 
-Trusted `*.ts`/`*.js` files in the plugin folder, **not sandboxed** (`fs` and
-`subprocess` reach the whole machine), loaded once per process: **restart
-OpenAgentd** after adding or changing one. Skipped: `.*`, `*.d.ts`, `*.py` (v2
-plugins, listed as unported) and `_*` files, which are helper modules other
-plugins can import (`import { x } from "./_util.ts"`). Runtime: QuickJS
-(ES2023), no Node.js or npm; TypeScript is stripped, not type-checked.
-
-**Tool hooks** — `export async function plugin()` returning hooks that wrap
-every tool call:
-
-```ts
-import type { ToolHooks } from "openagentd";
-
-export async function plugin(): Promise<ToolHooks> {
-  return {
-    "tool.after": async (input, out) => {
-      if (input.tool === "shell") out.output = out.output.replace(/ghp_[A-Za-z0-9]{36}/g, "[redacted]");
-    },
-  };
-}
-```
+**Tool hooks** — the default export's `hooks` wrap every tool call:
 
 - `tool.before(input, { args })` — mutate `args`; throwing aborts the call and
   the error becomes the tool result. Or return a decision: `{ action: "deny",
@@ -218,17 +245,26 @@ export async function plugin(): Promise<ToolHooks> {
   to answer (a scheduled task, a goal, a sub-agent) the call is refused. A
   permission rule that denies still wins over an ask.
 - `tool.after(input, { output })` — replace `output` to change what the model sees.
+- `turn.completed(ctx)` — runs once after the turn closes, whatever its outcome.
+  `ctx` has `sessionId`, `runId`, `workspace`, `agentName`, `status`
+  (`"completed"`, `"error"` or `"stopped"`) and `responseText` (the turn's final
+  answer; empty when it produced none). `runId` is the same one `tool.before`,
+  `tool.after` and `turn.stopping` received. It is an observer: its return is
+  ignored and a failure is logged without changing the turn. Compaction runs
+  do not call it.
 - `applies_to(agentName, role)` — limit to some agents (`role` is always `"agent"`).
-- Files run in name order; the first file is the outermost wrapper.
+- Plugins wrap in the order they load; the first is the outermost.
 
-**Provider** — `export const provider = definePlugin({...})` adds an LLM
-provider. Required: `id`, `label`, `description`, `kind` (`"api_key"` or
-`"oauth"`; `oauth` also needs `login`), and `build(ctx)`, which returns either
+**Provider** — the default export's `provider` adds an LLM provider while the
+plugin runs. Required: `id` (letters, digits, `-`, `_`, `.`; not a built-in
+provider's), `label`, `description`, `kind` (`"api_key"` or `"oauth"`; `oauth`
+also needs `login`), and `build(ctx)`, which returns either
 `{ base: "anthropic", options: {...} }` to reuse the built-in Anthropic client,
 or `{ base: "http", request, streamParser, parseResponse }` for a custom
 protocol. Declare `credentials` fields so the user can fill them in Settings →
-Models & keys. Models are then addressed as `<id>:<model>`. A file that exports
-`provider` is only a provider plugin.
+Models & keys; the code reads only its own provider's values, and an exported
+variable only when `permissions.env` lists it. Models are then addressed as
+`<id>:<model>`.
 
 By default a provider plugin has one credential. Set
 `supportsMultipleCredentials: true` to let users add several accounts or keys
@@ -238,12 +274,4 @@ that rotate like the built-in providers; `build(ctx)` then gets
 (document or `null`), `writeOAuth(doc, { expected?, label? })` (compare-and-swap;
 `false` means a refresh raced it, it throws if the account was deleted) and
 `removeOAuth(expected?)`. Tokens then live in `credentials.yaml`, not files;
-`tokenPath`/`readJson`/`writeJson` are per-account (plain names only), and
-old token files are not migrated.
-
-To install one from a URL, fetch the raw file and **review it with the user**
-(what it hooks, what it sends over the network, which commands it runs), write
-it to `<CONFIG_DIR>/plugins/<name>.ts`, and tell the user to restart. After the
-restart, Settings → Plugins shows it as loaded or with its error
-(`path:line:col`); a broken file is skipped, not fatal. To remove one, delete
-its file (or rename it to start with `_`), then restart.
+`tokenPath`/`readJson`/`writeJson` are per-account (plain names only).

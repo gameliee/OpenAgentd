@@ -1,13 +1,68 @@
-//! Running one tool call: hooks, unattended refusals, plugin wrappers,
-//! credential masking, OTEL spans, and the nested calls of `script`.
+//! Running tool calls: the order a step's calls run in, and for one call
+//! its hooks, unattended refusals, plugin wrappers, OTEL spans, and the
+//! nested calls of `script`.
 
 use super::{opens_confirm, round3, Agent, ToolRunResult, Unattended, ASK_HUMAN, SCRIPT};
 use crate::hooks::{HookRef, RunContext, SharedMeta, ToolCallScope};
-use appv3_providers::{ContentBlock, ToolCall};
-use appv3_tools::{Suspension, ToolContext, ToolSet};
-use serde_json::Value;
+use appv3_providers::{ChatMessage, ContentBlock, MessageMeta, ToolCall};
+use appv3_tools::{Suspension, ToolContext, ToolEffect, ToolSet};
+use serde_json::{json, Map, Value};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
+
+/// The order a step's calls run in, as groups of indexes into `calls`: a
+/// group's calls run together, and each group starts once the one before
+/// it has finished.
+///
+/// A step that edits no files runs every call at once. A step that edits
+/// runs in the order written, so a model can put several edits and the
+/// command that tests them in one step: adjacent read-only calls run
+/// together, and every other call runs alone. A tool not known here
+/// counts as neither reading nor editing.
+pub(super) fn run_order(tools: &ToolSet, calls: &[ToolCall]) -> Vec<Vec<usize>> {
+    let effects: Vec<ToolEffect> = calls.iter().map(|tc| tools.get(&tc.function.name).map_or(ToolEffect::Acts, |t| t.effect())).collect();
+    if !effects.contains(&ToolEffect::Edits) {
+        return vec![(0..calls.len()).collect()];
+    }
+    let mut groups: Vec<Vec<usize>> = Vec::new();
+    for (i, effect) in effects.iter().enumerate() {
+        let joins_reads = *effect == ToolEffect::Reads && i > 0 && effects[i - 1] == ToolEffect::Reads;
+        match groups.last_mut() {
+            Some(group) if joins_reads => group.push(i),
+            _ => groups.push(vec![i]),
+        }
+    }
+    groups
+}
+
+/// The tool row of a call that finished.
+pub(super) fn result_msg(tc: &ToolCall, r: ToolRunResult) -> ChatMessage {
+    let mut e = Map::new();
+    if let Some(d) = r.duration_ms {
+        e.insert("duration_ms".into(), json!(d));
+    }
+    if let Some(p) = r.permission {
+        e.insert("permission".into(), json!(p));
+    }
+    if let Some(app) = r.mcp_app {
+        e.insert("mcp_app".into(), app);
+    }
+    let meta = MessageMeta { extra: (!e.is_empty()).then_some(e), ..MessageMeta::default() };
+    ChatMessage::Tool { content: Some(r.text), tool_call_id: tc.id.clone(), name: Some(tc.function.name.clone()), parts: r.parts, meta }
+}
+
+/// The tool row of a call a stop dropped: what it had streamed, then the
+/// cancellation note (see [`ToolProgress::cancelled`]).
+pub(super) fn cancelled_msg(tc: &ToolCall, text: &str, duration_ms: Option<f64>) -> ChatMessage {
+    let extra = duration_ms.map(|d| Map::from_iter([("duration_ms".to_string(), json!(d))]));
+    ChatMessage::Tool {
+        content: Some(text.to_string()),
+        tool_call_id: tc.id.clone(),
+        name: Some(tc.function.name.clone()),
+        parts: None,
+        meta: MessageMeta { extra, ..MessageMeta::default() },
+    }
+}
 
 /// Most streamed output a cancelled call keeps (its tail), well under the
 /// tool-result offload threshold.
@@ -134,7 +189,7 @@ impl Agent {
         let ran_at: Mutex<Option<Instant>> = Mutex::new(None);
         // What the permission gate did, for the transcript row.
         let permission: Mutex<Option<&'static str>> = Mutex::new(None);
-        let exec = |call: ToolCall, asks: Vec<crate::plugins::PluginAsk>| {
+        let exec = |mut call: ToolCall, asks: Vec<crate::plugins::PluginAsk>| {
             let mut tctx = base.clone();
             tctx.tool_call_id = call.id.clone();
             tctx.output = scope.output.clone();
@@ -145,7 +200,7 @@ impl Agent {
                 if let Some(refusal) = refusal {
                     return Ok((refusal, (None, None)));
                 }
-                let gate = self.permission_gate(ctx, unattended, &call, asks, Some(slot)).await;
+                let gate = self.permission_gate(ctx, unattended, &mut call, asks, Some(slot)).await;
                 *permission.lock().unwrap() = gate.mark;
                 if let Some(refusal) = gate.refusal {
                     return Ok((refusal, (None, None)));
@@ -164,13 +219,7 @@ impl Agent {
                 Ok::<_, Suspension>((out.text, (out.parts, out.mcp_app)))
             }
         };
-        // Single-file plugins' hooks wrap first, then the plugin bundles'.
-        let bundled = crate::plugins::bundle_tool_hooks();
-        let plugins: std::borrow::Cow<[crate::plugins::ToolPluginRef]> = if bundled.is_empty() {
-            std::borrow::Cow::Borrowed(crate::plugins::tool_plugins())
-        } else {
-            std::borrow::Cow::Owned(crate::plugins::tool_plugins().iter().cloned().chain(bundled).collect())
-        };
+        let plugins = crate::plugins::bundle_tool_hooks();
         let (mut text, (mut parts, mut mcp_app)) = if plugins.is_empty() {
             exec(tc.clone(), vec![]).await?
         } else {
@@ -227,7 +276,7 @@ impl Agent {
             all_hooks: hooks.to_vec(),
             tools: tools.clone(),
             base,
-            sem: tokio::sync::Semaphore::new(crate::tools::script::MAX_CONCURRENT_NESTED),
+            sem: tokio::sync::Semaphore::new(super::MAX_CONCURRENT_TOOLS),
             parent: parent_id.to_string(),
             seq: Default::default(),
         });
@@ -246,6 +295,13 @@ impl Agent {
                     }
                     None => name,
                 };
+                // A tool the run does not hold (removed or made up) is
+                // answered as unknown by `run_tool`, never refused by name.
+                if env.tools.contains(&name) {
+                    if let Some(why) = crate::tools::script::refused_in_script(&name, &args) {
+                        return Err(format!("{name} cannot be called from a script: {why}"));
+                    }
+                }
                 let tc = ToolCall::new(id, name, raw);
                 let r = env.agent.run_tool(&env.ctx, &env.meta, &env.hooks, &env.tools, &env.base, &tc, &env.sem, None).await;
                 if r.is_ok() {

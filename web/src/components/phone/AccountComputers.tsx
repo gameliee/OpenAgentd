@@ -74,7 +74,6 @@ export {
   LINK_ROUTE_REFRESH_MS,
   BUILTIN_STOPPED_COMPUTERS,
   CANNOT_OPEN_COMPUTERS,
-  computerLine,
   useAccountComputers,
   type AccountComputer,
 } from '@/lib/account-computers'
@@ -224,7 +223,7 @@ export function AccountComputerRows({
           title="No computers in your account yet"
           body={isDesktopShell()
             ? 'On another computer, open OpenAgentd, go to Settings → Account devices and sign in.'
-            : 'On your computer, open OpenAgentd, go to Settings → Account devices and sign in. Then scan its code from this phone.'}
+            : 'On your computer, open OpenAgentd, go to Settings → Account devices and sign in. This phone then asks you to approve it.'}
           className={ROW_PAD}
         />
       </div>,

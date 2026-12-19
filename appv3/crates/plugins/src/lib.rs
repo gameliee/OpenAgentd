@@ -16,6 +16,8 @@
 //! warning in [`Bundle::warnings`].
 #![forbid(unsafe_code)]
 
+mod agents;
+mod asks;
 mod contributes;
 mod find;
 mod fingerprint;
@@ -35,7 +37,8 @@ mod tests;
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 
-pub use contributes::{check_settings_schema, Command, Contributes, Panel, PanelPlacement, SettingsPage, StatusItem};
+pub use asks::new_asks;
+pub use contributes::{check_settings_schema, Command, Contributes, Keybinding, Panel, PanelPlacement, SettingsPage, StatusItem, ThemeFile};
 pub use find::discover;
 pub use loader::{data_dir_name, load};
 pub use state::{disabled, set_enabled, STATE_FILE};
@@ -47,6 +50,15 @@ pub const NAMESPACE: &str = "dev.openagentd";
 /// A plugin that asks for a newer one is refused with a message saying so;
 /// `openagentd.d.ts` and `openagentd.d.luau` export the same number as `API_VERSION`.
 pub const PLUGIN_API: u32 = 2;
+
+/// The oldest plugin API still loaded. The window is the current API and the
+/// one before it: when `PLUGIN_API` goes up, this follows one minor release
+/// later, and a plugin for an older API is refused with a message saying so.
+pub const PLUGIN_API_OLDEST: u32 = 1;
+
+/// The app version plugins are checked against (`engines.openagentd`). Every
+/// crate in the workspace carries the release version.
+pub const APP_VERSION: &str = env!("CARGO_PKG_VERSION");
 
 /// What a bundle's code may do, from
 /// `extensions["dev.openagentd"].permissions`. The default allows nothing
@@ -111,6 +123,8 @@ pub struct Bundle {
     /// [`load`] does not create it.
     pub data_dir: PathBuf,
     pub skills: Vec<Skill>,
+    /// The profiles in `agents/*.md`, by file name.
+    pub agents: Vec<Agent>,
     pub mcp_servers: Vec<McpServer>,
     /// The canonical `dev.openagentd/plugin.ts`, `plugin.js`, or `plugin.luau`,
     /// when one exists inside the root.
@@ -131,6 +145,15 @@ pub struct Bundle {
     /// `dev.openagentd/` (except `node_modules` and `.git`). Computed from
     /// each file's relative path, length, and modification time.
     pub fingerprint: u64,
+}
+
+/// One agent profile: a markdown file in `agents/`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Agent {
+    /// The profile's `name:`, else the file name without `.md`.
+    pub name: String,
+    /// The canonical file, inside the bundle root.
+    pub file: PathBuf,
 }
 
 /// One skill: a folder holding a `SKILL.md`.

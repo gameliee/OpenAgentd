@@ -1,7 +1,7 @@
 //! A skill the user runs by typing `/name args`: parsing the command, filling
 //! in its arguments, and the hidden message that carries it to the model.
 
-use super::{argument_names, candidates, load_candidate_with_meta, plugin_skills, skill_roots, user_invocable, PluginSkills};
+use super::{argument_names, candidates, disables_model_invocation, load_candidate_with_meta, plugin_skills, skill_roots, user_invocable, PluginSkills};
 use serde_json::{json, Map, Value};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
@@ -11,8 +11,8 @@ use std::sync::{Arc, OnceLock};
 /// that skill, as a `skill` tool call does.
 pub const SKILL_LOAD_EXTRA: &str = "skill_load";
 
-/// A skill the user ran by typing `/name args`, as in Claude Code: the app
-/// loads it before the model's first step instead of asking the model to.
+/// A skill the user ran by typing `/name args`: the app loads it before the
+/// model's first step instead of asking the model to.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SkillInvocation {
     /// The skill's name: `<skill>`, or `<plugin>/<skill>` for a plugin's.
@@ -36,11 +36,37 @@ pub fn parse_slash_invocation(message: &str) -> Option<(String, String)> {
     Some((token.replacen(':', "/", 1), rest[end..].trim().to_string()))
 }
 
-/// The skill `message` runs (`/name args`), loaded and with its arguments
-/// filled in; `None` when it starts with no skill the user may run.
-pub async fn skill_invocation(message: &str, workspace: Option<&Path>) -> Option<SkillInvocation> {
+/// What `/name args` at the start of `message` runs: the user's command
+/// file of that name ([`super::commands`]), else a skill the user may run.
+/// Built-in commands are the caller's to rule out first.
+pub async fn slash_invocation(message: &str, workspace: Option<&Path>) -> Option<SkillInvocation> {
     let (name, arguments) = parse_slash_invocation(message)?;
+    let (n, a, ws) = (name.clone(), arguments.clone(), workspace.map(Path::to_path_buf));
+    let command = tokio::task::spawn_blocking(move || super::commands::command_invocation(&n, &a, ws.as_deref())).await.ok().flatten();
+    if command.is_some() {
+        return command;
+    }
     invoke_in(&skill_roots(workspace), &plugin_skills(), &name, &arguments, workspace).await
+}
+
+/// The text of skill `name` as an agent profile loads it at session start:
+/// the skill's directory and body, whoever may run it. `None` when no skill
+/// has that name, or when its SKILL.md turns it off for agents and the user
+/// both (`disable-model-invocation: true` and `user-invocable: false`).
+pub async fn profile_skill(name: &str, workspace: Option<&Path>) -> Option<(String, String)> {
+    profile_skill_in(&skill_roots(workspace), &plugin_skills(), name, workspace).await
+}
+
+async fn profile_skill_in(roots: &[PathBuf], plugins: &[Arc<PluginSkills>], name: &str, workspace: Option<&Path>) -> Option<(String, String)> {
+    for c in candidates(roots, plugins) {
+        match load_candidate_with_meta(&c, workspace, |n, s| n == name || s == name).await {
+            Ok(Some((meta, _))) if disables_model_invocation(&meta) && !user_invocable(&meta) => return None,
+            Ok(Some((_, found))) => return Some((found.name, found.text)),
+            Ok(None) => {}
+            Err(e) => tracing::warn!("profile_skill_skipped path={} error={}", c.path.display(), e),
+        }
+    }
+    None
 }
 
 pub(super) async fn invoke_in(roots: &[PathBuf], plugins: &[Arc<PluginSkills>], name: &str, arguments: &str, workspace: Option<&Path>) -> Option<SkillInvocation> {
@@ -201,7 +227,7 @@ mod tests {
     }
 
     #[test]
-    fn placeholders_are_filled_as_claude_code_fills_them() {
+    fn placeholders_are_filled_by_position_and_name() {
         assert_eq!(fill_arguments("Fix issue $ARGUMENTS now.", "123 fast", &[]), "Fix issue 123 fast now.");
         assert_eq!(fill_arguments("Move $ARGUMENTS[0] from $1 to $2.", "\"Search Bar\" js ts", &[]), "Move Search Bar from js to ts.");
         assert_eq!(fill_arguments("Issue $issue on $branch.", "42", &names(&["issue", "branch"])), "Issue 42 on .", "a named one with no argument is empty");
@@ -230,17 +256,46 @@ mod tests {
         assert_eq!(info[0].argument_hint.as_deref(), Some("[command] [target]"));
     }
 
+    /// A profile loads its skills for the model whoever may run them by hand.
+    #[tokio::test]
+    async fn a_profile_loads_a_skill_the_user_cannot_run() {
+        let d = tempfile::tempdir().unwrap();
+        let root = d.path().to_path_buf();
+        skill_dir(&root, "background", "user-invocable: false\n", "Only the model runs this.");
+        let (name, text) = profile_skill_in(std::slice::from_ref(&root), &[], "background", None).await.unwrap();
+        assert_eq!(name, "background");
+        assert!(text.contains("Skill directory:") && text.ends_with("Only the model runs this."), "{text}");
+        assert!(profile_skill_in(std::slice::from_ref(&root), &[], "missing", None).await.is_none());
+    }
+
+    /// A skill turned off in its SKILL.md (both flags, here under `metadata`)
+    /// is not loaded by a profile that names it; one only the user runs is.
+    #[tokio::test]
+    async fn a_profile_does_not_load_a_skill_that_is_turned_off() {
+        let d = tempfile::tempdir().unwrap();
+        let root = d.path().to_path_buf();
+        skill_dir(&root, "off", "metadata:\n  disable-model-invocation: \"true\"\n  user-invocable: \"false\"\n", "body");
+        skill_dir(&root, "slash-only", "disable-model-invocation: true\n", "body");
+        assert!(profile_skill_in(std::slice::from_ref(&root), &[], "off", None).await.is_none());
+        assert!(profile_skill_in(std::slice::from_ref(&root), &[], "slash-only", None).await.is_some());
+    }
+
     #[tokio::test]
     async fn no_invocation_for_an_unknown_name_or_a_skill_only_the_model_runs() {
         let d = tempfile::tempdir().unwrap();
         let root = d.path().to_path_buf();
         skill_dir(&root, "background", "user-invocable: false\n", "body");
+        skill_dir(&root, "background-metadata", "metadata:\n  user-invocable: \"False\"\n", "body");
         std::fs::create_dir_all(root.join("broken")).unwrap();
         std::fs::write(root.join("broken/SKILL.md"), "---\nname: [unclosed\n---\nbody").unwrap();
         skill_dir(&root, "fine", "", "body");
         assert!(invoke_in(std::slice::from_ref(&root), &[], "nope", "", None).await.is_none());
         assert!(invoke_in(std::slice::from_ref(&root), &[], "background", "", None).await.is_none());
+        assert!(invoke_in(std::slice::from_ref(&root), &[], "background-metadata", "", None).await.is_none(), "the flag under metadata counts too");
         assert!(invoke_in(std::slice::from_ref(&root), &[], "fine", "", None).await.is_some(), "a broken skill before it does not block it");
-        assert!(!discover_in(std::slice::from_ref(&root), &[], None).iter().find(|s| s.name == "background").unwrap().user_invocable);
+        let skills = discover_in(std::slice::from_ref(&root), &[], None);
+        for name in ["background", "background-metadata"] {
+            assert!(!skills.iter().find(|s| s.name == name).unwrap().user_invocable, "{name} stays out of the / menu");
+        }
     }
 }

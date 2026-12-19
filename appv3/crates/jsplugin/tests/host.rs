@@ -1,4 +1,4 @@
-use appv3_jsplugin::{plugin_files, Callback, JsPlugin, Limits, LoadOptions, Mode, Target};
+use appv3_jsplugin::{Callback, JsPlugin, Limits, LoadOptions, Mode, Target};
 use serde_json::{json, Value};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -88,16 +88,6 @@ fn setup() -> (tempfile::TempDir, Arc<JsPlugin>) {
     let p = write(d.path(), "demo.ts", &demo);
     let plugin = JsPlugin::load(&p).unwrap();
     (d, plugin)
-}
-
-#[test]
-fn discovery_skips_helpers_and_declarations() {
-    let d = tempfile::tempdir().unwrap();
-    for n in ["b.ts", "a.js", "_h.ts", "types.d.ts", "x.py", ".hidden.ts"] {
-        write(d.path(), n, "");
-    }
-    let names: Vec<String> = plugin_files(&[d.path().to_path_buf(), d.path().to_path_buf()]).iter().map(|p| p.file_name().unwrap().to_string_lossy().into_owned()).collect();
-    assert_eq!(names, ["a.js", "b.ts"]);
 }
 
 #[test]
@@ -330,4 +320,103 @@ async fn timers_keep_firing_after_a_background_job_is_interrupted() {
     p.call(&t, "arm", &[], Mode::Value).await.unwrap();
     tokio::time::sleep(Duration::from_millis(300)).await;
     assert_eq!(p.call(&t, "check", &[], Mode::Value).await.unwrap().value, json!(true));
+}
+
+#[cfg(unix)]
+const SLOW_NATIVE: &str = r#"
+import { fs } from "openagentd";
+export function slowRead(path: string) {
+  const text = fs.readText(path);
+  let n = 0;
+  for (let i = 0; i < 300000; i++) n += i;
+  return text + n;
+}
+export function ok() { let n = 0; for (let i = 0; i < 1000; i++) n += i; return n; }
+"#;
+
+/// A native that blocks the plugin's thread also stops its heartbeat: the
+/// time it took must not count as JavaScript that ran without yielding.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_blocking_native_is_not_counted_as_busy_javascript() {
+    let d = tempfile::tempdir().unwrap();
+    let fifo = d.path().join("pipe");
+    assert!(std::process::Command::new("mkfifo").arg(&fifo).status().unwrap().success());
+    let limits = Limits { busy: Duration::from_millis(400), ..Default::default() };
+    let p = JsPlugin::load_with(&write(d.path(), "slow.ts", SLOW_NATIVE), LoadOptions { limits, ..Default::default() }).unwrap();
+    // Opens the other end after the plugin has waited well past its limit.
+    let writer = {
+        let fifo = fifo.clone();
+        std::thread::spawn(move || {
+            std::thread::sleep(limits.busy * 2);
+            std::fs::write(&fifo, "late").unwrap();
+        })
+    };
+    let t = Target::export("");
+    let read = p.call(&t, "slowRead", &[json!(fifo.to_string_lossy())], Mode::Value).await;
+    writer.join().unwrap();
+    assert_eq!(read.unwrap().value, json!("late44999850000"));
+    assert_eq!(p.call(&t, "ok", &[], Mode::Value).await.unwrap().value, json!(499500));
+}
+
+const SLICED: &str = r#"
+import { sleep } from "openagentd";
+
+const work = (ms: number) => { const end = Date.now() + ms; let n = 0; while (Date.now() < end) n++; return n; };
+
+async function sliced(totalMs: number, sliceMs: number, pause: () => Promise<void>) {
+  const end = Date.now() + totalMs;
+  let slices = 0;
+  while (Date.now() < end) { work(sliceMs); slices++; await pause(); }
+  return `done ${slices}`;
+}
+
+export default {
+  tools: [
+    { name: "sleep1", description: "d", input: { type: "object", properties: {} }, run: (a: any) => sliced(a.totalMs, a.sliceMs, () => sleep(1)) },
+    { name: "spin_after_sleep", description: "d", input: { type: "object", properties: {} }, run: async () => { await sleep(1); while (true) {} } },
+    { name: "sleep0", description: "d", input: { type: "object", properties: {} }, run: (a: any) => sliced(a.totalMs, a.sliceMs, () => sleep(0)) },
+  ],
+};
+"#;
+
+/// A tool that works in slices and awaits `sleep` between them runs for far longer than the busy limit,
+/// alone or next to other calls, and replies.
+#[tokio::test(flavor = "multi_thread")]
+#[allow(clippy::result_large_err)] // PluginError, as everywhere in this crate
+async fn a_tool_that_sleeps_between_slices_of_work_outlives_the_busy_limit() {
+    let d = tempfile::tempdir().unwrap();
+    let limits = Limits { busy: Duration::from_millis(400), ..Default::default() };
+    let p = JsPlugin::load_with(&write(d.path(), "sliced.ts", SLICED), LoadOptions { limits, ..Default::default() }).unwrap();
+    let run = |name: &'static str, total: u64, slice: u64| {
+        let p = p.clone();
+        async move {
+            let ctx = appv3_jsplugin::ToolCtx { call_id: "t".into(), ..Default::default() };
+            tokio::time::timeout(Duration::from_secs(20), p.run_tool(name, json!({"totalMs": total, "sliceMs": slice}), ctx)).await
+        }
+    };
+    // 300 ms slices leave the 250 ms ticker no turn before the script resumes.
+    for (name, slice) in [("sleep1", 50), ("sleep1", 5), ("sleep0", 50), ("sleep1", 300)] {
+        let r = run(name, 1500, slice).await.ok().unwrap_or_else(|| panic!("{name}/{slice} hung")).unwrap_or_else(|e| panic!("{name}/{slice}: {e:?}"));
+        assert!(r.as_str().unwrap().starts_with("done "), "{r}");
+    }
+    let (a, b, c) = tokio::join!(run("sleep1", 1500, 50), run("sleep1", 1500, 20), run("sleep0", 1500, 50));
+    for r in [a, b, c] {
+        r.expect("concurrent call hung").unwrap();
+    }
+}
+
+/// Code that runs without yielding after an awaited `sleep` is interrupted and reported, like code
+/// that never yielded: the call does not hang.
+#[tokio::test(flavor = "multi_thread")]
+#[allow(clippy::result_large_err)] // PluginError, as everywhere in this crate
+async fn an_interrupt_after_an_awaited_sleep_ends_the_tool_call() {
+    let d = tempfile::tempdir().unwrap();
+    let limits = Limits { busy: Duration::from_millis(400), ..Default::default() };
+    let p = JsPlugin::load_with(&write(d.path(), "sliced.ts", SLICED), LoadOptions { limits, ..Default::default() }).unwrap();
+    for i in 0..3 {
+        let ctx = appv3_jsplugin::ToolCtx { call_id: "t".into(), ..Default::default() };
+        let r = tokio::time::timeout(Duration::from_secs(5), p.run_tool("spin_after_sleep", json!({}), ctx)).await.ok().unwrap_or_else(|| panic!("run {i} hung"));
+        assert_eq!(r.unwrap_err().name, "TimeoutError");
+    }
 }

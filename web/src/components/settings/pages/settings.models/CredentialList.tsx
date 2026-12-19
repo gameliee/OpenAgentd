@@ -1,7 +1,7 @@
 import { useEffect, useState, type ReactNode } from 'react'
 import { ArrowDown, ArrowUpToLine, BarChart3, CircleCheck, Eye, EyeOff, LogIn, LogOut, MoreHorizontal, Pencil, Trash2 } from 'lucide-react'
 
-import type { ProviderInfo, StoredCredential } from '@/api/client'
+import { listProviderModels, type ProviderInfo, type StoredCredential } from '@/api/client'
 import { ActionSheet, type ActionSheetItem } from '@/components/ui/action-sheet'
 import { useTouchFirst } from '@/hooks/use-touch-first'
 import { Button } from '@/components/ui/button'
@@ -22,12 +22,11 @@ import { useToastStore } from '@/stores/useToastStore'
 import { cn } from '@/lib/utils'
 import { failureToast } from '@/lib/failure-toast'
 import type { UsageLimitReached } from '@/lib/run-settings'
-import { testCredential } from './credentialApi'
 import { UsageScope } from './ProfileUsage'
 import { supportsCredentialUsage, supportsUsage } from './providerUtils'
 
 /** `1h 42m`, `12m`, `40s` until `untilS` (unix seconds). */
-export function formatCountdown(untilS: number, nowMs: number): string {
+function formatCountdown(untilS: number, nowMs: number): string {
   const left = Math.max(0, Math.round(untilS - nowMs / 1000))
   const h = Math.floor(left / 3600)
   const m = Math.floor((left % 3600) / 60)
@@ -111,7 +110,7 @@ function rowCaption(c: StoredCredential, ctx: RowContext, index: number, limit: 
 /** API-key "Show usage": the provider's key-level usage under that key, opened on demand. */
 function KeyUsage({ providerId, providerLabel, credentialId, label }: { providerId: string; providerLabel: string; credentialId: string; label: string }) {
   return (
-    <UsageScope providerId={providerId} providerLabel={providerLabel} credentialId={credentialId} label={label} title="Usage" emptyText="Usage is unavailable right now.">
+    <UsageScope providerId={providerId} providerLabel={providerLabel} credentialId={credentialId} label={label} title="Usage" emptyText="Usage is unavailable right now." auto>
       {({ body }) => body}
     </UsageScope>
   )
@@ -463,7 +462,7 @@ export function CredentialList({
     const name = c.label || c.id
     setTestingId(c.id)
     try {
-      const { models } = await testCredential(provider.id, c.id)
+      const { models } = await listProviderModels(provider.id, { credential_id: c.id })
       if (models.length > 0) {
         push({ tone: 'success', title: 'Verified', description: `${name}: ${models.length} models available.` })
       } else {

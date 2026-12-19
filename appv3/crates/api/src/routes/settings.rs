@@ -8,7 +8,6 @@ use crate::util::*;
 use crate::AppState;
 use appv3_core::credentials as cred_store;
 use appv3_core::runtime_settings as rs;
-use appv3_core::settings;
 use appv3_providers::registry::{get_model_cost, ModelCost};
 use axum::extract::Path as AxPath;
 use axum::response::Response;
@@ -19,7 +18,7 @@ use serde_json::{json, Map, Value};
 
 pub fn router() -> Router<AppState> {
     Router::new()
-        .route("/lsp", get(get_lsp))
+        .route("/lsp", get(get_lsp).put(put_lsp))
         .route("/lsp/typescript/install", post(install_typescript))
         .route("/summarization", get(get_summarization).put(put_summarization))
         .route("/title-generation", get(get_title).put(put_title))
@@ -50,17 +49,32 @@ fn internal(e: impl std::fmt::Display) -> ApiError {
 
 // ── LSP (managed language servers) ──────────────────────────────────────────
 
-fn lsp_body(st: &appv3_tools::lsp::ManagedLspStatus) -> Value {
+/// The status, with `languages`: each checked language, its servers, where
+/// they come from and how many projects run one (`appv3_tools::lsp::languages`).
+fn lsp_body(st: &appv3_tools::lsp::ManagedLspStatus, languages: Value) -> Value {
     use appv3_tools::lsp::managed::{TYPESCRIPT_LANGUAGE_SERVER_VERSION, TYPESCRIPT_VERSION};
     json!({
+        "enabled": appv3_tools::lsp::enabled(),
         "downloads_enabled": st.downloads_enabled,
         "python": {"ty": st.ty_available, "ruff": st.ruff_available},
         "typescript": {"state": st.state, "detail": st.detail, "language_server_version": TYPESCRIPT_LANGUAGE_SERVER_VERSION, "typescript_version": TYPESCRIPT_VERSION},
+        "languages": languages,
     })
 }
 
 async fn get_lsp() -> Response {
-    json(blocking(|| lsp_body(&appv3_tools::lsp::managed_lsp_tools().status())).await)
+    let languages = appv3_tools::lsp::languages::languages().await;
+    json(blocking(move || lsp_body(&appv3_tools::lsp::managed_lsp_tools().status(), languages)).await)
+}
+
+/// `enabled` saves the switch; off stops the running servers.
+async fn put_lsp(raw: Bytes) -> ApiResult<Response> {
+    let v = body_value(&raw)?;
+    let mut b = Body::new(&v)?;
+    let enabled = b.bool("enabled", None);
+    b.finish(&["enabled"])?;
+    appv3_tools::lsp::set_enabled(enabled).await.map_err(internal)?;
+    Ok(get_lsp().await)
 }
 
 async fn install_typescript() -> ApiResult<Response> {
@@ -69,7 +83,10 @@ async fn install_typescript() -> ApiResult<Response> {
     // to finish, rather than cutting it off part-way.
     let install = tokio::spawn(appv3_tools::lsp::managed_lsp_tools().install_typescript()).await.map_err(ApiError::internal)?;
     match install {
-        Ok(st) => Ok(json(lsp_body(&st))),
+        Ok(st) => {
+            let languages = appv3_tools::lsp::languages::languages().await;
+            Ok(json(blocking(move || lsp_body(&st, languages)).await))
+        }
         Err(InstallError::Permission(msg)) => Err(ApiError::new(403, msg)),
         Err(e) => {
             let ty = match e {
@@ -98,7 +115,7 @@ async fn get_summarization() -> ApiResult<Response> {
     Ok(json(summarization_json(&cfg.summarization)))
 }
 
-/// `idle_compaction` and `idle_compaction_percent` (v3 only) keep their
+/// `idle_compaction` and `idle_compaction_percent` keep their
 /// stored values when the body omits them, so older clients that send only
 /// the threshold leave them alone.
 async fn put_summarization(raw: Bytes) -> ApiResult<Response> {
@@ -142,7 +159,7 @@ async fn get_title() -> ApiResult<Response> {
     Ok(json(title_json(&cfg.title_generation)))
 }
 
-/// `update_after_compaction` (v3 only) keeps its stored value when the body
+/// `update_after_compaction` keeps its stored value when the body
 /// omits it, so older clients leave it alone. `wait_timeout_seconds`, which
 /// clients before v3.49 still send, is accepted and ignored: nothing waits
 /// for a title any more.
@@ -167,7 +184,7 @@ async fn put_title(raw: Bytes) -> ApiResult<Response> {
     Ok(json(title_json(&saved)))
 }
 
-// ── goals (v3 only) ─────────────────────────────────────────────────────────
+// ── goals ─────────────────────────────────────────────────────────
 
 fn goals_json(g: &rs::GoalSettings) -> Value {
     json!({
@@ -212,7 +229,7 @@ async fn put_goals(raw: Bytes) -> ApiResult<Response> {
     Ok(json(goals_json(&saved)))
 }
 
-// ── telemetry retention (v3 only) ───────────────────────────────────────────
+// ── telemetry retention ───────────────────────────────────────────
 
 fn questions_json(q: &rs::questions::QuestionSettings) -> Value {
     json!({
@@ -286,20 +303,15 @@ async fn get_usage_count() -> ApiResult<Response> {
     Ok(json(crate::usage_count::status_json()))
 }
 
-/// `enabled` saves the switch; `notice_seen: true` records that the notice
-/// was shown and closed. Either one lets the count start.
+/// `enabled` saves the switch.
 async fn put_usage_count(raw: Bytes) -> ApiResult<Response> {
     let v = body_value(&raw)?;
     let mut b = Body::new(&v)?;
     let has = |k: &str| v.as_object().is_some_and(|o| o.contains_key(k));
     let enabled = if has("enabled") { Some(b.bool("enabled", None)) } else { None };
-    let seen = if has("notice_seen") { Some(b.bool("notice_seen", None)) } else { None };
-    b.finish(&["enabled", "notice_seen"])?;
+    b.finish(&["enabled"])?;
     if let Some(on) = enabled {
         crate::usage_count::set_enabled(on).map_err(internal)?;
-    }
-    if seen == Some(true) {
-        crate::usage_count::update_state(|s| s.notice_seen = true);
     }
     Ok(json(crate::usage_count::status_json()))
 }
@@ -362,7 +374,6 @@ async fn list_providers() -> ApiResult<Response> {
             "cached_models": cached,
             "visible_models": visible,
             "is_disconnected": pui.is_disconnected,
-            "supports_fast_mode": entry.get("supports_fast_mode").and_then(|v| v.as_bool()).unwrap_or(false),
             "public_access": entry.get("public_access").and_then(|v| v.as_bool()).unwrap_or(false),
             "model_costs": model_costs(id, &cached),
             "model_settings": model_settings_json(id, &cached, &pui),
@@ -414,21 +425,29 @@ async fn provider_models(AxPath(id): AxPath<String>, raw: Bytes) -> ApiResult<Re
         return Err(ApiError::conflict(format!("Provider '{id}' is disconnected. Reconnect it first.")));
     }
     let typed: std::collections::HashMap<String, String> = build_overrides(entry, &token, &extra).into_iter().collect();
-    let found = match credential_id.as_deref() {
+    let discovery = match credential_id.as_deref() {
         // One credential: its own stored values plus what is being tried,
         // never the values of the credential in use.
         Some(cid) => {
             ensure_credential(&id, cid)?;
-            prov::filter_agent_model_ids(prov::discover_provider_models_for(entry, &typed, Some(cid)).await)
+            prov::discover_provider_models_result_for(entry, &typed, Some(cid)).await
         }
         None => {
             // An opted-in plugin's values come from its scoped account (see
             // `discover_provider_models_for`), not a merge of the active one.
             let mut overrides = if prov::is_optin_plugin(&id) { Default::default() } else { prov::saved_overrides(entry) };
             overrides.extend(typed);
-            prov::filter_agent_model_ids(prov::discover_provider_models(entry, &overrides).await)
+            prov::discover_provider_models_result_for(entry, &overrides, None).await
         }
     };
+    // The provider's own error, when it could not be asked. Surfaced on the
+    // response so the settings card can say why the test failed instead of the
+    // generic "did not answer".
+    let reason = match &discovery {
+        Err(e) => Some(format!("{e:#}")),
+        Ok(_) => None,
+    };
+    let found = prov::filter_agent_model_ids(discovery.unwrap_or_default());
     if !found.is_empty() {
         if token.is_empty() && extra.is_empty() && credential_id.is_none() {
             let _ = rs::set_provider_cached_models(&id, &found);
@@ -436,7 +455,7 @@ async fn provider_models(AxPath(id): AxPath<String>, raw: Bytes) -> ApiResult<Re
         let costs = model_costs(&id, &found);
         return Ok(json(json!({"provider": id, "models": found, "source": "provider", "model_costs": costs})));
     }
-    Ok(json(json!({"provider": id, "models": [], "source": "provider", "model_costs": {}})))
+    Ok(json(json!({"provider": id, "models": [], "source": "provider", "model_costs": {}, "reason": reason})))
 }
 
 async fn usage_summary(q: Qs) -> ApiResult<Response> {
@@ -445,10 +464,9 @@ async fn usage_summary(q: Qs) -> ApiResult<Response> {
 }
 
 async fn provider_usage(AxPath(id): AxPath<String>, q: Qs) -> ApiResult<Response> {
-    let token = q.opt("api_key");
     let credential_id = q.opt("credential_id").filter(|c| !c.is_empty());
     let force = q.bool("force_refresh", false)?;
-    match usage::get_usage(&id, token.as_deref(), credential_id.as_deref(), force).await {
+    match usage::get_usage(&id, credential_id.as_deref(), force).await {
         Ok(v) => Ok(json(v)),
         Err(error) => Err(usage_error(error)),
     }
@@ -695,36 +713,39 @@ async fn save_provider_named(id: String, raw: Bytes) -> ApiResult<Response> {
     usage::invalidate_usage(&id, Some(&cid));
     let _ = rs::clear_provider_cached_models(&id);
     tracing::info!("provider_credentials_saved provider={} credential={} names={:?}", id, cid, names);
-    let (default_model, agents_updated) = configure_default_model_for(&id).await;
-    Ok(json(json!({"saved": true, "credential_id": cid, "default_model": default_model, "agents_updated": agents_updated})))
+    let default_model = configure_default_model_for(&id).await;
+    Ok(json(json!({"saved": true, "credential_id": cid, "default_model": default_model})))
 }
 
 /// After a provider gains a credential: when the agent still waits for a
 /// model, give it the provider's suggested one (`appv3_providers::suggest`),
 /// read from its live model list. A model the user chose is never replaced.
-/// Returns the model set (`None` when nothing changed) and the agents updated.
-async fn configure_default_model_for(id: &str) -> (Option<String>, Vec<String>) {
-    let path = settings().runtime_settings_path();
-    let waiting = {
-        let path = path.clone();
-        blocking(move || appv3_agent::loader::has_unconfigured_agent_model(&path)).await
-    };
-    if !waiting {
-        return (None, vec![]);
+/// Returns the model set (`None` when nothing changed).
+async fn configure_default_model_for(id: &str) -> Option<String> {
+    if blocking(appv3_agent::manager::agent_model_configured).await {
+        return None;
     }
-    let Some(entry) = prov::find(id) else { return (None, vec![]) };
+    let entry = prov::find(id)?;
     let live = prov::discover_provider_models(&entry, &prov::saved_overrides(&entry)).await;
     let Some(pm) = appv3_providers::suggest::suggested_model(id, &live) else {
         tracing::info!("default_model_not_set provider={} reason=no_models", id);
-        return (None, vec![]);
+        return None;
     };
-    let model = pm.clone();
-    let updated = configured_agents(blocking(move || appv3_agent::loader::configure_unconfigured_agent_model(&path, &model)).await);
-    tracing::info!("default_model_set provider_model={} agents={:?}", pm, updated);
-    if updated.is_empty() {
-        return (None, updated);
+    let set = set_default_model(pm.clone()).await;
+    tracing::info!("default_model_set provider_model={} set={}", pm, set);
+    set.then_some(pm)
+}
+
+/// Give the default agent (`openagentd.md`) `model` unless it has one.
+async fn set_default_model(model: String) -> bool {
+    let dir = appv3_agent::profiles::global_dir();
+    match blocking(move || appv3_agent::profiles::default::set_model_if_unset(&dir, &model, None)).await {
+        Ok(set) => set,
+        Err(e) => {
+            tracing::warn!("default_model_save_failed error={}", e);
+            false
+        }
     }
-    (Some(pm), updated)
 }
 
 // ── credential list ─────────────────────────────────────────────────────────
@@ -849,10 +870,9 @@ async fn add_credential(AxPath(id): AxPath<String>, raw: Bytes) -> ApiResult<Res
     let _ = rs::clear_provider_cached_models(&id);
     tracing::info!("provider_credential_added provider={} credential={}", id, c.id);
     let mut meta = credential_meta(entry, &c, false);
-    let (default_model, agents_updated) = configure_default_model_for(&id).await;
+    let default_model = configure_default_model_for(&id).await;
     if let Some(o) = meta.as_object_mut() {
         o.insert("default_model".into(), json!(default_model));
-        o.insert("agents_updated".into(), json!(agents_updated));
     }
     Ok(json_code(201, meta))
 }
@@ -948,19 +968,10 @@ async fn order_credentials(AxPath(id): AxPath<String>, raw: Bytes) -> ApiResult<
     Ok(json(json!({"provider": id, "credentials": credentials_json(entry)})))
 }
 
-/// The `agents_updated` list a model change reports: the one agent, when
-/// its model was set.
-fn configured_agents(changed: bool) -> Vec<String> {
-    if changed {
-        vec![appv3_agent::loader::AGENT_NAME.to_string()]
-    } else {
-        vec![]
-    }
-}
-
-/// `POST /settings/default-model`: set the agent's model when it has none
-/// yet. Takes `provider_model` (`<provider>:<model>`), or `provider` to use
-/// that provider's suggested model from its live list.
+/// `POST /settings/default-model`: give the default agent (`openagentd.md`)
+/// a model when it has none yet. Takes `provider_model`
+/// (`<provider>:<model>`), or `provider` to use that provider's suggested
+/// model from its live list.
 async fn default_model(raw: Bytes) -> ApiResult<Response> {
     let v = body_value(&raw)?;
     let mut b = Body::new(&v)?;
@@ -983,8 +994,6 @@ async fn default_model(raw: Bytes) -> ApiResult<Response> {
             appv3_providers::suggest::suggested_model(&id, &live).ok_or_else(|| ApiError::unprocessable(format!("{} lists no models to use.", s(entry, "label"))))?
         }
     };
-    let path = settings().runtime_settings_path();
-    let model = pm.clone();
-    let updated = configured_agents(blocking(move || appv3_agent::loader::configure_unconfigured_agent_model(&path, &model)).await);
-    Ok(json(json!({"agents_updated": updated, "provider_model": pm})))
+    let set = set_default_model(pm.clone()).await;
+    Ok(json(json!({"provider_model": pm, "set": set})))
 }

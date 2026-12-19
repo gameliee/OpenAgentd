@@ -278,11 +278,18 @@ use state::{ManagerEvent, ManagerMachine, ManagerState, RunnerEvent, RunnerMachi
 use RunnerState::*;
 
 const RUNNER_STATES: [RunnerState; 8] = [Stopped, Starting, Ready, Error, AuthRequired, NeedsApproval, Stopping { keep_session: false }, Stopping { keep_session: true }];
-const RUNNER_EVENTS: [RunnerEvent; 6] =
-    [RunnerEvent::Ready, RunnerEvent::Failed, RunnerEvent::NeedsAuth, RunnerEvent::Stop { keep_session: false }, RunnerEvent::Stop { keep_session: true }, RunnerEvent::Finished];
+const RUNNER_EVENTS: [RunnerEvent; 7] = [
+    RunnerEvent::Ready,
+    RunnerEvent::Failed,
+    RunnerEvent::Lost,
+    RunnerEvent::NeedsAuth,
+    RunnerEvent::Stop { keep_session: false },
+    RunnerEvent::Stop { keep_session: true },
+    RunnerEvent::Finished,
+];
 
 /// Every runner starts once: only `starting` settles, and only a ready
-/// server can still stop. A settled runner never changes again.
+/// server can still stop or fail. A settled runner never changes again.
 #[test]
 fn runner_transitions_follow_the_table() {
     check_table::<RunnerMachine>(&RUNNER_STATES, &RUNNER_EVENTS);
@@ -300,9 +307,12 @@ fn a_settled_runner_refuses_every_event() {
 }
 
 #[test]
-fn a_stopping_runner_is_not_made_ready_and_a_ready_one_does_not_fail() {
+fn a_stopping_runner_is_not_made_ready_and_a_ready_one_fails_only_by_losing_its_server() {
     assert_eq!(RunnerMachine::step(&Stopping { keep_session: false }, &RunnerEvent::Ready), None);
-    assert_eq!(RunnerMachine::step(&Ready, &RunnerEvent::Failed), None);
+    assert_eq!(RunnerMachine::step(&Ready, &RunnerEvent::Failed), Some(Error));
+    assert_eq!(RunnerMachine::step(&Ready, &RunnerEvent::Lost), Some(Starting), "a lost connection is tried again");
+    assert_eq!(RunnerMachine::step(&Starting, &RunnerEvent::Lost), None, "only a ready server can lose its connection");
+    assert_eq!(RunnerMachine::step(&Ready, &RunnerEvent::NeedsAuth), None);
     assert_eq!(RunnerMachine::step(&Starting, &RunnerEvent::Finished), None, "only a stop ends a start in `stopped`");
 }
 
@@ -418,6 +428,101 @@ async fn stopping_a_ready_server_leaves_it_stopped_without_tools() {
     assert!(runner.client().is_none());
 }
 
+/// A stdio server that answers `initialize` and `tools/list`, then exits.
+const DYING_SERVER: &str = r#"import sys, json
+for line in sys.stdin:
+    m = json.loads(line)
+    if "id" not in m: continue
+    if m["method"] == "initialize":
+        r = {"protocolVersion": "2025-06-18", "capabilities": {}, "serverInfo": {"name": "t", "version": "1"}}
+    else:
+        r = {"tools": [{"name": "t", "description": "A tool", "inputSchema": {"type": "object", "properties": {}}}]}
+    print(json.dumps({"jsonrpc": "2.0", "id": m["id"], "result": r}), flush=True)
+    if m["method"] == "tools/list":
+        sys.exit(0)
+"#;
+
+/// A server that was ready and then dies must not stay `ready`: its tools
+/// would be offered to the agent and fail on every call.
+#[tokio::test]
+async fn a_ready_server_that_exits_becomes_an_error_without_tools() {
+    let path = std::env::var("PATH").unwrap_or_default();
+    let py = which_in("python3", &path).expect("this test needs python3 on PATH: it runs a small stdio MCP server");
+    let d = tempfile::tempdir().unwrap();
+    let script = d.path().join("srv.py");
+    std::fs::write(&script, DYING_SERVER).unwrap();
+    let cfg = config::parse_config(&json!({"servers": {"d": {"command": py, "args": [script.display().to_string()], "env": {"PATH": path}}}})).unwrap();
+    let m = McpManager::default();
+    m.spawn_runner("d", &cfg.servers["d"]);
+    let runner = m.runners.read().unwrap().get("d").cloned().unwrap();
+    let mut state = runner.state.subscribe();
+    let died = tokio::time::timeout(Duration::from_secs(20), state.wait_for(|s| *s == Error)).await;
+    assert!(died.is_ok(), "still {:?}", runner.state());
+    let st = m.get_status("d").unwrap();
+    assert_eq!(st.state.as_str(), "error");
+    assert!(st.error.as_deref().is_some_and(|e| e.contains("closed")), "{st:?}");
+    assert_eq!(m.tools_for_server("d").map(|t| t.len()), Some(0));
+    assert!(runner.client().is_none());
+}
+
+/// A stdio server that exits after listing its tools the first time it is
+/// started (`argv[1]` is a file that remembers it) and stays up after that.
+const CRASHES_ONCE_SERVER: &str = r#"import sys, json, os
+marker = sys.argv[1]
+first = not os.path.exists(marker)
+with open(marker, "a") as f: f.write("start\n")
+for line in sys.stdin:
+    m = json.loads(line)
+    if "id" not in m: continue
+    if m["method"] == "initialize":
+        r = {"protocolVersion": "2025-06-18", "capabilities": {}, "serverInfo": {"name": "t", "version": "1"}}
+    else:
+        r = {"tools": [{"name": "t", "description": "A tool", "inputSchema": {"type": "object", "properties": {}}}]}
+    print(json.dumps({"jsonrpc": "2.0", "id": m["id"], "result": r}), flush=True)
+    if first and m["method"] == "tools/list":
+        sys.exit(0)
+"#;
+
+/// A server that crashes once is connected again on its own: its tools come
+/// back and nobody has to restart it.
+#[tokio::test]
+async fn a_ready_server_that_exits_is_connected_again() {
+    let path = std::env::var("PATH").unwrap_or_default();
+    let py = which_in("python3", &path).expect("this test needs python3 on PATH: it runs a small stdio MCP server");
+    let d = tempfile::tempdir().unwrap();
+    let script = d.path().join("srv.py");
+    std::fs::write(&script, CRASHES_ONCE_SERVER).unwrap();
+    let marker = d.path().join("starts");
+    let args = [script.display().to_string(), marker.display().to_string()];
+    let cfg = config::parse_config(&json!({"servers": {"c": {"command": py, "args": args, "env": {"PATH": path}}}})).unwrap();
+    let m = McpManager::default();
+    m.spawn_runner("c", &cfg.servers["c"]);
+    let runner = m.runners.read().unwrap().get("c").cloned().unwrap();
+    let mut state = runner.state.subscribe();
+    // Ready, lost (back to starting), ready again.
+    let mut seen = vec![];
+    let end = tokio::time::timeout(Duration::from_secs(20), async {
+        loop {
+            let now = *state.borrow_and_update();
+            if seen.last() != Some(&now) {
+                seen.push(now);
+            }
+            if seen.iter().filter(|s| **s == Ready).count() == 2 {
+                return;
+            }
+            state.changed().await.unwrap();
+        }
+    })
+    .await;
+    assert!(end.is_ok(), "went through {seen:?}");
+    assert!(seen.contains(&Starting) && !seen.contains(&Error), "{seen:?}");
+    assert_eq!(std::fs::read_to_string(&marker).unwrap().lines().count(), 2, "started twice");
+    assert_eq!(m.get_status("c").unwrap().error, None);
+    assert_eq!(m.tools_for_server("c").map(|t| t.len()), Some(1));
+    assert!(runner.client().is_some());
+    m.stop_all().await;
+}
+
 /// A Streamable HTTP server that keeps sessions: `initialize` opens one,
 /// every other request needs one it knows, and DELETE ends it. Returns
 /// its URL, the requests it got (`<what> <session>`), and its sessions.
@@ -517,4 +622,15 @@ async fn an_apps_call_waits_for_a_server_that_is_still_connecting() {
     let answer = m.call_app_tool("t-app-waits", "draw", json!({})).await;
     assert!(answer.is_ok(), "{answer:?}");
     m.stop().await;
+}
+
+/// A plugin's server is third-party code: nothing in its env or headers is
+/// filled in from the environment or the stored keys. The user's own and a
+/// project's servers keep their references.
+#[test]
+fn a_plugins_server_gets_no_secret_references_filled_in() {
+    std::env::set_var("OAD_MCP_TEST_PLUGIN_SECRET", "s3cret");
+    let values: IndexMap<String, String> = [("Authorization".to_string(), "Bearer ${OAD_MCP_TEST_PLUGIN_SECRET}".to_string())].into();
+    assert_eq!(launch_values("plug/srv", Some("plug"), &values), values);
+    assert_eq!(launch_values("srv", None, &values)["Authorization"], "Bearer s3cret");
 }

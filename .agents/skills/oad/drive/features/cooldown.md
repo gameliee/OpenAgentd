@@ -13,7 +13,7 @@ cooldown ends. The limited row then turns ready again by itself.
   band's Account row opens the accounts as a menu beside the picker (a pick
   or Escape closes only the menu); in the phone sheet they are a group under
   the models.
-- Settings → Models & keys → the provider: the limited row says "Rate-limited ·
+- Settings → Model providers → the provider: the limited row says "Rate-limited ·
   resets in Ns", then "Ready" when the cooldown ends, without a reload.
 - An open provider is rows in the provider list's one frame: its keys split
   by a hairline, then "Models · N available" as its last row. The journey
@@ -21,13 +21,14 @@ cooldown ends. The limited row then turns ready again by itself.
 - Picking a cooling account in the picker locks the session to it and tries
   it again at once.
 - A signed-in account whose usage shows a window at 100% (or a reached spend
-  cap) reads "Usage limit reached · resets in …" in Settings instead of
+  cap) reads "Usage limit reached · resets in …" in Settings, once its Refresh
+  has read it (opening Settings reads no usage), instead of
   Ready, before any request fails and after a restart (journey
   `usage-limit`).
 
 ## How to get to it (user POV)
 
-- Add a second key or account in Settings → Models & keys; the list says "Tried in
+- Add a second key or account in Settings → Model providers; the list says "Tried in
   this order".
 - The model chip in the composer, or `/think`, opens the picker; the
   provider's accounts are under Account (desktop: the band's row).
@@ -42,7 +43,10 @@ cooldown ends. The limited row then turns ready again by itself.
   other key. The cooldown is that wait plus the backend's 2 s clock-skew
   buffer.
 - The journey deletes every 9Router key first, so the other width's keys
-  (and its sticky "in use" key) do not change which key a turn starts on.
+  (and its sticky "in use" key) do not change which key a turn starts on,
+  and deletes them again when it ends, pass or fail: a 9Router "stub" left in
+  the model picker would make later journeys (`protocols`, `run-picker`) find
+  two `stub` options.
 - `usage-limit` cannot sign in to a real provider: it adds two ChatGPT
   accounts to the `/settings/providers` answer and serves their `/usage`
   from the journey (`page.route`), so only the Settings rendering is real.

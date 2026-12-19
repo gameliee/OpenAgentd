@@ -1,4 +1,4 @@
-//! Handing work to another session (v3 only), the send path behind `team`:
+//! Handing work to another session, the send path behind `team`:
 //! a session sends a user prompt to a session it starts (always a delegate:
 //! its own copy, `delegation::engine`) or to an existing one, in this
 //! workspace or another registered one, and, when it asks for one, gets
@@ -194,9 +194,10 @@ pub struct SendRequest {
     /// A new delegated session starts with a copy of the sender's
     /// conversation (`delegation::engine::fork_rows`).
     pub fork: bool,
-    /// A new delegated session is read-only (`delegation::engine`). The
-    /// session a read-only one starts is read-only whatever this says.
-    pub read_only: bool,
+    /// The agent profile a new delegated session runs (`team`'s `agent`);
+    /// `None` is a copy of the sender. It is looked up in the workspace the
+    /// session works in, and only a profile an agent may start is taken.
+    pub agent: Option<String>,
 }
 
 /// Delegated sessions one conversation may have working at once, counted
@@ -225,8 +226,15 @@ pub struct Sent {
     pub delivery: Delivery,
     /// Set when the send created a worktree: its branch.
     pub created_worktree: Option<CreatedWorktree>,
+    /// The session runs in another checkout of the repository the request
+    /// named, and the message went there (`target`).
+    pub other_checkout: bool,
     /// The sender's name for the session (`explorer#1`).
     pub handle: String,
+    /// Whether a report comes back. `false` despite a `reply` request when
+    /// the session already waits on the sender's own report
+    /// ([`delegation::waits_on`]): that report answers it instead.
+    pub reply: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -310,6 +318,28 @@ async fn resolve_checkout(pool: &DbPool, target: &Target, source_workspace: &str
     Ok((t, Some(CreatedWorktree { name: info.name, branch: info.branch })))
 }
 
+/// The checkout at `dir` when it belongs to `target`'s repository (its main
+/// checkout or any worktree), as a target; `None` for any other folder.
+async fn sibling_checkout(pool: &DbPool, targets: &[Target], target: &Target, dir: &str) -> Option<Target> {
+    if target.kind == "chat" || dir.is_empty() {
+        return None;
+    }
+    let repo = target.repo();
+    if let Some(t) = targets.iter().find(|t| t.kind != "chat" && same_path(&t.path, dir)) {
+        return same_path(t.repo(), repo).then(|| t.clone());
+    }
+    // A checkout git knows about but the app has not registered yet.
+    let source = match crate::worktrees::placement(Path::new(dir)).await {
+        crate::worktrees::Placement::Repo => dir.to_string(),
+        crate::worktrees::Placement::Worktree { source, .. } | crate::worktrees::Placement::Folder { source } => source,
+    };
+    if !same_path(&source, repo) {
+        return None;
+    }
+    crate::worktrees::register_workspace(pool, dir).await.ok()?;
+    registered_workspaces(pool).await.ok()?.into_iter().find(|t| same_path(&t.path, dir))
+}
+
 /// Send `req.message` to a session in another workspace as a user prompt.
 pub async fn send(pool: &DbPool, req: SendRequest) -> Result<Sent, String> {
     let err = |e: anyhow::Error| e.to_string();
@@ -343,11 +373,11 @@ pub async fn send(pool: &DbPool, req: SendRequest) -> Result<Sent, String> {
             worktree = None;
         }
     }
-    let (target, created_worktree) = match worktree {
+    let (mut target, created_worktree) = match worktree {
         Some(name) => resolve_checkout(pool, &target, &req.source_workspace, name).await?,
         None => (target, None),
     };
-    let ws = manager::validate_workspace(&target.path, true)?;
+    let mut ws = manager::validate_workspace(&target.path, true)?;
     let source_row = db::get_session(pool, &req.source_session_id).await.map_err(err)?;
     let source_name = targets.iter().find(|t| same_path(&t.path, &req.source_workspace)).map(|t| t.name.clone()).unwrap_or_else(|| basename(&req.source_workspace));
     let mut sent_from = Map::new();
@@ -365,11 +395,15 @@ pub async fn send(pool: &DbPool, req: SendRequest) -> Result<Sent, String> {
     extra.insert("sent_from".into(), Value::Object(sent_from));
 
     let source_uuid = codec::parse_uuid(&req.source_session_id);
+    let mut other_checkout = false;
     let (sid, existing) = match req.session_id.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
         Some(raw) => {
             let Some(u) = codec::parse_uuid(raw) else {
                 return Err(format!("session_id must be a UUID; got '{raw}'."));
             };
+            if req.agent.is_some() {
+                return Err("`agent` only picks the agent for a new one: this message goes to an agent that already works. Omit `agent`, or omit `target` to start another.".into());
+            }
             if Some(u) == source_uuid {
                 return Err("session_id is this session. Message another session or omit session_id to start one.".into());
             }
@@ -382,7 +416,17 @@ pub async fn send(pool: &DbPool, req: SendRequest) -> Result<Sent, String> {
                 return Err(format!("Session {sid} works for another session. Message that session instead."));
             }
             if !same_path(&row.workspace, &ws) {
-                return Err(format!("Session {sid} belongs to workspace '{}', not '{}'.", row.workspace, target.name));
+                // The session id alone says where the message goes when it
+                // runs in another checkout of the repository `workspace`
+                // names; a checkout named with `worktree` is kept to.
+                match sibling_checkout(pool, &targets, &target, &row.workspace).await {
+                    Some(t) if worktree.is_none() => {
+                        ws = manager::validate_workspace(&t.path, true)?;
+                        target = t;
+                        other_checkout = true;
+                    }
+                    _ => return Err(format!("Session {sid} belongs to workspace '{}', not '{}'.", row.workspace, target.name)),
+                }
             }
             (sid, true)
         }
@@ -393,24 +437,21 @@ pub async fn send(pool: &DbPool, req: SendRequest) -> Result<Sent, String> {
                     "{working} agents already work in this conversation (at most {MAX_WORKING_DELEGATES}). Wait for their reports, or stop one with team(action='stop')."
                 ));
             }
-            let read_only = req.read_only || source_row.as_ref().is_some_and(|r| r.read_only());
-            let fork = req.fork && !read_only;
-            let (sid, _) = delegation::engine::create_session(pool, &req.source_session_id, &ws, req.reply, fork, read_only).await.map_err(err)?;
+            let profile = match req.agent.as_deref() {
+                Some(name) => Some(crate::profiles::start_copy(Some(&ws), name, crate::profiles::StartedBy::Agent).await?),
+                None => None,
+            };
+            let (sid, _, forked) = delegation::engine::create_session(pool, &req.source_session_id, &ws, req.reply, req.fork, profile).await.map_err(err)?;
             if let Some(Value::Object(sf)) = extra.get_mut("sent_from") {
-                sf.insert(
-                    "start".into(),
-                    json!(if read_only {
-                        "read_only"
-                    } else if fork {
-                        "fork"
-                    } else {
-                        "copy"
-                    }),
-                );
+                sf.insert("start".into(), json!(if forked { "fork" } else { "copy" }));
             }
             (sid, false)
         }
     };
+    let reply = req.reply && !(existing && delegation::waits_on(pool, &sid, &req.source_session_id).await);
+    if let Some(Value::Object(sf)) = extra.get_mut("sent_from") {
+        sf.insert("reply".into(), json!(reply));
+    }
 
     let agent = match manager::get_or_start_agent_session(&ws, Some(&sid)).await {
         Ok(Some(a)) => a,
@@ -422,7 +463,7 @@ pub async fn send(pool: &DbPool, req: SendRequest) -> Result<Sent, String> {
     // stopped anything is recorded on the request now, once; the row's
     // model-visible header is never rewritten.
     let mut stopped = false;
-    if existing && req.delivery == DeliveryMode::StopAndSend && (agent.has_active_user_turn() || agent.is_awaiting_question_answer()) {
+    if existing && req.delivery == DeliveryMode::StopAndSend && (agent.is_busy() || agent.is_awaiting_question_answer()) {
         // Stopped first, so the turn it cuts off sends the sender nothing.
         delegation::stop_link(pool, &req.source_session_id, &sid).await;
         crate::service::interrupt_agent_keeping_goal(&agent, Some(&sid)).await;
@@ -433,7 +474,7 @@ pub async fn send(pool: &DbPool, req: SendRequest) -> Result<Sent, String> {
     }
     // The link is on before the message runs, so a turn that ends at once
     // still finds whom it answers.
-    let link = delegation::link(pool, &req.source_session_id, &sid, req.reply).await.map_err(err)?;
+    let link = delegation::link(pool, &req.source_session_id, &sid, reply).await.map_err(err)?;
     let hold = req.delivery == DeliveryMode::Queue;
     let delivered: Result<Delivery, String> = async {
         let _g = agent.user_message_lock.lock().await;
@@ -448,13 +489,13 @@ pub async fn send(pool: &DbPool, req: SendRequest) -> Result<Sent, String> {
                     if hold { db::save_held_user_message(pool, &sid, &message, Some(extra)).await } else { db::save_queued_user_message(pool, &sid, &message, Some(extra)).await }
                         .map_err(err)?;
                 crate::broadcaster::publish_session_activity(&sid, &row.created_at);
-                if !agent.has_active_user_turn() {
+                if !agent.is_busy() {
                     agent.activate_queued_user_messages(&sid).await;
                 }
                 Ok::<Delivery, String>(if hold { Delivery::Held } else { Delivery::Queued })
             }
         };
-        if existing && agent.has_active_user_turn() && !agent.is_awaiting_question_answer() {
+        if existing && agent.is_busy() && !agent.is_awaiting_question_answer() {
             queue(extra).await
         } else {
             let d = Dispatch {
@@ -489,10 +530,10 @@ pub async fn send(pool: &DbPool, req: SendRequest) -> Result<Sent, String> {
         ws,
         sid,
         delivery,
-        req.reply,
+        reply,
         hops
     );
-    Ok(Sent { target, session_id: sid, delivery, created_worktree, handle: link.handle })
+    Ok(Sent { target, session_id: sid, delivery, created_worktree, other_checkout, handle: link.handle, reply })
 }
 
 // ── list ─────────────────────────────────────────────────────────────────────
@@ -509,7 +550,8 @@ pub async fn list(pool: &DbPool, current_workspace: &str, workspace: Option<&str
     let ws = manager::validate_workspace(&target.path, false)?;
     // The sidebar's order (last message first), so the session an agent picks
     // is the one the user sees on top, not merely the newest created.
-    let filter = db::SessionListFilter { workspaces: std::slice::from_ref(&ws), sort: db::SessionSort::Activity, ..Default::default() };
+    // The sessions the user started, not the agents' own copies.
+    let filter = db::SessionListFilter { workspaces: std::slice::from_ref(&ws), sort: db::SessionSort::Activity, top_level_only: true, ..Default::default() };
     let (rows, _, more) = db::list_sessions_page(pool, None, LIST_SESSIONS_MAX, &filter).await.map_err(err)?;
     if rows.is_empty() {
         return Ok(format!("No sessions yet in '{}' ({ws}). Omit session_id to start one.", target.name));
@@ -667,6 +709,8 @@ pub async fn on_turn_closed(pool: &DbPool, session_id: &str, turn: TurnOutcome, 
     let sid = codec::api_uuid(session_id);
     let own_work = delegation::has_pending_work(pool, session_id).await || delegation::has_queued_own_report(pool, session_id).await;
     let error = last_error.map(str::trim).filter(|e| !e.is_empty()).map(String::from);
+    // The newest answer a reply now carries: where the next one starts (`db::owed_answers`).
+    let through = db::last_assistant_seq(pool, session_id).await.ok();
     let mut delivered = false;
     for row in links {
         let source = codec::api_uuid(&row.sender_session_id);
@@ -687,16 +731,16 @@ pub async fn on_turn_closed(pool: &DbPool, session_id: &str, turn: TurnOutcome, 
             }
         };
         let content = match effect {
-            Effect::SendFinal => {
-                let out = db::last_assistant_content(pool, session_id).await.ok().flatten().filter(|s| !s.trim().is_empty());
-                out.map(|o| prune_reply(&o, &sid)).unwrap_or_else(|| format!("The session in '{target_name}' finished without a text answer."))
-            }
+            Effect::SendFinal => final_reply(pool, &row.sender_session_id, session_id, &sid, &target_name).await,
             Effect::SendInterim => interim_notice(outcome, &target_name, last_error),
             Effect::None | Effect::NotifyStall => continue,
         };
         let mut extra = Map::new();
         extra.insert("from_agent".into(), json!(row.handle));
-        extra.insert("reply_from".into(), json!({"session_id": sid, "handle": row.handle, "workspace": target_ws, "workspace_name": target_name, "status": outcome}));
+        extra.insert(
+            "reply_from".into(),
+            json!({"session_id": sid, "handle": row.handle, "workspace": target_ws, "workspace_name": target_name, "status": outcome, "through": through}),
+        );
         if let Err(e) = delegation::report::deliver_agent_message(&source, &content, extra, pool).await {
             tracing::warn!("workspace_message_reply_failed source_session_id={} target_session_id={} error={}", source, sid, e);
             continue;
@@ -705,6 +749,22 @@ pub async fn on_turn_closed(pool: &DbPool, session_id: &str, turn: TurnOutcome, 
         tracing::info!("workspace_message_replied source_session_id={} target_session_id={} status={}", source, sid, outcome);
     }
     delivered
+}
+
+/// The final reply's text: the answers to the sender's requests that its
+/// earlier replies did not carry (`db::owed_answers`), else the newest answer.
+async fn final_reply(pool: &DbPool, sender: &str, session_id: &str, sid: &str, target_name: &str) -> String {
+    let mut owed = db::owed_answers(pool, sender, session_id).await.unwrap_or_else(|e| {
+        tracing::warn!("owed_answers_failed session_id={} error={}", sid, e);
+        Vec::new()
+    });
+    if owed.is_empty() {
+        owed.extend(db::last_assistant_content(pool, session_id).await.ok().flatten().filter(|s| !s.trim().is_empty()));
+    }
+    if owed.is_empty() {
+        return format!("The session in '{target_name}' finished without a text answer.");
+    }
+    owed.iter().map(|o| prune_reply(o, sid)).collect::<Vec<_>>().join("\n\n---\n\n")
 }
 
 #[cfg(test)]

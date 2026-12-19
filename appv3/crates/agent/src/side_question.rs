@@ -15,7 +15,7 @@
 
 use crate::agent::Agent;
 use crate::events::{self, Envelope};
-use crate::hooks::basic::{RuntimeProtocolHook, WorkspaceInstructionsHook};
+use crate::hooks::basic::{SystemPromptHook, WorkspaceInstructionsHook};
 use crate::hooks::{AgentState, Hook, RunContext};
 use crate::session::{session_workspace_dir, AgentSession, SessionError};
 use crate::streaming::{fit_request_images, merge_consecutive_user_messages, ModelError, RetryItem, RetryStream};
@@ -90,25 +90,39 @@ pub(crate) async fn rebuild_frame(session: &AgentSession, agent: &Agent, sid: &s
     if let Err(e) = crate::session_frozen::load(&session.pool, sid).await {
         tracing::warn!("session_frozen_load_failed session_id={} error={}", sid, e);
     }
+    let profile = crate::session_profile::ensure(&session.pool, sid, workspace).await.unwrap_or_else(|e| {
+        tracing::warn!("session_profile_load_failed session_id={} error={}", sid, e);
+        crate::profiles::ProfileCopy::virtual_default()
+    });
+    let held = crate::tool_registry::Held::of(&profile);
+    let agent = &crate::session_profile::apply(agent, &profile, &held);
     let ws = (!workspace.is_empty()).then(|| workspace.to_string());
     let agent_mode = settings().workspace_mode(ws.as_deref().map(Path::new));
     let ctx = RunContext { session_id: Some(sid.to_string()), run_id: "side_question".into(), agent_name: agent.name.clone(), workspace: ws.clone() };
-    let mut state = AgentState::new(vec![], agent.system_prompt.clone());
-    RuntimeProtocolHook.before_agent(&ctx, &mut state).await;
-    let mut prompt = state.system_prompt.clone();
-    prompt = WorkspaceInstructionsHook::new(Some(workspace)).wrap_system_prompt(&ctx, &state, prompt).await;
 
     let mut tools = agent.tools.clone();
-    for t in session.injected_tools(sid, &agent.name, workspace, agent_mode) {
+    let mut injected = session.injected_tools(sid, &agent.name, workspace, agent_mode);
+    crate::session_profile::retain_injected(&held, &mut injected);
+    for t in injected {
         tools.add(t);
     }
     crate::tool_registry::order_block(&mut tools);
+    // As the run sets it: the system prompt follows the tools (`SystemPromptHook`).
+    let mut state = AgentState::new(vec![], agent.system_prompt.clone());
+    state.tool_names = {
+        let mut n = tools.names();
+        n.sort();
+        n
+    };
+    SystemPromptHook.before_agent(&ctx, &mut state).await;
+    let mut prompt = state.system_prompt.clone();
+    prompt = WorkspaceInstructionsHook::new(Some(workspace)).wrap_system_prompt(&ctx, &state, prompt).await;
     let ws_path = session_workspace_dir(sid, Some(workspace));
     let tctx = ToolContext {
         session_id: Some(sid.to_string()),
         agent_name: agent.name.clone(),
         tool_call_id: String::new(),
-        paths: Arc::new(WorkspacePaths::new(&ws_path, Some(sid.to_string()))),
+        paths: Arc::new(WorkspacePaths::new(&ws_path, Some(sid.to_string())).workspace_only(appv3_core::runtime_settings::permissions::workspace_only())),
         workspace: ws,
         output: None,
         metadata: state.metadata.clone(),
@@ -128,6 +142,16 @@ struct Running {
 fn running() -> &'static Mutex<HashMap<String, Running>> {
     static R: OnceLock<Mutex<HashMap<String, Running>>> = OnceLock::new();
     R.get_or_init(Default::default)
+}
+
+/// Takes a question out of [`running`] when dropped, so a job that ends any
+/// way at all (a panic included) does not stay listed as answering for ever.
+struct RunningGuard(String);
+
+impl Drop for RunningGuard {
+    fn drop(&mut self) {
+        running().lock().unwrap().remove(&self.0);
+    }
 }
 
 pub fn is_running(id: &str) -> bool {
@@ -245,13 +269,8 @@ impl AgentSession {
         let row_id = db::codec::db_id(&uuid::Uuid::now_v7().to_string());
         let cancel = Event::new();
         running().lock().unwrap().insert(row_id.clone(), Running { session_id: db::codec::db_id(&sid), cancel: cancel.clone() });
-        let rec = match db::insert_side_question_as(&pool, &row_id, &sid, question).await {
-            Ok(rec) => rec,
-            Err(e) => {
-                running().lock().unwrap().remove(&row_id);
-                return Err(e.into());
-            }
-        };
+        let guard = RunningGuard(row_id.clone());
+        let rec = db::insert_side_question_as(&pool, &row_id, &sid, question).await?;
         if let Err(e) = db::prune_side_questions(&pool, &sid, KEEP_PER_SESSION).await {
             tracing::warn!("side_question_prune_failed session_id={} error={}", sid, e);
         }
@@ -275,6 +294,7 @@ impl AgentSession {
             kwargs,
             cancel,
             tx,
+            _running: guard,
         };
         tokio::spawn(job.run());
         Ok(SideAsk { id, events: rx })
@@ -295,6 +315,7 @@ struct Job {
     kwargs: Kwargs,
     cancel: Event,
     tx: mpsc::UnboundedSender<Envelope>,
+    _running: RunningGuard,
 }
 
 /// How a side question's stream ended: one outcome, so a stopped answer
@@ -376,6 +397,7 @@ impl Job {
             Ok(false) => tracing::warn!("side_question_row_gone session_id={} id={} status={}", self.session_id, self.id, status),
             Err(e) => tracing::warn!("side_question_save_failed session_id={} id={} error={}", self.session_id, self.id, e),
         }
+        // Before the final event, so a client that reads it sees the question finished.
         running().lock().unwrap().remove(&db::codec::db_id(&self.id));
         let _ = self.tx.send(event);
         tracing::info!("side_question_finished session_id={} id={} status={}", self.session_id, self.id, status);
@@ -383,7 +405,12 @@ impl Job {
 
     async fn stream(&self, model_id: Option<&str>) -> Answer {
         let label = model_id.unwrap_or("side_question").to_string();
-        let wire = fit_request_images(self.messages.clone(), &label).await;
+        // Shrinking images can take a while: a Stop during it still stops.
+        let wire = tokio::select! {
+            biased;
+            _ = self.cancel.wait() => return Answer { end: End::Stopped, ..Answer::default() },
+            wire = fit_request_images(self.messages.clone(), &label) => wire,
+        };
         let tools = if self.tool_defs.is_empty() { None } else { Some(self.tool_defs.as_slice()) };
         let mut rs = RetryStream::new(self.provider.clone(), label, &wire, tools, self.kwargs.clone(), None, Some(self.cancel.clone()));
         let mut a = Answer::default();
@@ -458,6 +485,19 @@ mod tests {
     }
 
     #[test]
+    fn a_job_that_panics_is_not_left_listed_as_running() {
+        let id = "a-panicking-question".to_string();
+        running().lock().unwrap().insert(id.clone(), Running { session_id: "s".into(), cancel: Event::new() });
+        let guard = RunningGuard(id.clone());
+        let ended = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || {
+            let _guard = guard;
+            panic!("the job died");
+        }));
+        assert!(ended.is_err());
+        assert!(!running().lock().unwrap().contains_key(&id));
+    }
+
+    #[test]
     fn messages_are_the_turn_window_then_the_thread_then_the_question() {
         let mut hidden = ChatMessage::user("compacted away");
         hidden.meta_mut().exclude_from_context = true;
@@ -489,7 +529,7 @@ mod tests {
     fn the_question_names_the_runtime_notes() {
         let msgs = build_messages("SYS", vec![ChatMessage::user("fix the build"), ChatMessage::assistant("Fixed.")], &[], "what did I ask?");
         let last = msgs.last().unwrap().content().unwrap();
-        assert!(last.contains("`<session_goal>`") && last.contains("`<goal_reminder>`"), "{last}");
+        assert!(last.contains("`<session_goal>`") && last.contains("come from the app or other agents, not the user"), "{last}");
         assert!(last.contains("Do not present them as something the user said."), "{last}");
         assert!(!last.contains("{runtime_notes}"), "{last}");
     }

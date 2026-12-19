@@ -16,7 +16,8 @@ export default async function uiStates({ page, expect, step, open, phone, run, d
     if (await back.isVisible()) await back.click()
   }
   /** Wait for the page's finite animations (a toast or a sheet coming in), so the photo shows it settled. A cancelled one counts as done. */
-  const settled = () => page.evaluate(() => Promise.all(document.getAnimations().filter((a) => a.effect?.getComputedTiming().endTime !== Infinity).map((a) => a.finished.catch(() => {}))))
+  // Resolves to nothing: a finished Animation cannot be serialized back to the journey.
+  const settled = () => page.evaluate(() => Promise.all(document.getAnimations().filter((a) => a.effect?.getComputedTiming().endTime !== Infinity).map((a) => a.finished.catch(() => {}))).then(() => {}))
   const down = (route) => route.fulfill({ status: 503, contentType: "application/json", body: JSON.stringify({ detail: "The server is busy." }) })
 
   await step("a folder list that fails to load says so, with Retry", async () => {
@@ -31,7 +32,11 @@ export default async function uiStates({ page, expect, step, open, phone, run, d
     const says = phone ? "Couldn't load workspaces." : "Couldn't load folders."
     // The app retries a failed read a few times (about 7 s) before it says so.
     await expect(where.getByText(says)).toBeVisible({ timeout: 20_000 })
-    await expect(where.getByRole("button", { name: "Retry", exact: true })).toBeVisible()
+    // A read after the failure (a remount, an invalidation) keeps the error
+    // and shows Retry busy; wait it out, so the next step presses Retry
+    // itself rather than racing that read.
+    await expect(where.getByRole("button", { name: "Retry", exact: true })).toBeEnabled({ timeout: 20_000 })
+    await expect(where.getByText(says)).toBeVisible()
   })
 
   await step("Retry loads them", async () => {
@@ -59,23 +64,18 @@ export default async function uiStates({ page, expect, step, open, phone, run, d
     await page.unroute(/\/agent\/sessions\?/)
   })
 
-  /** Group the session list the way View options offers: "Workspace", "Status", "Date" or "None". */
+  /** Switch the session list's view with the header's switch: "Workspace" or "Status". */
   const groupSessionsBy = async (label) => {
-    await page.getByRole("complementary").first().getByRole("button", { name: "View options", exact: true }).click()
-    // A sheet with a segmented control on a phone, a menu on a desktop.
-    const choice = phone
-      ? page.getByRole("dialog", { name: "View options" }).getByRole("radio", { name: label, exact: true })
-      : page.getByRole("menu", { name: "View options" }).getByRole("menuitemradio", { name: label, exact: true })
+    const choice = page.getByRole("radiogroup", { name: "Group sessions by" }).first().getByRole("radio", { name: label, exact: true })
     await choice.click()
-    await page.keyboard.press("Escape")
-    await expect(choice).toHaveCount(0)
+    await expect(choice).toHaveAttribute("aria-checked", "true")
   }
 
   const listed = `Listed ${run}`
   await step("sessions in one list that cannot be read say so, not \"No sessions yet\"", async () => {
     await seedSession(listed)
     await home()
-    await groupSessionsBy("Date")
+    await groupSessionsBy("Status")
     await page.route(/\/agent\/sessions\?/, down)
     // Opened again, as after the app was away: nothing cached to fall back on.
     await home()
@@ -284,14 +284,17 @@ export default async function uiStates({ page, expect, step, open, phone, run, d
   // the dev server with the app's React) beside an opener, in place of the
   // camera call, and checks it the way a keyboard user meets it.
   await step("the QR scanner takes focus on Cancel", async () => {
-    await home()
-    await page.evaluate(async () => {
-      const source = await (await fetch("/src/components/phone/QrScanOverlay.tsx")).text()
-      const reactUrl = source.match(/"(\/node_modules\/\.vite\/deps\/react\.js\?v=[^"]+)"/)[1]
-      const version = reactUrl.split("?v=")[1]
-      const reactModule = await import(reactUrl)
+    const mount = () => page.evaluate(async () => {
+      // The React the page itself loaded (a guessed ?v= breaks once Vite
+      // re-optimizes its deps), so the overlay's hooks share its instance.
+      const loaded = (name) => {
+        const url = performance.getEntriesByType("resource").map((e) => e.name).find((u) => u.includes(`/node_modules/.vite/deps/${name}?v=`))
+        if (!url) throw new Error(`the page loaded no ${name}`)
+        return new URL(url).pathname + new URL(url).search
+      }
+      const reactModule = await import(loaded("react.js"))
       const React = reactModule.default ?? reactModule
-      const client = await import(`/node_modules/.vite/deps/react-dom_client.js?v=${version}`)
+      const client = await import(loaded("react-dom_client.js"))
       const createRoot = client.createRoot ?? client.default.createRoot
       const { QrScanOverlay } = await import("/src/components/phone/QrScanOverlay.tsx")
       const h = React.createElement
@@ -304,6 +307,15 @@ export default async function uiStates({ page, expect, step, open, phone, run, d
       const host = document.createElement("div")
       document.body.append(host)
       createRoot(host).render(h(Harness))
+    })
+    await home()
+    // A dev server that found new deps during the run re-optimizes them, and
+    // every URL the page holds turns stale (504): load the page again once.
+    await mount().catch(async (error) => {
+      if (!/dynamically imported module/.test(String(error))) throw error
+      await page.reload()
+      await home()
+      await mount()
     })
     await page.getByRole("button", { name: "Open the scanner" }).click()
     const scanner = page.getByRole("dialog", { name: "Scan QR code" })

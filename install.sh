@@ -177,6 +177,9 @@ install_linux() {
     note "    Source: $url"
     curl -LsSf --retry 3 -o "$package" "$url" \
         || fail "failed to download $asset"
+    # apt-get runs the package's scripts as root: check the download first.
+    curl -LsSf --retry 3 -o "$package.sha256" "$url.sha256" || fail "failed to download $asset.sha256"
+    verify_sha256 "$package" "$package.sha256" "$asset"
 
     step "Installing the ${BOLD}OpenAgentd desktop app${RESET}"
     if [ "$(id -u)" -eq 0 ]; then
@@ -255,7 +258,7 @@ verify_sha256() {
 }
 
 # OpenAgentd v2 was a Python package. Its uv/pipx shim usually sits in
-# ~/.local/bin too, so remove it *before* placing v3 (uninstalling later
+# ~/.local/bin too, so remove it *before* placing the new binary (uninstalling later
 # could delete the new binary). A pip install cannot be removed safely from
 # here; the PATH check at the end points it out instead.
 remove_v2() {

@@ -19,6 +19,10 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 /// Sends one turn may make (runaway fan-out guard).
 pub const MAX_SENDS_PER_TURN: usize = 20;
 
+/// Finished agents `list` shows, newest first; older ones are only counted,
+/// so a long session that started many agents keeps a short list.
+pub const LIST_FINISHED_MAX: usize = 5;
+
 /// The tool's description (`tool_definitions.json`): fixed text, so the
 /// cached tools block never changes.
 pub fn description() -> String {
@@ -57,8 +61,9 @@ pub struct Call {
     pub reply: bool,
     /// `None`: a fork in this checkout, a fresh copy elsewhere.
     pub fork: Option<bool>,
-    /// `mode`: `Some(true)` read-only, `Some(false)` full, `None` unset.
-    pub read_only: Option<bool>,
+    /// [send] The agent profile to start, from the `<agents>` note; `None`
+    /// is a copy of the sender.
+    pub agent: Option<String>,
 }
 
 fn field<'a>(o: &'a Map<String, Value>, keys: &[&str]) -> Option<&'a Value> {
@@ -79,7 +84,7 @@ fn opt_str(errs: &mut Vec<String>, o: &Map<String, Value>, keys: &[&str]) -> Opt
 /// Parse and validate `team` arguments. Former names of the fields
 /// (`task`, `session_id`, ...) still read, so a model trained on the old
 /// tools does not loop on a rejection; fields that are gone (`profile`,
-/// `model`) are ignored.
+/// `model`) are ignored. `mode` is refused, with the way to `agent`.
 pub fn parse(args: &Value) -> Result<Call, Vec<String>> {
     let o = args.as_object().cloned().unwrap_or_default();
     let mut errs = vec![];
@@ -113,15 +118,9 @@ pub fn parse(args: &Value) -> Result<Call, Vec<String>> {
             None
         }),
     };
-    let read_only = match opt_str(&mut errs, &o, &["mode"]).map(|m| m.to_ascii_lowercase().replace(['-', ' '], "_")).as_deref() {
-        None => None,
-        Some("full") => Some(false),
-        Some("read_only" | "readonly") => Some(true),
-        Some(other) => {
-            errs.push(format!("mode: Input should be 'full' or 'read_only'; got '{other}'"));
-            None
-        }
-    };
+    if field(&o, &["mode"]).is_some() {
+        errs.push("mode: There is no mode any more. To start another kind of agent, pass agent='<name>' from the <agents> note; leave it out for a copy of yourself.".into());
+    }
     let call = Call {
         action: Some(action),
         message: opt_str(&mut errs, &o, &["message", "task", "instruction", "query"]).unwrap_or_default(),
@@ -131,7 +130,7 @@ pub fn parse(args: &Value) -> Result<Call, Vec<String>> {
         folder: opt_str(&mut errs, &o, &["folder"]),
         reply,
         fork,
-        read_only,
+        agent: opt_str(&mut errs, &o, &["agent"]),
     };
     if matches!(action, Action::Send | Action::Interrupt) && call.message.is_empty() && errs.is_empty() {
         errs.push("message: Field required: what the agent should do".into());
@@ -241,7 +240,8 @@ impl TeamTool {
     }
 }
 
-fn status_line(link: &Delegation, workspace: &str) -> String {
+/// `in_workspace`: the workspace's name when it is not the sender's own.
+fn status_line(link: &Delegation, in_workspace: Option<&str>) -> String {
     let sid = db::codec::api_uuid(&link.session_id);
     let status = match DelegationState::of(link) {
         DelegationState::Working => "working".to_string(),
@@ -251,19 +251,46 @@ fn status_line(link: &Delegation, workspace: &str) -> String {
         DelegationState::Stopped => "stopped (a message resumes it)".to_string(),
         DelegationState::HandedOff => "handed off (no report)".to_string(),
     };
-    format!("- {} in '{workspace}': {status}; session {sid}", link.handle)
+    let place = in_workspace.map(|w| format!(" in '{w}'")).unwrap_or_default();
+    format!("- {}{place}: {status}; session {sid}", link.handle)
 }
 
-/// One line per session `sender` started, oldest first.
-pub async fn describe(pool: &DbPool, sender: &str) -> String {
+/// Whether a link still needs the sender: working, stalled or failed.
+fn open(link: &Delegation) -> bool {
+    matches!(DelegationState::of(link), DelegationState::Working | DelegationState::Stalled { .. } | DelegationState::Notified { .. })
+}
+
+/// The links `list` shows: every open one, oldest first, then the newest
+/// [`LIST_FINISHED_MAX`] finished ones, newest first; and how many finished
+/// ones it leaves out.
+fn pick(links: &[Delegation]) -> (Vec<&Delegation>, Vec<&Delegation>, usize) {
+    let (open, finished): (Vec<&Delegation>, Vec<&Delegation>) = links.iter().partition(|l| open(l));
+    let hidden = finished.len().saturating_sub(LIST_FINISHED_MAX);
+    (open, finished.into_iter().rev().take(LIST_FINISHED_MAX).collect(), hidden)
+}
+
+/// The team of `sender`, which runs in `current`: a count per state, the
+/// agents still working or failed, and the latest finished ones.
+pub async fn describe(pool: &DbPool, sender: &str, current: &str) -> String {
     let links = db::delegations_from(pool, sender).await.unwrap_or_default();
     if links.is_empty() {
         return "No agent works for this session yet.".into();
     }
-    let mut lines = vec!["Your team (handle in workspace: status):".to_string()];
-    for link in &links {
+    let (open, finished, hidden) = pick(&links);
+    let failed = open.iter().filter(|l| matches!(DelegationState::of(l), DelegationState::Notified { .. })).count();
+    let counts = [(open.len() - failed, "working"), (failed, "failed"), (links.len() - open.len(), "finished")];
+    let counts: Vec<String> = counts.iter().filter(|(n, _)| *n > 0).map(|(n, what)| format!("{n} {what}")).collect();
+    let mut lines = vec![format!("Your team: {} (handle: status; the workspace when not this one):", counts.join(", "))];
+    for (i, link) in open.iter().chain(&finished).enumerate() {
+        if i == open.len() {
+            lines.push("Finished, newest first:".into());
+        }
         let ws = db::get_session(pool, &link.session_id).await.ok().flatten().map(|r| r.workspace).unwrap_or_default();
-        lines.push(status_line(link, &wm::workspace_name(pool, &ws).await));
+        let name = if wm::same_path(&ws, current) { None } else { Some(wm::workspace_name(pool, &ws).await) };
+        lines.push(status_line(link, name.as_deref()));
+    }
+    if hidden > 0 {
+        lines.push(format!("{hidden} older finished agents are not listed; a message to one by its handle resumes it."));
     }
     lines.join("\n")
 }
@@ -283,12 +310,17 @@ fn sent_text(sent: &wm::Sent, call: &Call, follow_up: bool, notes: &[String]) ->
             None => text.push_str(&format!(" Created worktree '{}'.", created.name)),
         }
     }
+    if sent.other_checkout {
+        text.push_str(&format!(" It works in '{}' ({}).", sent.target.name, sent.target.path));
+    }
     for note in notes {
         text.push(' ');
         text.push_str(note);
     }
-    if call.reply {
+    if sent.reply {
         text.push_str(" Its answer arrives as a message and starts your next turn; do not poll.");
+    } else if call.reply {
+        text.push_str(" It waits for your report, so this message asks for none: end your turn with your answer or question, and its reply comes as a new message.");
     } else {
         text.push_str(" No report will come back (reply=false).");
     }
@@ -349,7 +381,7 @@ impl Tool for TeamTool {
                 if call.workspace.is_some() {
                     return Ok(ToolOutput::text(reach));
                 }
-                Ok(ToolOutput::text(format!("{}\n\n{reach}", describe(&self.pool, &self.session_id).await)))
+                Ok(ToolOutput::text(format!("{}\n\n{reach}", describe(&self.pool, &self.session_id, &current).await)))
             }
             Action::Stop => {
                 let (sid, link) = match self.resolve(call.target.as_deref().unwrap_or_default()).await {
@@ -359,13 +391,13 @@ impl Tool for TeamTool {
                 let Some(link) = link else { return err(format!("Session {sid} does not work for this session, so it cannot be stopped from here.")) };
                 let stopped = delegation::stop_link(&self.pool, &self.session_id, &sid).await;
                 let running = crate::manager::find_live_session_serving_session(&sid);
-                if let Some(agent) = running.filter(|a| a.has_active_user_turn() || a.is_awaiting_question_answer()) {
+                if let Some(agent) = running.filter(|a| a.is_busy() || a.is_awaiting_question_answer()) {
                     crate::service::interrupt_agent_keeping_goal(&agent, Some(&sid)).await;
                 }
                 Ok(ToolOutput::text(if stopped {
                     format!("{} stopped. It sends no report. Its work so far is kept: send it a message to resume with its context.", link.handle)
                 } else {
-                    format!("{} owed you nothing, so there was nothing to stop ({}).", link.handle, status_line(&link, "").trim_start_matches("- "))
+                    format!("{} owed you nothing, so there was nothing to stop ({}).", link.handle, status_line(&link, None).trim_start_matches("- "))
                 }))
             }
             action @ (Action::Send | Action::Interrupt) => {
@@ -387,24 +419,14 @@ impl Tool for TeamTool {
                     },
                     None => (None, false),
                 };
-                // A read-only agent starts only read-only ones
-                // (`workspace_messages::send` holds it to that too), and a
-                // read-only agent never forks: the result says what changed,
-                // so the next call asks for it.
-                let sender_read_only = db::get_session(&self.pool, &self.session_id).await.ok().flatten().is_some_and(|r| r.read_only());
-                let read_only = sender_read_only || call.read_only == Some(true);
-                if session_id.is_none() {
-                    if sender_read_only && call.read_only == Some(false) {
-                        notes.push("It started read-only: you are read-only, so the agents you start are too.".into());
-                    }
-                    if read_only && call.fork == Some(true) {
-                        notes.push("Read-only agents start fresh and see only your message, so fork was ignored: put everything they need in the message.".into());
-                    }
-                }
                 // A fork reads this conversation from the prompt cache: worth
                 // it here, where it shares the files this conversation read.
                 let here = call.workspace.is_none() && call.worktree.is_none();
-                let fork = session_id.is_none() && !read_only && call.fork.unwrap_or(here);
+                // An agent started by name starts fresh: its prompt is not this one's.
+                let fork = session_id.is_none() && call.agent.is_none() && call.fork.unwrap_or(here);
+                if session_id.is_none() && call.agent.is_some() && call.fork == Some(true) {
+                    notes.push("An agent started with `agent` sees only your message, so fork was ignored: put everything it needs in the message.".into());
+                }
                 // A follow-up goes to the workspace its session runs in.
                 let workspace = match &session_id {
                     Some(sid) => db::get_session(&self.pool, sid).await.ok().flatten().map(|r| r.workspace).filter(|w| !wm::same_path(w, &current)).unwrap_or_default(),
@@ -420,7 +442,7 @@ impl Tool for TeamTool {
                     delivery: if action == Action::Interrupt { DeliveryMode::StopAndSend } else { DeliveryMode::Steer },
                     worktree: call.worktree.clone(),
                     fork,
-                    read_only,
+                    agent: call.agent.clone(),
                 };
                 match wm::send(&self.pool, req).await {
                     Ok(sent) => Ok(ToolOutput::text(sent_text(&sent, &call, follow_up, &notes))),
@@ -447,11 +469,13 @@ mod tests {
     }
 
     #[test]
-    fn mode_reads_full_or_read_only_and_refuses_anything_else() {
-        assert_eq!(parse(&json!({"message": "m"})).unwrap().read_only, None);
-        assert_eq!(parse(&json!({"message": "m", "mode": "full"})).unwrap().read_only, Some(false));
-        assert_eq!(parse(&json!({"message": "m", "mode": "read-only"})).unwrap().read_only, Some(true));
-        assert!(parse(&json!({"message": "m", "mode": "fast"})).unwrap_err()[0].starts_with("mode: Input should be 'full' or 'read_only'"));
+    fn agent_picks_a_profile_and_the_old_mode_is_refused_with_the_way_to_it() {
+        assert_eq!(parse(&json!({"message": "m"})).unwrap().agent, None);
+        assert_eq!(parse(&json!({"message": "m", "agent": " media "})).unwrap().agent.as_deref(), Some("media"));
+        for mode in ["full", "review", "explore", "read-only"] {
+            let e = parse(&json!({"message": "m", "mode": mode})).unwrap_err();
+            assert!(e[0].starts_with("mode: There is no mode any more") && e[0].contains("agent='<name>'"), "{e:?}");
+        }
     }
 
     /// Calls written while agent profiles existed still start an agent.
@@ -487,5 +511,35 @@ mod tests {
         let d = description();
         assert!(d.contains("Start a copy of yourself") && d.contains("fork=false"), "{d}");
         assert!(!d.contains("profile") && !d.contains("ask_lead") && !d.contains("workspace("), "{d}");
+    }
+
+    fn link(handle: &str, status: &str) -> Delegation {
+        Delegation {
+            id: String::new(),
+            sender_session_id: String::new(),
+            session_id: String::new(),
+            handle: handle.into(),
+            profile: None,
+            status: status.into(),
+            detail: None,
+            created_at: String::new(),
+            updated_at: String::new(),
+        }
+    }
+
+    /// A long session's list keeps every agent still owed and only the
+    /// latest finished ones.
+    #[test]
+    fn list_keeps_open_agents_and_only_the_latest_finished() {
+        let mut links: Vec<Delegation> = (1..=30).map(|i| link(&format!("agent#{i}"), "answered")).collect();
+        links[2] = link("agent#3", "working");
+        links[10] = link("agent#11", "notified");
+        links[20] = link("agent#21", "stalled");
+        links[25] = link("agent#26", "stopped");
+        let (open, finished, hidden) = pick(&links);
+        let handles = |v: &[&Delegation]| v.iter().map(|l| l.handle.clone()).collect::<Vec<_>>();
+        assert_eq!(handles(&open), ["agent#3", "agent#11", "agent#21"]);
+        assert_eq!(handles(&finished), ["agent#30", "agent#29", "agent#28", "agent#27", "agent#26"]);
+        assert_eq!(hidden, 22);
     }
 }

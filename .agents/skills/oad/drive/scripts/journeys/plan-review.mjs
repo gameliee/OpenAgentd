@@ -65,12 +65,12 @@ export default async function planReview({ page, expect, step, newSessionInDemo,
       await expect(page.getByLabel("Transcript").getByRole("button", { name: "Open plan" })).toHaveCount(0)
     } else {
       // Two answers under the thumb, no hint line or turns row; the page's bar
-      // says the plan's status and holds its ⋯, and one tab has no strip.
+      // says the plan's status and holds its ⋯, and the strip names the one open tab.
       const canvas = page.getByRole("complementary", { name: "Canvas" })
       const bar = canvas.locator("[data-phone-nav-bar]")
-      await expect(bar).toContainText(/Canvas · Plan · rev \d+ · Needs you/)
+      await expect(bar).toContainText(/Canvas · rev \d+ · Needs you/)
       await expect(bar.getByRole("button", { name: "More plan actions" })).toBeVisible()
-      await expect(canvas.locator("[data-dock-strip]")).toHaveCount(0)
+      await expect(canvas.locator("[data-dock-strip]")).toHaveCount(1)
       await expect(canvas.locator("[data-canvas-toolbar]")).toHaveCount(0)
       await expect(canvas.getByText("Select plan text to comment, or reply in chat")).toHaveCount(0)
       await expect(canvas.getByLabel("Turns for this goal")).toHaveCount(0)
@@ -85,6 +85,17 @@ export default async function planReview({ page, expect, step, newSessionInDemo,
       expect(a.x + a.width + 44).toBeGreaterThan(390 - 16)
       await expect(canvas.getByRole("button", { name: "More ways to approve" })).toBeVisible()
     }
+  })
+
+  await step("reopened while the plan waits, the transcript shows the waiting row and no closed one", async () => {
+    // A pending submission's stored result is the question placeholder.
+    await page.reload()
+    await expect(review).toBeVisible()
+    await expect(page.getByText("Closed without a review")).toHaveCount(0)
+    await openPlan()
+    await expect(planLine).toBeVisible()
+    // The photo shows the plan once it has come in.
+    await page.evaluate(() => Promise.all(document.getAnimations().map((a) => a.finished.catch(() => {}))).then(() => {}))
   })
 
   await step("the user comments on a passage", async () => {
@@ -119,8 +130,8 @@ export default async function planReview({ page, expect, step, newSessionInDemo,
       await expect(page.locator("[data-plan-waiting]").getByRole("button", { name: "Open plan" })).toBeVisible()
       await expect(page.locator("[data-plan-waiting]")).toContainText(`Ship it ${run}`)
       await expect(page.getByLabel("Transcript").getByRole("button", { name: "Open plan" })).toHaveCount(0)
-      // The strip's Approve waits for the comments in the box, as the plan's does.
-      await approvesDisabled()
+      // A phone approves only in the plan's own page: the strip opens it, and nothing else.
+      await expect(page.locator("[data-plan-waiting]").getByRole("button")).toHaveCount(1)
       // The plan's page parks beside the screen a moment after it closes, and
       // showing its open tab then slid the whole chat off the left edge until
       // the next keystroke. Nothing on screen marks that moment, hence the wait.
@@ -147,7 +158,15 @@ export default async function planReview({ page, expect, step, newSessionInDemo,
     // The chip left the chat box with the message, and the plan was sent back.
     await expect(page.getByText("Plan comments · 1 comment")).toHaveCount(1)
     await expect(review).toHaveCount(0)
-    await expect(page.getByLabel("Transcript").getByText("Changes requested")).toBeVisible()
+    // A decided plan card is one more step of its turn's work, so a turn can
+    // fold it behind its work row ("1 plan update") as it settles: open that
+    // row until the card shows.
+    const decided = page.getByLabel("Transcript").getByText("Changes requested")
+    const folds = page.getByLabel("Transcript").getByRole("button", { name: /\b\d+ plan updates?\b/ })
+    await expect(async () => {
+      for (const fold of await folds.all()) if ((await fold.getAttribute("aria-expanded")) !== "true") await fold.click()
+      await expect(decided).toBeVisible({ timeout: 1000 })
+    }).toPass({ timeout: 10_000 })
     // The server stored the message with the block and the decision, and the model read it.
     const lead = await history(sessionId())
     const user = lead.messages.filter((m) => m.role === "user").pop()

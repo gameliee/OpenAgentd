@@ -11,6 +11,10 @@ export interface SkillSummary {
   built_in: boolean
   editable: boolean
   source: string
+  /** False when its SKILL.md sets `disable-model-invocation`. */
+  model_invocable: boolean
+  /** False when its SKILL.md sets `user-invocable: false`. */
+  user_invocable: boolean
 }
 
 export interface SkillDetail {
@@ -24,6 +28,9 @@ export interface SkillDetail {
   built_in: boolean
   editable: boolean
   source: string
+  /** Sent by GET only, not after a save. */
+  model_invocable?: boolean
+  user_invocable?: boolean
 }
 
 export interface SkillDeleteResponse {
@@ -42,6 +49,28 @@ export interface CommandSummary {
   argument_hint?: string
   /** A skill's actions, from its "Commands" table, offered after ``/name ``. */
   actions?: SkillAction[]
+  /** The form ``/name`` opens before it runs, when the skill declares one. */
+  form?: SkillFormSpec
+}
+
+/** A skill's ``form:`` (``appv3_agent::skills::form``), validated by the server. */
+export interface SkillFormSpec {
+  title?: string
+  description?: string
+  /** The send button's label. */
+  submit?: string
+  fields: SkillFormField[]
+}
+
+export interface SkillFormField {
+  id: string
+  label: string
+  type: 'text' | 'text-long' | 'choice' | 'select' | 'toggle'
+  placeholder?: string
+  /** One of ``options`` for a choice or select, a boolean for a toggle. */
+  default?: string | boolean
+  required: boolean
+  options?: string[]
 }
 
 export interface SkillAction {
@@ -62,7 +91,7 @@ export interface CommandRenderResponse {
   content: string
 }
 
-export interface SnippetSummary {
+interface SnippetSummary {
   name: string
   description: string
   source: string
@@ -84,7 +113,7 @@ export interface SnippetRenderResponse {
  * that as a signal to skip the workspace cache invalidation
  * entirely, saving a full ``git diff`` fetch on a 30k-file workspace.
  */
-export interface ChangedPaths {
+interface ChangedPaths {
   added: string[]
   modified: string[]
   removed: string[]

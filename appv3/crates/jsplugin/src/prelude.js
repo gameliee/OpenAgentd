@@ -119,7 +119,43 @@
     warn: (...a) => N.log("warn", fmt(a)),
     error: (...a) => N.log("error", fmt(a)),
   };
-  const sleep = (ms) => call("sleep", { ms: Math.max(0, Number(ms) || 0) });
+  // A call that ends when `signal` aborts (a tool's `ctx.signal`, fired when the
+  // session is stopped). The native stops its wait or program; the call rejects
+  // with an `AbortError`.
+  class CallSignal {
+    aborted = false;
+    reason = undefined;
+    #listeners = [];
+    addEventListener(type, fn) { if (type === "abort") this.#listeners.push(fn); }
+    removeEventListener(type, fn) { this.#listeners = this.#listeners.filter((f) => f !== fn); }
+    throwIfAborted() { if (this.aborted) throw abortError(this); }
+    abort(reason) {
+      if (this.aborted) return;
+      this.aborted = true;
+      this.reason = reason;
+      for (const fn of this.#listeners) {
+        try { fn({ type: "abort" }); } catch (e) { N.log("warn", `abort listener failed: ${e}`); }
+      }
+    }
+  }
+  const abortError = (signal) => Object.assign(new Error(String(signal.reason ?? "the call was stopped")), { name: "AbortError" });
+  let nextOp = 1;
+  async function callWith(signal, name, arg) {
+    if (!signal) return call(name, arg);
+    if (signal.aborted) throw abortError(signal);
+    const opId = nextOp++;
+    const onAbort = () => sync("cancelOp", { id: opId });
+    signal.addEventListener("abort", onAbort);
+    try {
+      return await call(name, { ...arg, opId });
+    } catch (e) {
+      if (signal.aborted) throw abortError(signal);
+      throw e;
+    } finally {
+      signal.removeEventListener("abort", onAbort);
+    }
+  }
+  const sleep = (ms, opts = {}) => callWith(opts.signal, "sleep", { ms: Math.max(0, Number(ms) || 0) });
   const timers = new Map();
   let timerSeq = 0;
   function setTimeout(fn, ms, ...args) {
@@ -213,7 +249,7 @@
     }
     const hasBody = body !== null || bodyBase64 !== null || multipart !== null;
     const method = (init.method || (hasBody ? "POST" : "GET")).toUpperCase();
-    const r = await call("fetch", { url: String(input), method, headers: headers.entries(), body, bodyBase64, multipart, binary: !!init.binary, timeoutMs: init.timeout ?? null });
+    const r = await callWith(init.signal, "fetch", { url: String(input), method, headers: headers.entries(), body, bodyBase64, multipart, binary: !!init.binary, timeoutMs: init.timeout ?? null });
     return new Response(r);
   }
 
@@ -246,7 +282,7 @@
   };
   const subprocess = {
     run: (cmd, args = [], opts = {}) =>
-      call("run", { cmd: String(cmd), args: args.map(String), timeoutMs: opts.timeoutMs ?? null, input: opts.input ?? null, cwd: opts.cwd ?? null }),
+      callWith(opts.signal, "run", { cmd: String(cmd), args: args.map(String), timeoutMs: opts.timeoutMs ?? null, input: opts.input ?? null, cwd: opts.cwd ?? null }),
     which: (name) => sync("which", { name: String(name) }),
   };
   async function listen(opts = {}) {
@@ -441,7 +477,7 @@
 
   const TOOLS = new Map(); // name → definition, filled by describeBundle()
   let COMMANDS = {}; // the default export's `commands`, set by describeBundle()
-  const HOOK_NAMES = ["tool.before", "tool.after", "applies_to", "turn.context", "turn.stopping"];
+  const HOOK_NAMES = ["tool.before", "tool.after", "applies_to", "turn.context", "turn.stopping", "turn.completed"];
   const BUNDLE_KEYS = ["tools", "hooks", "provider", "commands", "dispose", "onUnload"];
 
   // The `default` entry of the describe output: a v2 module's default export.
@@ -497,7 +533,7 @@
     return out;
   }
 
-  // Where a plugin bundle runs (null for a single-file plugin).
+  // Where a plugin bundle runs (null without a sandbox).
   const bundle = sync("bundle", null);
   if (bundle) Object.freeze(bundle);
 
@@ -518,7 +554,7 @@
     platform: sync("platform", null),
     version: sync("version", null),
     bundle,
-    // The plugin's saved settings, with declared defaults (`{}` for a single file).
+    // The plugin's saved settings, with declared defaults (`{}` without a sandbox).
     settings: () => sync("settings", null) ?? {},
     ui: {
       emit: (panel, event, payload = null) => { sync("uiEmit", { panel: String(panel), event: String(event), payload }); },
@@ -622,14 +658,31 @@
   };
   // Runs a v2 tool. Unlike `__oad_invoke` its arguments are plain data: the
   // model wrote them, so no marker in them becomes a callback or a handle.
-  globalThis.__oad_run_tool = async (name, argsJson, ctxJson) => {
+  globalThis.__oad_run_tool = async (name, argsJson, ctxJson, key) => {
     const t = TOOLS.get(name);
     if (t === undefined) throw new Error(`no tool named ${name}`);
     const ctx = JSON.parse(ctxJson);
+    const signal = new CallSignal();
+    // A stop that came before the tool started.
+    if (EARLY_STOPS.delete(key)) signal.abort("the session was stopped");
+    TOOL_SIGNALS.set(key, signal);
     // Not enumerable: `ctx` stays plain data when a tool logs or serialises it.
     Object.defineProperty(ctx, "files", { value: workspaceFiles(ctx.callId), enumerable: false });
-    const r = await t.run(JSON.parse(argsJson), ctx);
-    return toJson({ value: toolResult(name, r) });
+    Object.defineProperty(ctx, "signal", { value: signal, enumerable: false });
+    try {
+      const r = await t.run(JSON.parse(argsJson), ctx);
+      return toJson({ value: toolResult(name, r) });
+    } finally {
+      TOOL_SIGNALS.delete(key);
+    }
+  };
+  // The tool call `key` lost its caller (a stop): fire its `ctx.signal`.
+  const TOOL_SIGNALS = new Map();
+  const EARLY_STOPS = new Set();
+  globalThis.__oad_cancel_tool = (key) => {
+    const signal = TOOL_SIGNALS.get(key);
+    if (signal) signal.abort("the session was stopped");
+    else EARLY_STOPS.add(key);
   };
   // `ctx.files`: the calling session's workspace (`permissions.workspace`).
   function workspaceFiles(callId) {

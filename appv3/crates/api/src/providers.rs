@@ -1,7 +1,7 @@
 //! Provider connection state & model discovery used by the settings/agents
 //! routes: credential and connection status, model discovery and OpenCode
 //! access checks. `all_providers()` is the builtin catalog plus provider
-//! plugins: single files, and the providers of running plugin bundles.
+//! plugins: the providers of running plugin bundles.
 
 use appv3_core::runtime_settings::{self as rs, ProviderUiSettings};
 pub use appv3_providers::creds::CredentialStore;
@@ -170,8 +170,10 @@ pub fn saved_display_credentials(entry: &Value) -> serde_json::Map<String, Value
     keys.into_iter().map(|k| (k.clone(), Value::String(saved[k].clone()))).collect()
 }
 
-const NON_AGENT_MARKERS: [&str; 16] =
-    ["embedding", "embed", "rerank", "moderation", "whisper", "tts", "dall-e", "davinci", "gpt-audio", "gpt-image", "imagen", "image", "lyria", "nano-banana", "sora", "veo"];
+/// Model ids that are not chat models. Audio-input chat models (`gpt-audio`)
+/// are chat models: `read` gives them audio where an encoder can send it.
+const NON_AGENT_MARKERS: [&str; 15] =
+    ["embedding", "embed", "rerank", "moderation", "whisper", "tts", "dall-e", "davinci", "gpt-image", "imagen", "image", "lyria", "nano-banana", "sora", "veo"];
 
 pub fn is_agent_model_id(id: &str) -> bool {
     let l = id.to_lowercase();
@@ -274,13 +276,18 @@ pub async fn discover_provider_models(entry: &Value, overrides: &HashMap<String,
 /// `credential_id` is given: that row's values plus `overrides` (values
 /// being tried), never the credential in use. `[]` when the row is gone.
 pub async fn discover_provider_models_for(entry: &Value, overrides: &HashMap<String, String>, credential_id: Option<&str>) -> Vec<String> {
-    match try_discover_provider_models(entry, overrides, credential_id).await {
-        Ok(models) => models,
-        Err(e) => {
-            tracing::info!("provider_models_unavailable provider={} error={}", s(entry, "id"), e);
-            vec![]
-        }
+    discover_provider_models_result_for(entry, overrides, credential_id).await.unwrap_or_default()
+}
+
+/// [`discover_provider_models_for`], or why the provider could not be asked.
+/// A `Test` in the settings UI shows the reason; the cached-models path stays
+/// silent.
+pub async fn discover_provider_models_result_for(entry: &Value, overrides: &HashMap<String, String>, credential_id: Option<&str>) -> anyhow::Result<Vec<String>> {
+    let result = try_discover_provider_models(entry, overrides, credential_id).await;
+    if let Err(e) = &result {
+        tracing::info!("provider_models_unavailable provider={} error={}", s(entry, "id"), e);
     }
+    result
 }
 
 /// [`discover_provider_models_for`], or why the provider could not be asked.

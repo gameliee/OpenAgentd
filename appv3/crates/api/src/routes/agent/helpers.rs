@@ -44,8 +44,7 @@ pub async fn require_started(ws: &str, sid: Option<&str>) -> ApiResult<Arc<Agent
 pub fn validate_model_settings(model: Option<&str>, thinking: Option<&str>) -> ApiResult<(Option<String>, Option<String>)> {
     let m = model.map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
     let t = thinking.map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
-    // v2: `model.strip() if model else None` keeps "" → None; a
-    // whitespace-only model strips to "" which is falsy → no registry check.
+    // An empty or whitespace-only model counts as none: no registry check.
     if let Some(ref id) = m {
         if !crate::providers::is_registered_model_id(id) {
             return Err(ApiError::unprocessable("Choose a model from the registry."));
@@ -114,7 +113,6 @@ pub struct QueueArgs<'a> {
     pub model_provided: bool,
     pub thinking_level: Option<String>,
     pub thinking_level_provided: bool,
-    pub fast: bool,
     /// "Queue until done": the running turn does not read it; it starts a
     /// turn of its own once that one ends (`db::HOLD_UNTIL_TURN_END`).
     pub hold_until_turn_end: bool,
@@ -136,9 +134,6 @@ pub async fn persist_queued_user_message(pool: &DbPool, a: QueueArgs<'_>) -> Api
     }
     if let Some(t) = a.thinking_level.as_ref().filter(|t| !t.is_empty()) {
         extra.insert("thinking_level".into(), json!(t));
-    }
-    if a.fast {
-        extra.insert("service_tier".into(), json!("fast"));
     }
     if !metas.is_empty() {
         extra.insert("attachments".into(), Value::Array(metas.clone()));
@@ -164,9 +159,6 @@ pub async fn persist_queued_user_message(pool: &DbPool, a: QueueArgs<'_>) -> Api
         }
         if let Some(t) = row.thinking_level.as_ref().filter(|t| !t.is_empty()) {
             extra.insert("thinking_level".into(), json!(t));
-        }
-        if a.fast {
-            extra.insert("service_tier".into(), json!("fast"));
         }
     }
     let queued = if a.hold_until_turn_end {
@@ -446,7 +438,6 @@ mod tests {
             model_provided: false,
             thinking_level: None,
             thinking_level_provided: false,
-            fast: false,
             hold_until_turn_end: hold,
             extra: None,
         };
@@ -488,7 +479,6 @@ mod tests {
             model_provided: false,
             thinking_level: None,
             thinking_level_provided: false,
-            fast: false,
             hold_until_turn_end: false,
             extra: None,
         };

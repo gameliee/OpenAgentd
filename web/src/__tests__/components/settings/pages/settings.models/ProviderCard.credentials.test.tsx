@@ -28,14 +28,13 @@ mock.module('@/api/client', () => ({
   oauthLoginStream: mockLoginStream,
   listProviders: () => Promise.resolve({ providers: [] }),
   getProviderUsage: mockUsage,
-  configureDefaultModel: () => Promise.resolve({ agents_updated: 0 }),
+  configureDefaultModel: () => Promise.resolve({ provider_model: null, set: false }),
 }))
 
-// A per-account Test goes straight to the daemon.
+// Records any request that bypasses the mocked client.
 const originalFetch = globalThis.fetch
 type FetchCall = { method: string; path: string; body: Record<string, unknown> | null }
 let fetchCalls: FetchCall[] = []
-let testReply: () => Response = () => json({ provider: 'openai', models: ['openai:gpt-5.5'], source: 'provider' })
 const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status })
 
 function openMore(label: string): string[] {
@@ -90,13 +89,11 @@ beforeEach(() => {
   mockAdd.mockImplementation((...args: unknown[]) => Promise.resolve({ id: 'cred_new', ...(args[1] as object) }))
   useToastStore.setState({ toasts: [] })
   fetchCalls = []
-  testReply = () => json({ provider: 'openai', models: ['openai:gpt-5.5'], source: 'provider' })
   globalThis.fetch = mock(async (...args: unknown[]) => {
     const init = args[1] as RequestInit | undefined
     const method = init?.method ?? 'GET'
     const path = new URL(String(args[0]), 'http://localhost').pathname
     fetchCalls.push({ method, path, body: init?.body ? JSON.parse(String(init.body)) : null })
-    if (method === 'POST' && path.endsWith('/models')) return testReply()
     return json({}, 404)
   }) as unknown as typeof fetch
 })
@@ -268,23 +265,18 @@ describe('ProviderCard — several API keys', () => {
     openMore('Work')
     fireEvent.click(screen.getByRole('menuitem', { name: 'Test' }))
     await waitFor(() => expect(useToastStore.getState().toasts.map((t) => t.title)).toContain('Verified'))
-    expect(fetchCalls).toContainEqual({ method: 'POST', path: '/api/settings/providers/openai/models', body: { credential_id: 'cred_b' } })
+    expect(mockListModels).toHaveBeenCalledWith('openai', { credential_id: 'cred_b' })
     expect(useToastStore.getState().toasts.find((t) => t.title === 'Verified')?.description).toContain('Work')
   })
 
   it('says so when a key does not verify, and shows Checking… while it asks', async () => {
-    let finish: (r: Response) => void = () => {}
-    testReply = () => new Response(null)
-    globalThis.fetch = mock(async (...args: unknown[]) => {
-      const method = (args[1] as RequestInit | undefined)?.method ?? 'GET'
-      if (method === 'POST') return new Promise<Response>((resolve) => { finish = resolve })
-      return json({ credentials: [] })
-    }) as unknown as typeof fetch
+    let finish: (r: unknown) => void = () => {}
+    mockListModels.mockImplementation(() => new Promise((resolve) => { finish = resolve }))
     renderCard(openai)
     openMore('Work')
     fireEvent.click(screen.getByRole('menuitem', { name: 'Test' }))
     expect(await within(rows('OpenAI keys')[1]).findByText('Checking…')).toBeTruthy()
-    finish(json({ provider: 'openai', models: [], source: 'provider' }))
+    finish({ provider: 'openai', models: [], source: 'provider' })
     await waitFor(() => expect(useToastStore.getState().toasts.map((t) => t.title)).toContain("Couldn't verify"))
     expect(within(rows('OpenAI keys')[1]).queryByText('Checking…')).toBeNull()
   })
@@ -352,6 +344,19 @@ describe('ProviderCard — Save checks the key first', () => {
     fireEvent.click(within(alert).getByRole('button', { name: 'Retry' }))
     await waitFor(() => expect(mockAdd).toHaveBeenCalledTimes(1))
     expect(mockListModels).toHaveBeenCalledTimes(2)
+  })
+
+  it('shows the provider\'s own reason when it refuses, not the generic message', async () => {
+    mockListModels.mockImplementation(() =>
+      Promise.resolve({ provider: 'openai', models: [], source: 'provider', reason: 'Incorrect API key provided.' }),
+    )
+    renderCard(openai)
+    type('sk-test-third')
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }))
+
+    const alert = await screen.findByRole('alert')
+    expect(alert.textContent).toContain('OpenAI: Incorrect API key provided.')
+    expect(alert.textContent).not.toContain('did not answer')
   })
 
   it('lets Save anyway store a key the provider could not be asked about', async () => {
@@ -512,6 +517,8 @@ describe('ProviderCard — an account whose usage is used up', () => {
       },
     ],
   })
+  /** Usage is read when Refresh is pressed, not when the card opens. */
+  const readUsage = async () => fireEvent.click(await screen.findByRole('button', { name: /^Refresh usage for / }))
   const oneAccount = (over: Partial<Parameters<typeof credential>[0]> = {}): ProviderInfo => ({
     ...codex,
     stored_credentials: [credential({ id: 'cred_me', label: 'me@example.com', kind: 'oauth', hint: null, in_use: true, ...over })],
@@ -520,6 +527,7 @@ describe('ProviderCard — an account whose usage is used up', () => {
   it('says the usage limit is reached instead of Ready, with its reset, while the pool still reads ready', async () => {
     mockUsage.mockImplementation(() => Promise.resolve(usage(100, nowS() + 2 * 86_400 + 3 * 3600 + 30)))
     renderCard(oneAccount())
+    await readUsage()
     const row = rows('Codex accounts')[0]
     const chip = await within(row).findByText(/Usage limit reached · resets in 51h/)
     expect(chip.closest('[data-slot="chip"]')?.getAttribute('data-tone')).toBe('warning')
@@ -531,20 +539,23 @@ describe('ProviderCard — an account whose usage is used up', () => {
   it('stays Ready while every window has room, or once a used-up window has reset', async () => {
     mockUsage.mockImplementation(() => Promise.resolve(usage(64, nowS() + 86_400)))
     const view = renderCard(oneAccount())
+    await readUsage()
     expect(await screen.findByText(/64%/)).toBeTruthy()
     expect(within(rows('Codex accounts')[0]).getByText('Ready')).toBeTruthy()
     view.unmount()
 
     mockUsage.mockImplementation(() => Promise.resolve(usage(100, nowS() - 60)))
     renderCard(oneAccount())
+    await readUsage()
     expect(await screen.findByText(/100%/)).toBeTruthy()
     expect(within(rows('Codex accounts')[0]).getByText('Ready')).toBeTruthy()
     expect(screen.queryByText(/Usage limit reached/)).toBeNull()
   })
 
   it('says a reached spend cap the same way', async () => {
-    mockUsage.mockImplementation(() => Promise.resolve(usage(20, nowS() + 86_400, { spend: { reached: true, resets_at: nowS() + 600 } })))
+    mockUsage.mockImplementation(() => Promise.resolve(usage(20, nowS() + 86_400, { spend: { reached: true, resets_at: nowS() + 630 } })))
     renderCard(oneAccount())
+    await readUsage()
     expect(await screen.findByText(/Spend limit reached · resets in 10m/)).toBeTruthy()
     expect(screen.queryByText('Ready')).toBeNull()
   })
@@ -552,6 +563,7 @@ describe('ProviderCard — an account whose usage is used up', () => {
   it('lets the used-up weekly window outrank a short rate-limit cooldown', async () => {
     mockUsage.mockImplementation(() => Promise.resolve(usage(100, nowS() + 86_400 + 30)))
     renderCard(oneAccount({ status: 'cooling_down', cooldown_reason: 'rate_limit', cooldown_until: nowS() + 45 }))
+    await readUsage()
     expect(await screen.findByText(/Usage limit reached · resets in 24h/)).toBeTruthy()
     expect(screen.queryByText(/Rate-limited/)).toBeNull()
   })

@@ -2,12 +2,13 @@
  * The sidebar's foot (design/redesign.md → Stage layout): the computer this
  * window works on, as one list row (a status dot in the chevron column, its
  * name, then a muted word only when it is news: Connecting…, Can't reach,
- * or which computer this is), which opens the computers; then Settings.
+ * or which computer this is), which opens the computers; then Usage and
+ * Settings.
  * Connected is the dot alone, and the row's name says it to a screen
  * reader. Like the header it draws no rule: the
  * panel's top and bottom mirror each other. One foot for the desktop stage
- * and the narrow drawer: the drawer adds the command palette and Usage,
- * which the stage reaches with ⌘K. The theme lives in Settings → Appearance.
+ * and the narrow drawer: the drawer adds the command palette, which the
+ * stage reaches with ⌘K. The theme lives in Settings → Appearance.
  */
 import { useState } from 'react'
 import { createPortal } from 'react-dom'
@@ -19,8 +20,6 @@ import { listRowClass } from '@/components/ui/list-row'
 import { StatusDot, reachabilityLabel, type Reachability } from '@/components/ui/status-dot'
 import { useComputerName } from '@/hooks/use-computer-name'
 import { useIsPhone } from '@/hooks/use-is-phone'
-import { usePlatform } from '@/hooks/use-platform'
-import { APP_SHORTCUTS, shortcutLabel } from '@/lib/app-shortcuts'
 import { cn } from '@/lib/utils'
 import { useHealthQuery } from '@/queries/useHealthQuery'
 import { openServersScreen } from '@/stores/useServersScreenStore'
@@ -28,14 +27,13 @@ import { useSettingsStore } from '@/stores/useSettingsStore'
 import { openTelemetry } from '@/stores/useTelemetryStore'
 
 export function SidebarFoot({ layout = 'stage', onClose, onOpenPalette }: {
-  /** `drawer`: the narrow window's slide-in sidebar, which also offers the palette and Usage. */
+  /** `drawer`: the narrow window's slide-in sidebar, which also offers the palette. */
   layout?: 'stage' | 'drawer'
   /** Closes the drawer before an overlay opens over it. */
   onClose?: () => void
   /** Opens the command palette (drawer only); the button hides without it. */
   onOpenPalette?: () => void
 }) {
-  const { os } = usePlatform()
   const phone = useIsPhone()
   const health = useHealthQuery()
   const openSettings = useSettingsStore((s) => s.openSettings)
@@ -72,14 +70,12 @@ export function SidebarFoot({ layout = 'stage', onClose, onOpenPalette }: {
           <Command aria-hidden="true" />
         </IconButton>
       )}
-      {drawer && (
-        <IconButton label="Usage" size="md" onClick={() => { openTelemetry(); onClose?.() }}>
-          <Activity aria-hidden="true" />
-        </IconButton>
-      )}
+      <IconButton label="Usage" size="md" onClick={() => { openTelemetry(); onClose?.() }}>
+        <Activity aria-hidden="true" />
+      </IconButton>
       <IconButton
         label="Settings"
-        tooltip={`Settings (${shortcutLabel(APP_SHORTCUTS.settings, os)})`}
+        shortcut="settings"
         size="md"
         onClick={() => { openSettings(); onClose?.() }}
       >

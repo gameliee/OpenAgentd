@@ -119,13 +119,18 @@ fn name_re() -> &'static regex::Regex {
 
 pub use appv3_core::pystr::py_repr_str;
 
-/// `validate_server_name`.
+/// The rule for a new server's name.
 pub fn validate_server_name(name: &str) -> Result<(), String> {
-    let core = name.strip_suffix('\n').unwrap_or(name);
-    if !name_re().is_match(core) {
+    if !name_re().is_match(name) {
         return Err(format!("Invalid MCP server name {}: must match ^[a-zA-Z][a-zA-Z0-9_-]*$ (letters, digits, underscore, hyphen; starting with a letter).", py_repr_str(name)));
     }
     Ok(())
+}
+
+/// The rule for a name already in `mcp.json`. Older versions accepted one
+/// trailing newline, so such a file still loads and saves.
+fn validate_stored_server_name(name: &str) -> Result<(), String> {
+    validate_server_name(name.strip_suffix('\n').unwrap_or(name)).map_err(|_| validate_server_name(name).unwrap_err())
 }
 
 pub fn config_path() -> PathBuf {
@@ -342,8 +347,14 @@ fn parse_server(v: &Value, loc: &str, e: &mut Errs) -> Option<ServerConfig> {
 }
 
 /// Parse the already-decoded JSON object (`MCPConfig.model_validate`).
+/// `schema_version` (`appv3_core::schema_version`) is checked here, so the
+/// user's file, a project's `.agents/mcp.json` and a plugin's `mcp.json`
+/// all refuse a format from a newer OpenAgentd.
 pub fn parse_config(raw: &Value) -> Result<McpConfig, String> {
     let Value::Object(top) = raw else { return Err("expected a JSON object at top level".into()) };
+    let mut versioned = top.clone();
+    MCP_FORMAT.upgrade(&mut versioned)?;
+    let top = &versioned;
     let mut e = Errs(vec![]);
     let mut cfg = McpConfig::default();
     match top.get("servers") {
@@ -357,17 +368,20 @@ pub fn parse_config(raw: &Value) -> Result<McpConfig, String> {
         }
         Some(_) => e.push("servers".into(), "Input should be a valid dictionary"),
     }
-    extra(top, &["servers"], "", &mut e);
+    extra(top, &["servers", appv3_core::schema_version::KEY], "", &mut e);
     if !e.0.is_empty() {
         let n = e.0.len();
         let body: Vec<String> = e.0.iter().map(|(l, m)| format!("{l}\n  {m}")).collect();
         return Err(format!("{n} validation error{} for MCPConfig\n{}", if n == 1 { "" } else { "s" }, body.join("\n")));
     }
     for name in cfg.servers.keys() {
-        validate_server_name(name)?;
+        validate_stored_server_name(name)?;
     }
     Ok(cfg)
 }
+
+/// `mcp.json`'s format. Add a migration here when a server entry changes shape.
+pub const MCP_FORMAT: appv3_core::schema_version::Format = appv3_core::schema_version::Format { file: "mcp.json", current: 1, oldest: 1, migrations: &[] };
 
 /// `load_config()` — empty when missing; `Err(ValueError text)` on bad files.
 pub fn load_config_from(path: &Path) -> Result<McpConfig, String> {
@@ -419,10 +433,10 @@ pub fn py_dumps_indent2_sorted(v: &Value) -> String {
 /// that also keeps secrets out of the file.
 pub fn save_config_to(cfg: &McpConfig, path: &Path) -> Result<(), String> {
     for name in cfg.servers.keys() {
-        validate_server_name(name)?;
+        validate_stored_server_name(name)?;
     }
     let servers: Map<String, Value> = cfg.servers.iter().map(|(k, v)| (k.clone(), v.dump())).collect();
-    let text = py_dumps_indent2_sorted(&json!({"servers": servers})) + "\n";
+    let text = py_dumps_indent2_sorted(&json!({"schema_version": MCP_FORMAT.current, "servers": servers})) + "\n";
     appv3_core::secret_files::write_secret_file(path, &text).map_err(|e| e.to_string())?;
     tracing::info!("mcp_config_saved path={} servers={:?}", path.display(), cfg.servers.keys().collect::<Vec<_>>());
     Ok(())

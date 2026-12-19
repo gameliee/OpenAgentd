@@ -48,7 +48,7 @@ import { MatchMarks } from '@/components/ui/match-marks'
 import { loadPaletteRecents, rememberPaletteRun } from '@/lib/palette-recents'
 
 /** Nested list a command opens in place of running. */
-export interface CommandPage {
+interface CommandPage {
   placeholder: string
   commands: Command[]
   /** Its rows are still loading: the list ends in a "Loading…" row instead of looking complete. */
@@ -121,7 +121,7 @@ const startsAWord = (words: string[], word: string) => words.some((token) => tok
  * (described as "…files, and terminals") above Open Terminal, simply
  * because it came first in the list.
  */
-export function commandScore(cmd: SearchableCommand, words: string[]): number | null {
+function commandScore(cmd: SearchableCommand, words: string[]): number | null {
   const label = cmd.label.toLowerCase()
   const labelWords = tokens(cmd.label)
   const keywords = tokens(cmd.keywords)
@@ -155,7 +155,7 @@ function rankCommands(commands: Command[], query: string): Command[] {
  * equal matches, newest first. Only the title counts: the workspace name and
  * age are shown for orientation, not searched.
  */
-export function rankSessions(sessions: PaletteSession[], query: string): PaletteSession[] {
+function rankSessions(sessions: PaletteSession[], query: string): PaletteSession[] {
   const words = query.toLowerCase().split(/\s+/).filter(Boolean)
   return sessions
     .map((session, index) => ({ session, index, score: commandScore({ label: session.title }, words) }))
@@ -326,7 +326,8 @@ export function CommandPalette({
     updateDebouncedQuery(val)
   }
 
-  const [activeIdx, setActiveIdx] = useState(0)
+  // The row the user moved to; `activeIdx` below is where it lands in what is listed now.
+  const [wantedIdx, setActiveIdx] = useState(0)
   // What ran last, read once as the palette opens (``lib/palette-recents``).
   const [recentIds] = useState(loadPaletteRecents)
   const inputRef = useRef<HTMLInputElement>(null)
@@ -461,6 +462,8 @@ export function CommandPalette({
     for (const section of shown) for (const row of section.rows) byIdx.set(row.idx, row)
     return { sections: shown, totalCount: idx, byIdx }
   }, [commands, page, mode, workspaceFiles, hasFiles, filesLoading, sessionItems, sessionsLoading, query, debouncedQuery, recentIds])
+  // Rows can disappear under the highlight (a load finishes, a session ends).
+  const activeIdx = Math.min(wantedIdx, Math.max(totalCount - 1, 0))
   // The words a search marks in each row it lists (not the files' fuzzy matches).
   const searchWords = mode === 'files' ? [] : (mode === 'commands' ? query.slice(1) : query).trim().split(/\s+/).filter(Boolean)
 
@@ -468,7 +471,7 @@ export function CommandPalette({
   const [prevQuery, setPrevQuery] = useState(query)
   if (prevQuery !== query) {
     setPrevQuery(query)
-    if (activeIdx !== 0) setActiveIdx(0)
+    if (wantedIdx !== 0) setActiveIdx(0)
   }
 
   // Back from a page: land on the command that opened it, not the top row.
@@ -576,13 +579,13 @@ export function CommandPalette({
     if (e.key === 'ArrowDown') {
       e.preventDefault()
       glideNext()
-      setActiveIdx((i) => Math.min(i + 1, totalCount - 1))
+      setActiveIdx(Math.min(activeIdx + 1, totalCount - 1))
       return
     }
     if (e.key === 'ArrowUp') {
       e.preventDefault()
       glideNext()
-      setActiveIdx((i) => Math.max(i - 1, 0))
+      setActiveIdx(Math.max(activeIdx - 1, 0))
       return
     }
     if (e.key === 'Enter') {

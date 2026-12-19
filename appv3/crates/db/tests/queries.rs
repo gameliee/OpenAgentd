@@ -1,8 +1,4 @@
-//! Query behaviour against a fresh database, plus reading databases that the
-//! v2 (Python) backend wrote (data compat, kept until a migration retires it).
-//!
-//! `fresh_db_*` tests always run. `real_v2_db_*` run against a copy of a real
-//! v2 database when `OAD_V2_DB` points at one (never the original file).
+//! Query behaviour against a fresh database.
 
 use appv3_db::codec::{api_uuid, db_id};
 use appv3_db::migrations::{SchemaState, ALEMBIC_HEAD};
@@ -15,19 +11,21 @@ async fn fresh() -> (tempfile::TempDir, appv3_db::DbPool) {
     (dir, pool)
 }
 
-/// A session started read-only keeps that mode; every other value of the
-/// column (`code` by default, `plan` from v2) reads as a full session.
+/// A session from before profiles has no copy and reads as the default
+/// profile; the first copy stored stays.
 #[tokio::test]
-async fn a_read_only_session_reads_back_and_v2_modes_read_as_full() {
+async fn a_session_keeps_the_profile_copy_it_first_stored() {
     let (_d, pool) = fresh().await;
-    let ro = create_session(&pool, NewSession { workspace: "/w".into(), read_only: true, ..Default::default() }).await.unwrap();
-    let full = create_session(&pool, NewSession { workspace: "/w".into(), ..Default::default() }).await.unwrap();
-    assert!(get_session(&pool, &ro.id).await.unwrap().unwrap().read_only());
-    assert!(!full.read_only());
-    assert_eq!(api::session_response(&ro, &Default::default())["read_only"], serde_json::json!(true));
-    assert!(api::session_response(&full, &Default::default()).get("read_only").is_none(), "absent when false");
-    sqlx::query("UPDATE chat_sessions SET interaction_mode='plan' WHERE id=?").bind(&full.id).execute(&pool).await.unwrap();
-    assert!(!get_session(&pool, &full.id).await.unwrap().unwrap().read_only());
+    let s = create_session(&pool, NewSession { workspace: "/w".into(), ..Default::default() }).await.unwrap();
+    assert_eq!((s.agent_profile.clone(), s.agent_profile_name()), (None, "openagentd".to_string()));
+
+    assert!(set_session_agent_profile_if_unset(&pool, &s.id, r#"{"name":"media","body":"Cut."}"#).await.unwrap());
+    assert!(!set_session_agent_profile_if_unset(&pool, &s.id, r#"{"name":"other"}"#).await.unwrap());
+
+    let row = get_session(&pool, &s.id).await.unwrap().unwrap();
+    assert_eq!(row.agent_profile_name(), "media");
+    let started = create_session(&pool, NewSession { workspace: "/w".into(), agent_profile: Some(r#"{"name":"writer"}"#.into()), ..Default::default() }).await.unwrap();
+    assert_eq!(started.agent_profile_name(), "writer");
 }
 
 /// Deleting a session tree takes its `/btw` side questions and goal
@@ -51,11 +49,10 @@ async fn deleting_a_session_removes_its_side_questions() {
     assert!(live_session_goal(&pool, &other.id).await.unwrap().is_some());
 }
 
-/// Sessions a workspace send started list under the session that sent it,
-/// down a chain of sends; the first sender keeps the link, and deleting it
-/// leaves the started sessions in place, unlinked.
+/// A workspace send records who sent it; the first sender keeps the link, and
+/// deleting it leaves the started sessions in place, unlinked.
 #[tokio::test]
-async fn linked_sessions_follow_sends_down_the_chain() {
+async fn a_send_links_its_session_to_the_first_sender() {
     let (_d, pool) = fresh().await;
     let new = |ws: &str| NewSession { workspace: ws.into(), ..Default::default() };
     let app = create_session(&pool, new("/r/app")).await.unwrap();
@@ -72,11 +69,6 @@ async fn linked_sessions_follow_sends_down_the_chain() {
     set_sent_from_session(&pool, &other.id, &other.id).await.unwrap();
     set_sent_from_session(&pool, &other.id, "00000000000000000000000000000001").await.unwrap();
 
-    let linked = list_linked_sessions(&pool, &[app.id.clone(), infra.id.clone(), other.id.clone()]).await.unwrap();
-    let under = |root: &str| linked.iter().filter(|(r, _)| r == root).map(|(_, s)| s.id.clone()).collect::<Vec<_>>();
-    assert_eq!(under(&app.id), vec![infra.id.clone(), web.id.clone(), seed.id.clone()]);
-    assert_eq!(under(&infra.id), vec![seed.id.clone()]);
-    assert!(under(&other.id).is_empty());
     assert_eq!(get_session(&pool, &infra.id).await.unwrap().unwrap().sent_from_session_id.as_deref(), Some(app.id.as_str()));
     assert_eq!(get_session(&pool, &other.id).await.unwrap().unwrap().sent_from_session_id, None);
 
@@ -236,6 +228,32 @@ async fn session_workspaces_lists_every_session_with_its_workspace() {
     let mut expected = vec![(a.id.clone(), "/w/app".to_string()), (b.id.clone(), "/w/site".to_string())];
     expected.sort();
     assert_eq!(rows, expected);
+}
+
+/// The list holds delegated sessions as it holds any other: paged, counted,
+/// filtered by workspace and pinned like the rest.
+#[tokio::test]
+async fn session_lists_include_delegated_sessions() {
+    let (_d, pool) = fresh().await;
+    let lead = create_session(&pool, NewSession { workspace: "/w/app".into(), ..Default::default() }).await.unwrap();
+    let child = create_session(&pool, NewSession { workspace: "/w/app".into(), parent_session_id: Some(lead.id.clone()), ..Default::default() }).await.unwrap();
+    let elsewhere = create_session(&pool, NewSession { workspace: "/w/web".into(), parent_session_id: Some(lead.id.clone()), ..Default::default() }).await.unwrap();
+    let ids = |rows: Vec<appv3_db::ChatSession>| rows.into_iter().map(|s| s.id).collect::<Vec<_>>();
+
+    let all = SessionListFilter::default();
+    let (first, cursor, more) = list_sessions_page(&pool, None, 2, &all).await.unwrap();
+    assert_eq!((ids(first), more), (vec![elsewhere.id.clone(), child.id.clone()], true));
+    assert_eq!(count_sessions_before(&pool, &cursor.unwrap(), &all).await.unwrap(), 1);
+    let scoped = ["/w/web".to_string()];
+    let only_web = SessionListFilter { workspaces: &scoped, ..Default::default() };
+    assert_eq!(ids(list_sessions_page(&pool, None, 10, &only_web).await.unwrap().0), vec![elsewhere.id.clone()]);
+
+    // Agents' own lists leave delegated sessions out.
+    let top = SessionListFilter { top_level_only: true, ..Default::default() };
+    assert_eq!(ids(list_sessions_page(&pool, None, 10, &top).await.unwrap().0), vec![lead.id.clone()]);
+
+    set_session_pinned(&pool, &child.id, true).await.unwrap();
+    assert_eq!(ids(list_pinned_sessions(&pool, &[]).await.unwrap()), vec![child.id.clone()]);
 }
 
 #[tokio::test]
@@ -418,6 +436,25 @@ async fn released_queued_messages_move_to_the_tail() {
 }
 
 #[tokio::test]
+async fn queued_attachments_follow_their_owner_in_order_or_roll_back_together() {
+    let (_dir, pool) = fresh().await;
+    let s = create_session(&pool, NewSession { workspace: "/tmp/ws".into(), ..Default::default() }).await.unwrap();
+    let a = save_queued_user_message(&pool, &s.id, "a", None).await.unwrap();
+    let b = save_queued_user_message(&pool, &s.id, "b", None).await.unwrap();
+    for (name, owner) in [("b1", b.id.clone()), ("a1", api_uuid(&a.id)), ("other", "unrelated".into()), ("a2", a.id.clone())] {
+        let mut note = NewMessage::user(name);
+        note.extra = Some(serde_json::Map::from_iter([("attachment_for_message_id".into(), owner.into())]));
+        save_message(&pool, &s.id, note).await.unwrap();
+    }
+    sqlx::query("CREATE TRIGGER fail_attachment BEFORE UPDATE ON session_messages WHEN OLD.content = 'b1' BEGIN SELECT RAISE(ABORT, 'fail'); END").execute(&pool).await.unwrap();
+    assert!(release_queued_user_messages(&pool, &s.id, None).await.is_err());
+    assert_eq!(list_queued_messages(&pool, &s.id).await.unwrap().len(), 2);
+    sqlx::query("DROP TRIGGER fail_attachment").execute(&pool).await.unwrap();
+    let rows = release_queued_user_messages(&pool, &s.id, None).await.unwrap();
+    assert_eq!(rows.iter().map(|r| r.content.as_deref().unwrap()).collect::<Vec<_>>(), ["a", "a1", "a2", "b", "b1"]);
+}
+
+#[tokio::test]
 async fn fresh_db_is_stamped_at_alembic_head() {
     let (_d, pool) = fresh().await;
     let v: String = sqlx::query_scalar("SELECT version_num FROM alembic_version").fetch_one(&pool).await.unwrap();
@@ -427,7 +464,7 @@ async fn fresh_db_is_stamped_at_alembic_head() {
 }
 
 #[tokio::test]
-async fn fresh_db_writes_v2_encoding() {
+async fn fresh_db_writes_the_on_disk_encoding() {
     let (_d, pool) = fresh().await;
     let s = create_session(&pool, NewSession { workspace: "/tmp/ws".into(), agent_name: Some("code".into()), ..Default::default() }).await.unwrap();
     assert_eq!(s.id.len(), 32, "uuid must be stored as 32-char hex");
@@ -447,7 +484,7 @@ async fn fresh_db_writes_v2_encoding() {
 }
 
 #[tokio::test]
-async fn undo_boundary_then_cleanup_matches_v2_semantics() {
+async fn undo_boundary_then_cleanup() {
     let (_d, pool) = fresh().await;
     let s = create_session(&pool, NewSession { workspace: "/w".into(), ..Default::default() }).await.unwrap();
     let u1 = save_message(&pool, &s.id, NewMessage::user("one")).await.unwrap();
@@ -882,22 +919,32 @@ async fn pending_question_round_trip() {
 }
 
 #[tokio::test]
-async fn plan_review_question_names_its_tool_and_takes_the_answer_text() {
+async fn a_question_whose_placeholder_cannot_be_saved_is_not_left_open() {
     let (_d, pool) = fresh().await;
     let s = create_session(&pool, NewSession { workspace: "/w".into(), ..Default::default() }).await.unwrap();
-    let payload = serde_json::json!({"kind": "plan_review", "plan_revision": 3, "questions": [{"question": "Review plan revision 3.", "header": "Plan review", "options": []}]});
-    let q = create_pending_question_with(&pool, &s.id, "call_p", "submit_plan", &payload).await.unwrap();
-    assert_eq!(q.kind().as_deref(), Some("plan_review"));
+    sqlx::query("CREATE TRIGGER refuse_messages BEFORE INSERT ON session_messages BEGIN SELECT RAISE(ABORT, 'refused'); END").execute(&pool).await.unwrap();
+    let qs = vec![serde_json::json!({"question": "Proceed?", "header": "Go", "options": []})];
+    assert!(create_pending_question(&pool, &s.id, "call_1", &qs).await.is_err());
+    assert!(get_pending_question(&pool, &s.id).await.unwrap().is_none(), "an open question with no placeholder row would wait for ever");
+}
+
+#[tokio::test]
+async fn plan_approval_question_names_its_tool_and_takes_the_answer_text() {
+    let (_d, pool) = fresh().await;
+    let s = create_session(&pool, NewSession { workspace: "/w".into(), ..Default::default() }).await.unwrap();
+    let payload = serde_json::json!({"kind": "plan_approval", "plan_revision": 3});
+    let q = create_pending_question_with(&pool, &s.id, "call_p", "plan", &payload).await.unwrap();
+    assert_eq!(q.kind().as_deref(), Some("plan_approval"));
     assert_eq!(q.plan_revision(), Some(3));
     let placeholder = llm_window_rows(&pool, &s.id, true).await.unwrap();
-    assert_eq!(placeholder.last().unwrap().name.as_deref(), Some("submit_plan"));
+    assert_eq!(placeholder.last().unwrap().name.as_deref(), Some("plan"));
 
     let resp = api::pending_question_response(&q);
-    assert_eq!(resp["kind"], "plan_review");
+    assert_eq!(resp["kind"], "plan_approval");
     assert_eq!(resp["plan_revision"], 3);
     let plain = create_session(&pool, NewSession { workspace: "/w".into(), ..Default::default() }).await.unwrap();
     let asked = create_pending_question(&pool, &plain.id, "call_q", &[serde_json::json!({"question": "Q?", "header": "H", "options": []})]).await.unwrap();
-    assert!(api::pending_question_response(&asked).get("kind").is_none(), "ask_human rows keep the v2 shape");
+    assert!(api::pending_question_response(&asked).get("kind").is_none(), "ask_human rows carry no kind");
 
     let answers = serde_json::json!([["Approve"]]);
     resolve_pending_question_with(&pool, &q.id, "answered", Some(&answers), Some("The user approved plan revision 3.")).await.unwrap().unwrap();
@@ -915,33 +962,4 @@ async fn refuses_unstamped_foreign_schema() {
     }
     let err = create_pool(&path).await.unwrap_err().to_string();
     assert!(err.contains("alembic_version"), "{err}");
-}
-
-#[tokio::test]
-async fn real_v2_db_reads_existing_history() {
-    let Ok(src) = std::env::var("OAD_V2_DB") else { return };
-    let dir = tempfile::tempdir().unwrap();
-    let copy = dir.path().join("copy.db");
-    std::fs::copy(&src, &copy).unwrap();
-    let pool = create_pool(&copy).await.unwrap();
-
-    let (page, _cursor, _more) = list_sessions_page(&pool, None, 5, &SessionListFilter::default()).await.unwrap();
-    assert!(!page.is_empty(), "expected sessions in the v2 database");
-    for s in &page {
-        let hy = api_uuid(&s.id);
-        let found = get_session(&pool, &hy).await.unwrap().expect("lookup by hyphenated id");
-        assert_eq!(found.id, db_id(&hy));
-        let (rows, _, _) = history_page(&pool, &hy, None).await.unwrap();
-        for r in &rows {
-            assert_eq!(api_uuid(&r.session_id), hy);
-            assert!(api::message_response(r).contains_key("id"));
-        }
-        let _ = session_usage_totals(&pool, &hy).await.unwrap();
-        let _ = llm_window_rows(&pool, &hy, true).await.unwrap();
-    }
-    // Writes from v3 into the v2 file use the v2 encoding.
-    let first = &page[0];
-    let m = save_message(&pool, &api_uuid(&first.id), NewMessage::user("v3 write")).await.unwrap();
-    assert_eq!(m.session_id, first.id);
-    assert_eq!(m.id.len(), 32);
 }

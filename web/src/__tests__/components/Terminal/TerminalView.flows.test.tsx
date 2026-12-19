@@ -76,7 +76,6 @@ mock.module('@/components/Terminal/xterm-instance', () => ({
 const sent: string[] = []
 mock.module('@/api/terminal', () => ({
   connectTerminal: fn(async () => ({
-    protocol: 1,
     sendInput: (data: string) => { sent.push(data) },
     sendResize: () => {},
     close: () => {},
@@ -88,7 +87,7 @@ const { useTerminalStore, _resetTerminalStoreForTests } = await import('@/stores
 // and a query string is a different module to the registry.
 const REAL_VIEW: string = '../../../components/Terminal/TerminalView.tsx?real'
 const { TerminalView } = (await import(REAL_VIEW)) as typeof import('@/components/Terminal/TerminalView')
-const { onComposerInsert } = await import('@/lib/composer-insert')
+const { onComposerInsert } = await import('@/lib/composer/composer-insert')
 const { TERMINAL_COMMAND_FIELD_KEY } = await import('@/components/Terminal/TerminalCommandField')
 
 const realMatchMedia = window.matchMedia

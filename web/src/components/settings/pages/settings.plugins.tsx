@@ -1,13 +1,13 @@
 /**
- * /settings/plugins — what the plugin runtime loaded (v3 only).
+ * /settings/plugins — what the plugin runtime loaded.
  *
- * Two lists, then the marketplace (`PluginMarketplace`). Plugin folders
+ * The plugin folders, then the marketplace (`PluginMarketplace`). Plugin folders
  * (with a manifest) are managed here: each has a
  * switch and details that say what it adds, what will run on this machine and
- * what its code may do, and Reload rescans the plugin folders. Single-file
- * plugins stay read-only: they are files in the plugin folder, loaded once per
- * backend process, so the page surfaces what otherwise only reaches the
- * backend log — load errors, and v2 Python plugins that v3 does not run.
+ * what its code may do, and Reload rescans the plugin folders. On a server
+ * with `api.plugin_install`, the details end in a Danger row (DESIGN.md →
+ * Rulebook 8): Remove plugin, after a confirm, deletes its folder (only the
+ * link, for a link) and keeps its data folder.
  */
 import { Fragment, useEffect, useId, useState, type ReactNode } from 'react'
 import { Puzzle } from 'lucide-react'
@@ -16,20 +16,21 @@ import type {
   PluginBundle,
   PluginBundleMcpServer,
   PluginBundleState,
-  PluginStatus,
   PluginsResponse,
 } from '@/api/client'
 import { CAPABILITY, useServerCapability } from '@/queries'
 import {
   usePluginsQuery,
   useReloadPluginsMutation,
+  useRemovePluginMutation,
   useSetPluginBundleEnabledMutation,
 } from '@/queries/usePluginsQuery'
+import { usePluginInstallSupported } from '@/queries/usePluginUpdatesQuery'
 import { useSettingsStore } from '@/stores/useSettingsStore'
 import { useToastStore, type Toast } from '@/stores/useToastStore'
 import { Button } from '@/components/ui/button'
+import { ConfirmDialog } from '@/components/ui/confirm-dialog'
 import { PanelSection } from '@/components/ui/panel-section'
-import { Callout } from '@/components/ui/callout'
 import { Chip, type ChipTone } from '@/components/ui/chip'
 import { Collapsible } from '@/components/ui/collapsible'
 import { DisclosureButton } from '@/components/ui/link-row'
@@ -55,7 +56,6 @@ const CODE = cn(INLINE_CODE, '[box-decoration-break:clone]')
 const MONO = 'font-mono text-meta text-(--color-text) [overflow-wrap:anywhere]'
 
 const ADD_BUNDLE_COMMAND = 'agentd plugin add <git-url or folder>'
-const MIGRATE_COMMAND = 'agentd plugin migrate <file>'
 
 
 /** A group's label, with its size once it has something in it ("Skills 2"). */
@@ -68,49 +68,6 @@ function PathText({ path }: { path: string }) {
   return parts.map((part, i) => (
     <Fragment key={i}>{i > 0 && <wbr />}{part}</Fragment>
   ))
-}
-
-/** Hook names as words; the raw name stays in the title for matching docs. */
-const HOOK_LABEL: Record<string, string> = {
-  'tool.before': 'before tool call',
-  'tool.after': 'after tool call',
-}
-
-// ── Single-file plugins ─────────────────────────────────────────────────────
-
-function PluginRow({ plugin }: { plugin: PluginStatus }) {
-  const failed = plugin.status === 'error'
-  return (
-    <li className="flex flex-col gap-1.5 px-4 py-3.5">
-      <div className="flex min-w-0 flex-wrap items-center gap-2">
-        <span className={cn('min-w-0 truncate font-mono', TEXT.label)}>{plugin.file}</span>
-        <Chip tone={failed ? 'error' : 'success'}>{failed ? "Couldn't load" : 'Loaded'}</Chip>
-        <Chip tone="neutral" title={`A single-file plugin cannot add commands, panels or settings. Move it to a folder with: ${MIGRATE_COMMAND}`}>Legacy</Chip>
-      </div>
-      {(plugin.provider || plugin.hooks.length > 0) && (
-        <p className={cn('flex flex-wrap gap-x-3 gap-y-0.5', TEXT.hint)}>
-          {plugin.provider && (
-            <span>Provider: <InlineCode>{plugin.provider}</InlineCode></span>
-          )}
-          {plugin.hooks.length > 0 && (
-            <span>
-              Hooks:{' '}
-              {plugin.hooks.map((h, i) => (
-                <span key={h} title={h}>{i > 0 ? ', ' : ''}{HOOK_LABEL[h] ?? h}</span>
-              ))}
-            </span>
-          )}
-        </p>
-      )}
-      {plugin.errors.length > 0 && (
-        <ul className="space-y-1">
-          {plugin.errors.map((e) => (
-            <li key={e} className="break-words font-mono text-meta leading-relaxed text-(--color-error)">{e}</li>
-          ))}
-        </ul>
-      )}
-    </li>
-  )
 }
 
 /** Renders either the custom sandboxed HTML settings page (API v2) or the JSON Schema form (API v1). */
@@ -147,6 +104,7 @@ function bundleContents(bundle: PluginBundle): string {
     bundle.skills.length > 0 ? plural(bundle.skills.length, 'skill') : null,
     bundle.mcp_servers.length > 0 ? plural(bundle.mcp_servers.length, 'connector') : null,
     bundle.tools.length > 0 ? plural(bundle.tools.length, 'tool') : null,
+    bundle.agents && bundle.agents.length > 0 ? plural(bundle.agents.length, 'agent') : null,
     ui && ui.commands > 0 ? plural(ui.commands, 'command') : null,
     ui && ui.panels > 0 ? plural(ui.panels, 'panel') : null,
     ui?.settings ? 'settings' : null,
@@ -234,7 +192,14 @@ function Permissions({ bundle }: { bundle: PluginBundle }) {
   )
 }
 
-function BundleDetails({ bundle }: { bundle: PluginBundle }) {
+/** What removing `bundle` does, in a user's words. */
+export function removeHint(bundle: PluginBundle): string {
+  return bundle.link
+    ? 'Removes the link. The folder it points to stays.'
+    : 'Deletes its folder. Its data folder is kept, so installing it again brings its settings back.'
+}
+
+function BundleDetails({ bundle, onRemove }: { bundle: PluginBundle; onRemove?: (bundle: PluginBundle) => void }) {
   return (
     <div className="border-t border-(--color-border-subtle) py-4 pr-4 pl-4 sm:pl-10">
       <dl className="space-y-4">
@@ -274,7 +239,9 @@ function BundleDetails({ bundle }: { bundle: PluginBundle }) {
             </ul>
           )}
         </Detail>
-        <Detail label="Permissions"><Permissions bundle={bundle} /></Detail>
+        <Detail label="Permissions">
+          <Permissions bundle={bundle} />
+        </Detail>
         {bundle.contributes?.settings && (
           <Detail label="Settings">
             {bundle.enabled ? <PluginSettingsSlot plugin={bundle.name} /> : <None>Turn the plugin on to change its settings.</None>}
@@ -287,6 +254,14 @@ function BundleDetails({ bundle }: { bundle: PluginBundle }) {
                 <li key={`${i}:${w}`} className="break-words text-(--accent-orange-text)">{w}</li>
               ))}
             </ul>
+          </Detail>
+        )}
+        {onRemove && (
+          <Detail label="Remove">
+            <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2">
+              <span className={TEXT.hint}>{removeHint(bundle)}</span>
+              <Button variant="danger" size="sm" aria-label={`Remove ${bundle.name}`} onClick={() => onRemove(bundle)}>Remove plugin</Button>
+            </div>
           </Detail>
         )}
       </dl>
@@ -305,6 +280,7 @@ function BundleRow({
   busy,
   locked,
   onToggle,
+  onRemove,
 }: {
   bundle: PluginBundle
   /** Its own switch change is in flight. */
@@ -312,6 +288,8 @@ function BundleRow({
   /** No switch can be changed now (a reload is running). */
   locked: boolean
   onToggle: (bundle: PluginBundle, enabled: boolean) => void
+  /** Absent on a server that does not remove plugins. */
+  onRemove?: (bundle: PluginBundle) => void
 }) {
   const [expanded, setExpanded] = useState(false)
   const detailsId = useId()
@@ -364,7 +342,7 @@ function BundleRow({
       )}
 
       <Collapsible open={expanded} id={detailsId}>
-        <BundleDetails bundle={bundle} />
+        <BundleDetails bundle={bundle} onRemove={onRemove} />
       </Collapsible>
     </li>
   )
@@ -379,16 +357,15 @@ export function PluginsSettingsPage() {
   const { data, isLoading, isError, isFetching, error, refetch } = usePluginsQuery(true, { pollWhilePending: true })
   const reload = useReloadPluginsMutation()
   const setEnabled = useSetPluginBundleEnabledMutation()
+  const remove = useRemovePluginMutation()
+  const removes = usePluginInstallSupported()
+  const [removing, setRemoving] = useState<PluginBundle | null>(null)
   const push = useToastStore((s) => s.push)
   // Bundles whose switch change is in flight, so only those switches wait.
   const [toggling, setToggling] = useState<ReadonlySet<string>>(() => new Set())
 
   const bundles = data?.bundles ?? []
-  const plugins = data?.plugins ?? []
-  const unported = data?.unported ?? []
   const failedBundles = bundles.filter((b) => b.state === 'failed').length
-  const failedPlugins = plugins.filter((p) => p.status === 'error').length
-  const dir = data?.dirs[0]
 
   const handleReload = async () => {
     try {
@@ -414,10 +391,22 @@ export function PluginsSettingsPage() {
     }
   }
 
+  const handleRemove = async () => {
+    if (!removing) return
+    const { name } = removing
+    try {
+      await remove.mutateAsync(name)
+      push({ tone: 'success', title: `Removed ${name}` })
+    } catch (err) {
+      push(failureToast(`Couldn't remove ${name}`, err))
+      throw err
+    }
+  }
+
   return (
     <SettingsPage
       title="Plugins"
-      description="Plugin folders add skills, connectors and tools to OpenAgentd."
+      description="Plugin folders add skills, connectors, tools and agents to OpenAgentd."
       actions={
         <Tooltip>
           <TooltipTrigger
@@ -427,26 +416,10 @@ export function PluginsSettingsPage() {
               </Button>
             }
           />
-          <TooltipContent>Rescan the plugin folders and restart the ones that changed. Single-file plugins load only when OpenAgentd starts.</TooltipContent>
+          <TooltipContent>Rescan the plugin folders and restart the ones that changed.</TooltipContent>
         </Tooltip>
       }
     >
-      {unported.length > 0 && (
-        <Callout
-          tone="warning"
-          role="alert"
-          title={`${unported.length === 1 ? '1 Python plugin is' : `${unported.length} Python plugins are`} not running`}
-          action={
-            <ul className="flex flex-wrap gap-1.5">
-              {unported.map((u) => <li key={u.path}><code className={CODE} title={u.path}>{u.file}</code></li>)}
-            </ul>
-          }
-        >
-          Only <code className={CODE}>.ts</code>/<code className={CODE}>.js</code> plugins run here. Add a
-          TypeScript port with the same name next to each file.
-        </Callout>
-      )}
-
       {isError ? (
         <SettingsLoadError message="Couldn't load plugins." error={error} retrying={isFetching} onRetry={() => void refetch()} />
       ) : isLoading ? (
@@ -478,63 +451,44 @@ export function PluginsSettingsPage() {
                     busy={toggling.has(b.name)}
                     locked={reload.isPending}
                     onToggle={(bundle, enabled) => void handleToggle(bundle, enabled)}
+                    onRemove={removes ? setRemoving : undefined}
                   />
                 ))}
               </ul>
             )}
           </PanelSection>
 
-          {/* Shown once such a plugin exists: an empty section says nothing a new person needs. */}
-          {plugins.length > 0 && (
-            <PanelSection
-              aria-label="Single-file plugins"
-              title="Single-file plugins"
-              description={
-                <>
-                  TypeScript and JavaScript plugins from{' '}
-                  {dir ? <code className={CODE}><PathText path={dir} /></code> : 'the plugin folder'}. Restart OpenAgentd to load new or
-                  changed plugins. Only plugin folders can add commands, panels and settings: move one with{' '}
-                  <code className={CODE}>{MIGRATE_COMMAND}</code>.
-                </>
-              }
-              actions={<span className={cn('tabular-nums', TEXT.hint)}>{countLine(plugins.length, 'plugin', failedPlugins)}</span>}
-              flush
-            >
-              <ul className="divide-y divide-(--color-border-subtle)">
-                {plugins.map((p) => <PluginRow key={p.path} plugin={p} />)}
-              </ul>
-            </PanelSection>
-          )}
         </>
       )}
 
       <PluginMarketplace />
+      <ConfirmDialog
+        open={removing !== null}
+        onOpenChange={(open) => { if (!open) setRemoving(null) }}
+        title={removing ? `Remove ${removing.name}?` : ''}
+        description={removing ? removeHint(removing) : undefined}
+        confirmLabel="Remove plugin"
+        onConfirm={handleRemove}
+      >
+        {removing && (
+          <p className={cn('text-center sm:text-left', TEXT.hint)}>
+            {removing.link && 'Points to '}<span className={MONO}><PathText path={removing.path} /></span>
+          </p>
+        )}
+      </ConfirmDialog>
     </SettingsPage>
   )
 }
 
-// ── Startup notice ──────────────────────────────────────────────────────────
-
-/*
- * One-time heads-up when the backend is not running some plugins: v2 Python
- * plugins without a TypeScript port (v3 ignores `*.py`), or plugins that failed
- * to load. Without it the only trace is a backend log line. Shown once per
- * distinct set of affected files per browser session; v2 backends never show it
- * (no `api.plugins` capability).
- */
-
 const SEEN_PREFIX = 'oad.pluginNotice:'
 
+/** The startup heads-up for enabled plugin folders that failed to load; null when none did. */
 export function pluginNoticeText(data: PluginsResponse): { key: string; description: string } | null {
-  const unported = data.unported.map((u) => u.file)
-  const failed = data.plugins.filter((p) => p.status === 'error').map((p) => p.file)
-  if (unported.length === 0 && failed.length === 0) return null
-  const parts: string[] = []
-  if (unported.length) parts.push(`${unported.length} Python plugin${unported.length === 1 ? ' needs' : 's need'} a TypeScript port`)
-  if (failed.length) parts.push(`${failed.length} failed to load`)
+  const failed = data.bundles.filter((b) => b.enabled && b.state === 'failed').map((b) => b.name)
+  if (failed.length === 0) return null
   return {
-    key: SEEN_PREFIX + [...unported, '|', ...failed].sort().join(','),
-    description: `${parts.join('; ')}.`,
+    key: SEEN_PREFIX + [...failed].sort().join(','),
+    description: `${failed.length} failed to load.`,
   }
 }
 
@@ -548,6 +502,7 @@ export function pluginNoticeToast(description: string): Omit<Toast, 'id'> {
   }
 }
 
+/** Shows the heads-up once per browser session for each set of failed plugins. */
 export function PluginNotice(): null {
   const supported = useServerCapability(CAPABILITY.plugins)
   const { data } = usePluginsQuery(supported)

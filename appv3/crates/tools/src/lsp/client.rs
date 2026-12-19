@@ -1,5 +1,6 @@
 //! A stdio JSON-RPC LSP client.
 
+use appv3_core::proctree::ProcessTree;
 use serde_json::{json, Map, Value};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -133,6 +134,9 @@ impl appv3_core::machine::Machine for ServerProcessMachine {
     }
 }
 
+/// How long a server has to exit after the stop signal before it is killed.
+const TERMINATE_GRACE: Duration = if cfg!(test) { Duration::from_millis(200) } else { Duration::from_secs(3) };
+
 pub struct LspClient {
     pub command: Vec<String>,
     pub workspace_root: PathBuf,
@@ -141,6 +145,8 @@ pub struct LspClient {
     inner: Arc<Mutex<Inner>>,
     stdin: tokio::sync::Mutex<Option<ChildStdin>>,
     child: Mutex<Option<Child>>,
+    /// The server's process group: stopping it also ends the helpers it started.
+    tree: Mutex<Option<ProcessTree>>,
     read_task: Mutex<Option<JoinHandle<()>>>,
     last_used: Mutex<Instant>,
 }
@@ -155,6 +161,7 @@ impl LspClient {
             inner: Arc::new(Mutex::new(Inner::default())),
             stdin: tokio::sync::Mutex::new(None),
             child: Mutex::new(None),
+            tree: Mutex::new(None),
             read_task: Mutex::new(None),
             last_used: Mutex::new(Instant::now()),
         }
@@ -202,7 +209,7 @@ impl LspClient {
         }
         tracing::info!("Starting LSP server: {} in {}", py_list_repr(&self.command), self.workspace_root.display());
         let mut cmd = tokio::process::Command::new(&self.command[0]);
-        appv3_core::proctree::hide_window(&mut cmd);
+        appv3_core::proctree::configure(&mut cmd);
         cmd.args(&self.command[1..]).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).current_dir(&self.workspace_root).kill_on_drop(true);
         if let Some(env) = &self.env {
             cmd.env_clear();
@@ -210,6 +217,7 @@ impl LspClient {
             cmd.env(appv3_core::auth::AGENT_MARKER_ENV, "1");
         }
         let mut child = cmd.spawn().map_err(|e| crate::lsp::py_os_error(&e, &self.command[0]))?;
+        *self.tree.lock().unwrap() = Some(ProcessTree::attach(&child));
         let stdout = child.stdout.take();
         *self.stdin.lock().await = child.stdin.take();
         *self.child.lock().unwrap() = Some(child);
@@ -371,10 +379,16 @@ impl LspClient {
                 }
             }
             let child = self.child.lock().unwrap().take();
+            let tree = self.tree.lock().unwrap().take();
             if let Some(mut child) = child {
-                if matches!(child.try_wait(), Ok(None)) {
-                    terminate(&child);
-                    let _ = child.wait().await;
+                // The whole group, even when the server itself already exited:
+                // its helpers may not have. A server that ignores the signal
+                // is killed after the grace period, not waited on.
+                match tree {
+                    Some(tree) => tree.terminate(&mut child, TERMINATE_GRACE).await,
+                    None => {
+                        let _ = child.kill().await;
+                    }
                 }
             }
             *self.stdin.lock().await = None;
@@ -394,14 +408,13 @@ impl LspClient {
     }
 }
 
-fn terminate(child: &Child) {
-    #[cfg(unix)]
-    if let Some(pid) = child.id() {
-        let _ = nix::sys::signal::kill(nix::unistd::Pid::from_raw(pid as i32), nix::sys::signal::Signal::SIGTERM);
-    }
-    #[cfg(not(unix))]
-    {
-        let _ = child;
+impl Drop for LspClient {
+    /// `kill_on_drop` ends only the server; a client dropped without
+    /// [`LspClient::stop`] ends its helpers too.
+    fn drop(&mut self) {
+        if let Some(tree) = self.tree.get_mut().ok().and_then(|t| t.take()) {
+            tree.kill();
+        }
     }
 }
 
@@ -418,40 +431,55 @@ pub fn py_list_repr(items: &[String]) -> String {
     format!("[{}]", items.iter().map(|s| crate::py_repr_str(s)).collect::<Vec<_>>().join(", "))
 }
 
+/// The most one message may carry. A header claiming more is a broken or
+/// hostile server, not a document: it is refused before any buffer is made.
+const MAX_FRAME_BYTES: usize = 64 * 1024 * 1024;
+
+/// The next message body, or `None` at the end of the stream.
+async fn read_frame<R: tokio::io::AsyncBufRead + Unpin>(reader: &mut R) -> Result<Option<Vec<u8>>, String> {
+    loop {
+        let mut content_length: Option<usize> = None;
+        loop {
+            let mut line = Vec::new();
+            let n = reader.read_until(b'\n', &mut line).await.map_err(|e| e.to_string())?;
+            if n == 0 {
+                return Ok(None);
+            }
+            let s = String::from_utf8_lossy(&line);
+            let s = s.trim();
+            if s.is_empty() {
+                break;
+            }
+            if let Some((k, v)) = s.split_once(':') {
+                if k.trim().to_lowercase() == "content-length" {
+                    content_length = Some(v.trim().parse::<usize>().map_err(|_| format!("invalid literal for int() with base 10: {}", crate::py_repr_str(v.trim())))?);
+                }
+            }
+        }
+        let Some(len) = content_length else { continue };
+        if len > MAX_FRAME_BYTES {
+            return Err(format!("message too long ({len} bytes)"));
+        }
+        let mut body = vec![0u8; len];
+        if reader.read_exact(&mut body).await.is_err() {
+            tracing::debug!("LspClient stdout EOF or incomplete read");
+            return Ok(None);
+        }
+        if body.is_empty() {
+            return Ok(None);
+        }
+        return Ok(Some(body));
+    }
+}
+
 async fn read_loop(stdout: ChildStdout, inner: Arc<Mutex<Inner>>) {
     let mut reader = BufReader::new(stdout);
     let res: Result<(), String> = async {
-        loop {
-            let mut content_length: Option<usize> = None;
-            loop {
-                let mut line = Vec::new();
-                let n = reader.read_until(b'\n', &mut line).await.map_err(|e| e.to_string())?;
-                if n == 0 {
-                    return Ok(());
-                }
-                let s = String::from_utf8_lossy(&line);
-                let s = s.trim();
-                if s.is_empty() {
-                    break;
-                }
-                if let Some((k, v)) = s.split_once(':') {
-                    if k.trim().to_lowercase() == "content-length" {
-                        content_length = Some(v.trim().parse::<usize>().map_err(|_| format!("invalid literal for int() with base 10: {}", crate::py_repr_str(v.trim())))?);
-                    }
-                }
-            }
-            let Some(len) = content_length else { continue };
-            let mut body = vec![0u8; len];
-            if reader.read_exact(&mut body).await.is_err() {
-                tracing::debug!("LspClient stdout EOF or incomplete read");
-                return Ok(());
-            }
-            if body.is_empty() {
-                return Ok(());
-            }
+        while let Some(body) = read_frame(&mut reader).await? {
             let message: Value = serde_json::from_slice(&body).map_err(|e| e.to_string())?;
             handle_message(&inner, message)?;
         }
+        Ok(())
     }
     .await;
     if let Err(e) = res {
@@ -535,6 +563,74 @@ mod process_tests {
     fn a_client_never_starts_a_second_server() {
         assert_eq!(ServerProcessMachine::step(&ServerProcess::Running, &ProcessEvent::Start), None);
         assert_eq!(ServerProcessMachine::step(&ServerProcess::Exited, &ProcessEvent::Start), None);
+    }
+
+    /// A server that ignores the polite stop must not hold `stop` for ever.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn stop_kills_a_server_that_ignores_the_stop_signal() {
+        let client = LspClient::new(vec!["sh".into()], std::env::temp_dir(), None, None);
+        let mut cmd = tokio::process::Command::new("sh");
+        cmd.args(["-c", "trap '' TERM; exec sleep 30"]);
+        appv3_core::proctree::configure(&mut cmd);
+        let child = cmd.spawn().unwrap();
+        *client.tree.lock().unwrap() = Some(ProcessTree::attach(&child));
+        *client.child.lock().unwrap() = Some(child);
+        // Let the shell install its trap before the signal comes.
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        tokio::time::timeout(Duration::from_secs(5), client.stop()).await.expect("stop returned");
+        assert!(client.child.lock().unwrap().is_none());
+    }
+
+    /// A server that starts helpers (a node wrapper, a worker pool) must not
+    /// leave them running once it is stopped.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn stop_kills_the_processes_the_server_started() {
+        let dir = tempfile::tempdir().unwrap();
+        let pidfile = dir.path().join("helper.pid");
+        let script = format!("sleep 60 >/dev/null 2>&1 </dev/null & echo $! > '{}'; exec cat >/dev/null", pidfile.display());
+        let client = LspClient::new(vec!["sh".into(), "-c".into(), script], dir.path().to_path_buf(), None, None);
+        // The fake server never answers `initialize`; only its process matters.
+        let _ = tokio::time::timeout(Duration::from_millis(500), client.start()).await;
+        let mut helper = None;
+        for _ in 0..100 {
+            if let Some(p) = std::fs::read_to_string(&pidfile).ok().and_then(|s| s.trim().parse::<i32>().ok()) {
+                helper = Some(p);
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        let helper = nix::unistd::Pid::from_raw(helper.expect("helper started"));
+        tokio::time::timeout(Duration::from_secs(10), client.stop()).await.expect("stop returned");
+        let mut alive = true;
+        for _ in 0..50 {
+            // An orphan that PID 1 has not reaped yet is a zombie: dead.
+            let zombie = std::fs::read_to_string(format!("/proc/{helper}/stat")).ok().and_then(|s| s.rsplit_once(") ").map(|(_, rest)| rest.starts_with('Z'))).unwrap_or(false);
+            alive = nix::sys::signal::kill(helper, None).is_ok() && !zombie;
+            if !alive {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        let _ = nix::sys::signal::kill(helper, nix::sys::signal::Signal::SIGKILL);
+        assert!(!alive, "helper {helper} outlived its stopped server");
+    }
+
+    #[tokio::test]
+    async fn a_frame_longer_than_the_cap_is_refused_before_it_is_read() {
+        let wire = format!("Content-Length: {}\r\n\r\n", MAX_FRAME_BYTES + 1);
+        let mut reader = BufReader::new(wire.as_bytes());
+        let err = read_frame(&mut reader).await.unwrap_err();
+        assert!(err.contains("too long"), "{err}");
+    }
+
+    #[tokio::test]
+    async fn a_frame_is_read_whole_and_the_end_of_input_is_not_an_error() {
+        let wire = b"Content-Type: x\r\nContent-Length: 2\r\n\r\n{}";
+        let mut reader = BufReader::new(&wire[..]);
+        assert_eq!(read_frame(&mut reader).await.unwrap(), Some(b"{}".to_vec()));
+        assert_eq!(read_frame(&mut reader).await.unwrap(), None);
     }
 
     #[cfg(unix)]

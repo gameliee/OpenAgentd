@@ -6,8 +6,8 @@
  * is on screen, and while the agent works.
  */
 import { afterEach, beforeEach, describe, expect, it, mock } from 'bun:test'
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
-import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
+import { cleanup, fireEvent, screen, waitFor } from '@testing-library/react'
+import { renderWithQuery } from '@/__tests__/helpers/settings/query'
 import type { ReactElement } from 'react'
 import type { SessionPlan } from '@/api/types'
 
@@ -15,6 +15,8 @@ let plan: SessionPlan | null = null
 mock.module('@/queries/useSessionPlanQuery', () => ({
   useSessionPlanQuery: () => ({ data: { plan } }),
 }))
+let phone = false
+mock.module('@/hooks/use-is-phone', () => ({ useIsPhone: () => phone }))
 
 const { PlanWaitingStrip } = await import('@/components/PlanReview/PlanWaitingStrip')
 const { useAgentStore } = await import('@/stores/useAgentStore')
@@ -40,13 +42,11 @@ const SUBMITTED: SessionPlan = {
 let approvals: unknown[] = []
 let keepGoingDefault = false
 
-function renderStrip(ui: ReactElement = <PlanWaitingStrip />) {
-  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
-  return render(<QueryClientProvider client={client}>{ui}</QueryClientProvider>)
-}
+const renderStrip = (ui: ReactElement = <PlanWaitingStrip />) => renderWithQuery(ui)
 
 beforeEach(() => {
   plan = { ...SUBMITTED }
+  phone = false
   approvals = []
   keepGoingDefault = false
   resetPlanSurface()
@@ -75,6 +75,20 @@ describe('PlanWaitingStrip', () => {
     expect(screen.getByText('Needs you · plan rev 2')).toBeTruthy()
     expect(screen.getByText('Add coupon codes')).toBeTruthy()
     expect(screen.getAllByRole('button').map((b) => b.textContent)).toEqual(['Open plan', 'Approve'])
+  })
+
+  it('on a phone offers Open plan alone: the plan is approved where it is read', () => {
+    phone = true
+    const opened = mock(() => {})
+    window.addEventListener(APP_EVENTS.openPlan, opened)
+    renderStrip()
+    expect(screen.getByText('Needs you · plan rev 2')).toBeTruthy()
+    expect(screen.getByText('Add coupon codes')).toBeTruthy()
+    expect(screen.getAllByRole('button').map((b) => b.textContent)).toEqual(['Open plan'])
+    fireEvent.click(screen.getByRole('button', { name: 'Open plan' }))
+    window.removeEventListener(APP_EVENTS.openPlan, opened)
+    expect(opened).toHaveBeenCalledTimes(1)
+    expect(usePlanSurface.getState().links).toBe(1)
   })
 
   it('approves the revision it names', async () => {

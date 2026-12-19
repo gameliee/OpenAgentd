@@ -12,6 +12,8 @@ the rule depends on you reading it, for the reason given.
 | No `dbg!`, `todo!`, `unimplemented!` in Rust | `[workspace.lints]` in `appv3/Cargo.toml`, clippy `-D warnings` |
 | Every published SSE event is listed in `sse_events.json` | `appv3/crates/agent/src/events.rs` (debug builds), `web/src/__tests__/api/sse-contract.test.ts` |
 | `app_guide` is the only text that describes the app | `appv3/crates/agent/tests/runtime_protocol.rs`, `web/src/__tests__/api/app-guide-contract.test.tsx` |
+| Hidden attribution is stored in append-only conversation history, not the system prompt | `appv3/crates/agent/tests/request_snapshot.rs`, `appv3/crates/agent/tests/workspace_note.rs`, and the attribution unit tests |
+| Changing the commit attribution default leaves existing sessions unchanged | `commit_attribution_changes_only_for_new_sessions` in `appv3/crates/agent/tests/permission_gate.rs` |
 | A built-in tool is in the registry, in `appv3/crates/agent/data/tools.json`, and drawn by the web client | tests in `appv3/crates/agent/src/tool_registry.rs`, `web/src/__tests__/api/tools-contract.test.ts` |
 | A provider in the catalogue has a builder | `every_provider_in_the_catalogue_has_a_builder` in `appv3/crates/providers/src/factory.rs` |
 | A prompt key, a migration file, a bundled skill file, a server module and an agent integration test file are each listed where the code reads them | tests in `appv3/crates/agent/src/prompts.rs`, `appv3/crates/db/src/migrations.rs`, `appv3/crates/agent/src/skills.rs`, `appv3/crates/cli/tests/modules.rs`, `appv3/crates/agent/tests/main.rs` |
@@ -19,7 +21,7 @@ the rule depends on you reading it, for the reason given.
 | The network guard refuses foreign hosts and origins | tests in `appv3/crates/api/src/middleware.rs` |
 | Child processes do not inherit secrets | `appv3/crates/core/tests/child_env.rs` |
 | `fetch` only in `web/src/api/`; no `any`; no conditional hook; no import cycle | `bun run lint` (`web/.oxlintrc.json`) |
-| A lifecycle has one state value and one transition table; nothing else writes it | Rust: `machine::check_table` tests and module privacy (`appv3/crates/core/src/machine.rs`); web: `web/src/__tests__/state-writes.test.ts` |
+| A lifecycle has one state value and one transition table; nothing else writes it | Rust: `machine::check_table` tests and module privacy (`appv3/crates/core/src/machine.rs`), and stored status columns written only by their query file and guarded on the status they move from (`appv3/crates/db/tests/status_writes.rs`); web: `web/src/__tests__/state-writes.test.ts` |
 | The session states the backend sends are the ones the web handles | `appv3/crates/agent/src/session/control.rs` tests, `web/src/__tests__/api/session-states-contract.test.ts` |
 | `web/src/components/ui/` imports no class or component library | `bun run lint` (`no-restricted-imports`) |
 | Design and copy rules that can be read from source | `web/src/__tests__/design-lint.test.ts`, `copy-lint.test.ts`, `web/src/__tests__/styles/` |

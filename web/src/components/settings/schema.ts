@@ -12,7 +12,7 @@
  * dealing with ``SafeParseReturn`` objects in JSX.
  */
 import { z } from 'zod'
-import { splitFrontmatter } from './frontmatter'
+import { parseLooseYaml, splitFrontmatter } from './frontmatter'
 
 z.config({ jitless: true })
 
@@ -36,7 +36,7 @@ export const modelSchema = z
  * Skill filename/path. Supports flat names (``research``) and one nested level
  * (``git/commit``) to mirror ``app/services/agent_fs.py::_validate_skill_name``.
  */
-export const skillNameSchema = z
+const skillNameSchema = z
   .string()
   .min(1, 'Required')
   .refine((value) => value.split('/').length <= 2, {
@@ -47,12 +47,12 @@ export const skillNameSchema = z
   })
 
 /** Skill one-line description that the agent sees when browsing skills. */
-export const skillDescriptionSchema = z
+const skillDescriptionSchema = z
   .string()
   .min(1, 'Required: shown to agents when they browse skills')
   .max(500, 'Max 500 characters')
 
-export const skillFrontmatterSchema = z.object({
+const skillFrontmatterSchema = z.object({
   name: skillNameSchema,
   description: skillDescriptionSchema,
 })
@@ -79,7 +79,7 @@ export function validateSkillForm(
  * Generic over any zod schema — used by the ``Field`` wrapper to show
  * inline messages underneath the control.
  */
-export function firstError<T>(schema: z.ZodType<T>, raw: unknown): string | null {
+function firstError<T>(schema: z.ZodType<T>, raw: unknown): string | null {
   const r = schema.safeParse(raw)
   return r.success ? null : (r.error.issues[0]?.message ?? 'Invalid')
 }
@@ -108,62 +108,5 @@ export function validateSkillDraft(raw: string): Record<string, string> | null {
   if (!fmText.trim()) {
     return { _root: 'Missing YAML frontmatter (needs --- … --- header).' }
   }
-  let fm: Record<string, unknown>
-  try {
-    fm = parseLooseYaml(fmText)
-  } catch (err) {
-    return { _root: (err as Error).message }
-  }
-  return validateSkillForm(fm)
-}
-
-/**
- * Minimal YAML parser — handles scalars, string lists, and the ``name:``
- * / ``description:`` header we care about.
- */
-function parseLooseYaml(text: string): Record<string, unknown> {
-  const out: Record<string, unknown> = {}
-  const lines = text.split(/\r?\n/)
-  let currentList: string[] | null = null
-
-  for (const raw of lines) {
-    const line = raw.replace(/\s+$/, '')
-    if (!line.trim() || line.trim().startsWith('#')) continue
-
-    const listMatch = /^\s+-\s+(.*)$/.exec(line)
-    if (currentList && listMatch) {
-      currentList.push(unquote(listMatch[1]))
-      continue
-    }
-
-    const kvMatch = /^([A-Za-z_][\w-]*):\s*(.*)$/.exec(line)
-    if (!kvMatch) continue
-    const [, key, rawValue] = kvMatch
-    currentList = null
-
-    if (rawValue === '') {
-      currentList = []
-      out[key] = currentList
-      continue
-    }
-    out[key] = coerceScalar(unquote(rawValue))
-  }
-  return out
-}
-
-function unquote(v: string): string {
-  const t = v.trim()
-  if ((t.startsWith('"') && t.endsWith('"')) || (t.startsWith("'") && t.endsWith("'"))) {
-    return t.slice(1, -1).replace(/\\"/g, '"').replace(/\\\\/g, '\\')
-  }
-  return t
-}
-
-function coerceScalar(v: string): unknown {
-  if (v === 'true') return true
-  if (v === 'false') return false
-  if (v === 'null' || v === '~' || v === '') return null
-  const n = Number(v)
-  if (!Number.isNaN(n) && v.trim() !== '') return n
-  return v
+  return validateSkillForm(parseLooseYaml(fmText, 'skip') ?? {})
 }

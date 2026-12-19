@@ -120,6 +120,9 @@ impl Module for PluginModule {
             let skills = b.skills.iter().map(|s| (s.name.clone(), s.dir.clone())).collect();
             r.add(PluginSkills { plugin: b.name.clone(), root: b.root.clone(), data_dir: b.data_dir.clone(), skills });
         }
+        if !b.agents.is_empty() {
+            r.add(appv3_agent::profiles::PluginAgents { plugin: b.name.clone(), files: b.agents.iter().map(|a| a.file.clone()).collect() });
+        }
         if !b.mcp_servers.is_empty() {
             r.add(PluginServers { plugin: b.name.clone(), servers: b.mcp_servers.iter().map(|s| (s.name.clone(), server_config(&s.transport))).collect() });
         }
@@ -258,7 +261,7 @@ fn load_code(b: &Bundle) -> Code {
 
 /// Makes the bundle code's right to credentials depend on the providers crate (once per process): a bundle may use the
 /// credentials of provider id `id` only when `id` is a provider [`appv3_providers::plugin::provider_plugins`] lists
-/// from this very plugin's module. A built-in provider's id, a single file's, an id an earlier plugin has, and a
+/// from this very plugin's module. A built-in provider's id, an id an earlier plugin has, and a
 /// plugin that is turned off all fail that, and so does every id no module offers. Asked at every use.
 fn install_credentials_gate() {
     static ONCE: std::sync::Once = std::sync::Once::new();
@@ -290,6 +293,16 @@ pub async fn reload() {
         Ok(()) => {}
         Err(e) if e.is_panic() => std::panic::resume_unwind(e.into_panic()),
         Err(e) => tracing::error!("plugin_reload_cancelled error={}", e),
+    }
+}
+
+/// Stops every loaded plugin bundle (its `dispose` runs, its MCP servers
+/// end): for a process that loaded them without a server (`agentd run`).
+pub async fn stop_all() {
+    let _g = reload_lock().lock().await;
+    let names: Vec<String> = registry().lock().unwrap().loaded.keys().cloned().collect();
+    for name in names {
+        appv3_kernel::global().stop(&module_id(&name)).await;
     }
 }
 
@@ -369,10 +382,12 @@ fn state(f: &Found, modules: &[appv3_kernel::ModuleStatus]) -> (&'static str, Ve
 /// One entry of `bundles` in `GET /api/plugins`.
 pub fn bundle_json(f: &Found, modules: &[appv3_kernel::ModuleStatus]) -> Value {
     let (state, errors) = state(f, modules);
+    // A link in a plugin folder: removing the plugin removes only the link.
+    let link = std::fs::symlink_metadata(&f.path).is_ok_and(|m| m.file_type().is_symlink());
     let Ok(b) = &f.bundle else {
         return json!({
-            "name": f.name, "version": null, "description": null, "path": f.path.display().to_string(),
-            "enabled": f.enabled, "state": state, "errors": errors, "warnings": [], "skills": [], "mcp_servers": [], "tools": [],
+            "name": f.name, "version": null, "description": null, "path": f.path.display().to_string(), "link": link,
+            "enabled": f.enabled, "state": state, "errors": errors, "warnings": [], "skills": [], "agents": [], "mcp_servers": [], "tools": [],
             "permissions": null, "has_code": false,
         });
     };
@@ -410,8 +425,8 @@ pub fn bundle_json(f: &Found, modules: &[appv3_kernel::ModuleStatus]) -> Value {
         warnings.push(format!("Agents cannot use this plugin's tools: an MCP server in mcp.json is also named '{}'. Rename that server to use them.", b.name));
     }
     json!({
-        "name": b.name, "version": b.version, "description": b.description, "path": b.root.display().to_string(),
-        "enabled": f.enabled, "state": state, "errors": errors, "warnings": warnings, "skills": skills, "mcp_servers": servers, "tools": tools,
+        "name": b.name, "version": b.version, "description": b.description, "path": b.root.display().to_string(), "link": link,
+        "enabled": f.enabled, "state": state, "errors": errors, "warnings": warnings, "skills": skills, "agents": b.agents.iter().map(|a| a.name.as_str()).collect::<Vec<_>>(), "mcp_servers": servers, "tools": tools,
         "permissions": permissions, "has_code": b.code.is_some(), "api": b.api,
         "contributes": {"commands": b.contributes.commands.len(), "panels": b.contributes.panels.len(), "settings": b.contributes.settings.is_some() || b.contributes.settings_page.is_some()},
     })

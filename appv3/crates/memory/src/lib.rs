@@ -5,7 +5,6 @@ use appv3_core::pyyaml::Py;
 use regex::Regex;
 use serde::Deserialize;
 use serde_json::{json, Value};
-use sha2::{Digest, Sha256};
 use std::path::{Component, Path, PathBuf};
 use std::sync::OnceLock;
 
@@ -114,7 +113,7 @@ pub enum MemoryError {
 }
 
 impl MemoryError {
-    /// HTTP status v2 maps each error to.
+    /// HTTP status each error maps to.
     pub fn status(&self) -> u16 {
         match self {
             MemoryError::PreconditionRequired(_) => 428,
@@ -129,8 +128,7 @@ impl MemoryError {
 }
 
 pub fn compute_etag(raw: &[u8]) -> String {
-    let d = Sha256::digest(raw);
-    format!("\"{}\"", d.iter().map(|b| format!("{b:02x}")).collect::<String>())
+    format!("\"{}\"", appv3_core::digest::sha256_hex(raw))
 }
 
 fn canon(p: &Path) -> PathBuf {
@@ -277,16 +275,30 @@ fn extract_summary(content: &str, fallback: &str) -> (String, String) {
 }
 
 fn walk_md(root: &Path, out: &mut Vec<PathBuf>) {
-    let Ok(rd) = std::fs::read_dir(root) else { return };
+    let mut above = Vec::new();
+    walk_md_below(root, out, &mut above);
+}
+
+/// `above` holds the real path of each folder being walked, so a link back
+/// to one of them (a folder linked into itself) is not followed: it would be
+/// listed again at every depth the system allows.
+fn walk_md_below(dir: &Path, out: &mut Vec<PathBuf>, above: &mut Vec<PathBuf>) {
+    let Ok(rd) = std::fs::read_dir(dir) else { return };
+    let Ok(real) = dir.canonicalize() else { return };
+    above.push(real);
     for e in rd.flatten() {
         let p = e.path();
         let Ok(ft) = e.file_type() else { continue };
         if ft.is_dir() || (ft.is_symlink() && p.is_dir()) {
-            walk_md(&p, out);
+            if ft.is_symlink() && p.canonicalize().is_ok_and(|target| above.contains(&target)) {
+                continue;
+            }
+            walk_md_below(&p, out, above);
         } else if p.extension().map(|x| x == "md").unwrap_or(false) {
             out.push(p);
         }
     }
+    above.pop();
 }
 
 fn rel_posix(root: &Path, p: &Path) -> String {
@@ -591,19 +603,6 @@ fn assert_no_symlinks(path: &Path) -> Result<(), MemoryError> {
     Ok(())
 }
 
-/// `assert_authorized_memory_path` (used by file-mutating tools).
-pub fn assert_authorized_memory_path(path: &Path) -> Result<(), MemoryError> {
-    if path.extension().map(|e| e.to_string_lossy().to_lowercase() != "md").unwrap_or(true) {
-        return Err(MemoryError::Containment(format!("Memory files must have a .md extension: {}", path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default())));
-    }
-    assert_no_symlinks(path)?;
-    let root = global_memory_root();
-    if !canon(path).starts_with(&root) {
-        return Err(MemoryError::Scope(format!("Memory mutation is only allowed in global memory ({}): {}", root.display(), path.display())));
-    }
-    Ok(())
-}
-
 fn resolve_scope_file(root: &Path, rel: &str) -> Result<PathBuf, MemoryError> {
     let norm = Path::new(rel);
     if norm.is_absolute() || norm.components().any(|c| matches!(c, Component::ParentDir)) {
@@ -632,13 +631,10 @@ pub fn read_page(root: &Path, rel: &str) -> Result<Page, MemoryError> {
     Ok(Page { path: rel.replace('\\', "/"), content, frontmatter: fm, etag: compute_etag(&raw) })
 }
 
-fn write_atomic(target: &Path, raw: &[u8]) -> std::io::Result<()> {
-    let parent = target.parent().unwrap_or(Path::new("."));
-    std::fs::create_dir_all(parent)?;
-    let mut tf = tempfile::Builder::new().prefix(".tmp_mem_").tempfile_in(parent)?;
-    std::io::Write::write_all(&mut tf, raw)?;
-    tf.persist(target).map_err(|e| e.error)?;
-    Ok(())
+/// Owner-only, like every file the agent keeps for the user, and durable:
+/// the page is synced before the rename and the directory after it.
+fn write_atomic(target: &Path, text: &str) -> std::io::Result<()> {
+    appv3_core::secret_files::write_secret_file(target, text)
 }
 
 /// `write_page` → `(page, is_no_op)`.
@@ -666,7 +662,7 @@ pub async fn write_page(root: &Path, rel: &str, content: &str, if_match: Option<
             return Err(MemoryError::PreconditionFailed("Target file was modified before commit.".into()));
         }
     }
-    write_atomic(&target, raw)?;
+    write_atomic(&target, content)?;
     let (fm, _) = parse_frontmatter(content);
     Ok((Page { path: rel.replace('\\', "/"), content: content.into(), frontmatter: fm, etag: compute_etag(raw) }, false))
 }

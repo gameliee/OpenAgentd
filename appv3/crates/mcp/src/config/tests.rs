@@ -129,12 +129,29 @@ fn roundtrip_and_errors() {
     save_config_to(&c, &p).unwrap();
     let text = std::fs::read_to_string(&p).unwrap();
     assert!(text.contains("\"A\": \"\\u00e9\""), "{text}");
-    assert!(text.starts_with("{\n  \"servers\": {\n    \"fs\": {\n      \"args\": [\n        \"-y\"\n      ],"), "{text}");
+    assert!(text.starts_with("{\n  \"schema_version\": 1,\n  \"servers\": {\n    \"fs\": {\n      \"args\": [\n        \"-y\"\n      ],"), "{text}");
     assert_eq!(load_config_from(&p).unwrap(), c);
     std::fs::write(&p, r#"{"servers":{"1bad":{"command":"x"}}}"#).unwrap();
     assert!(load_config_from(&p).unwrap_err().starts_with("Invalid MCP server name '1bad'"));
     std::fs::write(&p, r#"{"servers":{"a":{"command":""}}}"#).unwrap();
     assert!(load_config_from(&p).unwrap_err().contains("String should have at least 1 character"));
+}
+
+/// A new name may not end in a newline; a file that older versions wrote
+/// with one still loads and saves.
+#[test]
+fn a_trailing_newline_is_refused_for_a_new_name_and_kept_in_a_stored_file() {
+    assert!(validate_server_name("docs\n").unwrap_err().starts_with("Invalid MCP server name 'docs\\n'"));
+    assert!(crate::admin::parse_entry("docs\n", &json!({"command": "x"})).is_err());
+    let d = tempfile::tempdir().unwrap();
+    let p = d.path().join("mcp.json");
+    std::fs::write(&p, r#"{"servers":{"docs\n":{"command":"x"},"web":{"command":"y"}}}"#).unwrap();
+    let c = load_config_from(&p).unwrap();
+    assert_eq!(c.servers.keys().collect::<Vec<_>>(), ["docs\n", "web"]);
+    save_config_to(&c, &p).unwrap();
+    assert_eq!(load_config_from(&p).unwrap(), c);
+    std::fs::write(&p, r#"{"servers":{"docs\n\n":{"command":"x"}}}"#).unwrap();
+    assert!(load_config_from(&p).is_err());
 }
 
 #[test]
@@ -197,4 +214,17 @@ fn http_servers_sign_in_unless_their_header_sets_the_credentials() {
     assert!(!server(json!({"url": "https://x", "headers": {"authorization": "Bearer ${TOKEN}"}})).signs_in_with_oauth());
     assert!(server(json!({"url": "https://x", "headers": {"Authorization": "x"}, "oauth": {}})).signs_in_with_oauth(), "an oauth block wins");
     assert!(!server(json!({"command": "npx"})).signs_in_with_oauth());
+}
+
+#[test]
+fn mcp_json_is_versioned_a_newer_file_is_refused_and_saves_stamp_it() {
+    assert!(parse_config(&json!({"schema_version": 1, "servers": {}})).is_ok());
+    assert!(parse_config(&json!({"servers": {}})).is_ok(), "no version is version 1");
+    let err = parse_config(&json!({"schema_version": 2, "servers": {}})).unwrap_err();
+    assert!(err.contains("mcp.json was written by a newer OpenAgentd"), "{err}");
+    let d = tempfile::tempdir().unwrap();
+    let p = d.path().join("mcp.json");
+    save_config_to(&cfg(json!({"servers": {"a": {"command": "x"}}})), &p).unwrap();
+    let saved: Value = serde_json::from_str(&std::fs::read_to_string(&p).unwrap()).unwrap();
+    assert_eq!(saved["schema_version"], json!(1));
 }

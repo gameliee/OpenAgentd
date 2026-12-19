@@ -1,14 +1,10 @@
-//! Functional tool plugins over JS/TS plugin files (`appv3-jsplugin`).
+//! Tool hooks and tools from plugin bundles (`appv3-jsplugin`).
 //!
-//! A `*.ts` / `*.js` file in `settings.plugins_dirs` whose `plugin()` factory
-//! returns hooks is a tool plugin. Plugins wrap only the tool executor:
-//! `tool.before` may mutate the call's JSON args (re-serialised before
-//! dispatch), `tool.after` may rewrite the result string. Order matches v2:
-//! files sorted by name, the first file is the outermost wrapper.
-//!
-//! A plugin bundle's code (plugin API v2) adds the same hooks from its
-//! default export's `hooks`, after the single-file plugins' ([`ToolHooks`]),
-//! and tools the `mcp` tool finds and calls ([`bundle_tools`]).
+//! A plugin bundle's default export's `hooks` wrap the tool executor
+//! ([`ToolHooks`]): `tool.before` may mutate the call's JSON args
+//! (re-serialised before dispatch), `tool.after` may rewrite the result
+//! string. Bundles wrap in the order they were added, the first outermost.
+//! Its `tools` are what the `mcp` tool finds and calls ([`bundle_tools`]).
 
 use appv3_plugin_host::{CallResult, LoadedPlugin, Mode, PluginError, Target, ToolCtx};
 use appv3_providers::{ContentBlock, ToolCall};
@@ -16,7 +12,7 @@ use appv3_tools::{ToolContext, ToolError, ToolOutput, ToolResult};
 use async_trait::async_trait;
 use serde_json::{json, Map, Value};
 use std::collections::HashMap;
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Mutex};
 
 pub struct PluginCtx<'a> {
     pub tool: &'a str,
@@ -43,6 +39,36 @@ pub struct TurnStoppingCtx<'a> {
     pub agent_name: &'a str,
     pub response_text: &'a str,
     pub continuation: usize,
+}
+
+/// Context passed to a plugin's `turn.completed(ctx)` hook once a turn has
+/// closed, whether it answered, failed or was stopped.
+pub struct TurnCompletedCtx<'a> {
+    pub session_id: Option<&'a str>,
+    pub run_id: &'a str,
+    pub workspace: Option<&'a str>,
+    pub agent_name: &'a str,
+    /// How the turn closed, as on `session_turn_completed`.
+    pub status: TurnCompletedStatus,
+    pub response_text: &'a str,
+}
+
+/// How a closed turn ended, as `turn.completed` reports it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TurnCompletedStatus {
+    Completed,
+    Error,
+    Stopped,
+}
+
+impl TurnCompletedStatus {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Completed => "completed",
+            Self::Error => "error",
+            Self::Stopped => "stopped",
+        }
+    }
 }
 
 /// Maximum consecutive times plugins may steer a turn to continue via `turn.stopping`.
@@ -83,6 +109,9 @@ pub trait ToolPlugin: Send + Sync {
     fn has_turn_stopping(&self) -> bool {
         false
     }
+    fn has_turn_completed(&self) -> bool {
+        false
+    }
     /// `applies_to(agent_name, role)`.
     fn applies_to(&self, _agent_name: &str) -> bool {
         true
@@ -103,26 +132,30 @@ pub trait ToolPlugin: Send + Sync {
     async fn turn_stopping(&self, _ctx: &TurnStoppingCtx<'_>) -> Result<Option<String>, String> {
         Ok(None)
     }
+    /// `turn.completed(ctx)`: an observer of a closed turn. Errors are
+    /// logged; they cannot change the turn's outcome.
+    async fn turn_completed(&self, _ctx: &TurnCompletedCtx<'_>) -> Result<(), String> {
+        Ok(())
+    }
 }
 
 pub type ToolPluginRef = Arc<dyn ToolPlugin>;
 
-/// v2 never sets a role for plugin filtering, so `applies_to` always sees
+/// No role is set for plugin filtering, so `applies_to` always sees
 /// `current_role()`'s default.
 const DEFAULT_ROLE: &str = "agent";
 
-/// A JS/TS file's tool hooks: the object returned by its `plugin()` factory
-/// (v2's functional contract: `{"tool.before", "tool.after", "applies_to"}`),
-/// or a plugin bundle's `hooks`.
+/// A plugin bundle's tool hooks: its default export's `hooks` object.
 pub struct JsToolPlugin {
     js: Arc<dyn LoadedPlugin>,
     id: String,
-    /// The hooks object: kept from the factory call, or the bundle's export.
+    /// The hooks object (`default.hooks`).
     hooks: Target,
     before: bool,
     after: bool,
     turn_context: bool,
     turn_stopping: bool,
+    turn_completed: bool,
     applies_to: bool,
     applies_cache: Mutex<HashMap<String, bool>>,
 }
@@ -131,6 +164,7 @@ const EVENT_BEFORE: &str = "tool.before";
 const EVENT_AFTER: &str = "tool.after";
 const EVENT_TURN_CONTEXT: &str = "turn.context";
 const EVENT_TURN_STOPPING: &str = "turn.stopping";
+const EVENT_TURN_COMPLETED: &str = "turn.completed";
 /// Longest a `tool.before` / `tool.after` hook may take. The plugin watchdog
 /// stops busy JavaScript; this bounds a hook awaiting something that never
 /// settles (an unbounded `fetch`), which would otherwise stall the tool call.
@@ -145,43 +179,6 @@ async fn hook_call(event: &str, call: impl std::future::Future<Output = Result<C
 }
 
 impl JsToolPlugin {
-    fn load(js: &Arc<dyn LoadedPlugin>) -> Result<Option<Self>, String> {
-        let d = js.describe();
-        // Provider plugins share the directory but are loaded by the provider registry.
-        if d.get("provider").is_some() || d.get("providerInvalid").is_some() {
-            return Ok(None);
-        }
-        let Some(factory) = d.get("pluginFactory").and_then(|f| f.as_str()) else {
-            return Err(format!("{} exposes no recognised plugin contract (expected `export async function plugin()`)", js.file_name()));
-        };
-        let r = js.call_blocking(&Target::export(""), factory, &[], Mode::Keep).map_err(|e| e.message)?;
-        let handle = r.handle.ok_or_else(|| format!("plugin() in {} must return an object", js.file_name()))?;
-        let mut unknown: Vec<String> =
-            r.value.as_object().map(|o| o.keys().filter(|k| ![EVENT_BEFORE, EVENT_AFTER, "applies_to"].contains(&k.as_str())).cloned().collect()).unwrap_or_default();
-        unknown.extend(r.methods.iter().filter(|k| ![EVENT_BEFORE, EVENT_AFTER, "applies_to"].contains(&k.as_str())).cloned());
-        unknown.sort();
-        unknown.dedup();
-        if !unknown.is_empty() {
-            tracing::warn!("plugin_unknown_events plugin={} events={:?}", js.stem(), unknown);
-        }
-        if r.value.get("applies_to").is_some_and(|v| !v.is_null()) {
-            js.release(handle);
-            return Err(format!("applies_to in {} must be callable", js.file_name()));
-        }
-        let has = |m: &str| r.methods.iter().any(|x| x == m);
-        Ok(Some(Self {
-            js: js.clone(),
-            id: js.stem().to_string(),
-            hooks: Target::Handle(handle),
-            before: has(EVENT_BEFORE),
-            after: has(EVENT_AFTER),
-            turn_context: false,
-            turn_stopping: false,
-            applies_to: has("applies_to"),
-            applies_cache: Mutex::default(),
-        }))
-    }
-
     /// A plugin bundle's hooks (its default export's `hooks` object), or
     /// `None` when it has no recognised lifecycle hook.
     pub fn from_bundle(js: &Arc<dyn LoadedPlugin>, plugin: &str) -> Result<Option<Self>, String> {
@@ -191,7 +188,7 @@ impl JsToolPlugin {
         }
         let Some(names) = default.and_then(|d| d.get("hooks")).and_then(Value::as_array) else { return Ok(None) };
         let has = |m: &str| names.iter().any(|n| n == m);
-        if !has(EVENT_BEFORE) && !has(EVENT_AFTER) && !has(EVENT_TURN_CONTEXT) && !has(EVENT_TURN_STOPPING) {
+        if !has(EVENT_BEFORE) && !has(EVENT_AFTER) && !has(EVENT_TURN_CONTEXT) && !has(EVENT_TURN_STOPPING) && !has(EVENT_TURN_COMPLETED) {
             return Ok(None);
         }
         Ok(Some(Self {
@@ -202,6 +199,7 @@ impl JsToolPlugin {
             after: has(EVENT_AFTER),
             turn_context: has(EVENT_TURN_CONTEXT),
             turn_stopping: has(EVENT_TURN_STOPPING),
+            turn_completed: has(EVENT_TURN_COMPLETED),
             applies_to: has("applies_to"),
             applies_cache: Mutex::default(),
         }))
@@ -237,6 +235,9 @@ impl ToolPlugin for JsToolPlugin {
     }
     fn has_turn_stopping(&self) -> bool {
         self.turn_stopping
+    }
+    fn has_turn_completed(&self) -> bool {
+        self.turn_completed
     }
     fn applies_to(&self, agent_name: &str) -> bool {
         if !self.applies_to {
@@ -295,7 +296,7 @@ impl ToolPlugin for JsToolPlugin {
         let r = hook_call(EVENT_AFTER, self.js.call(&self.hooks, EVENT_AFTER, &[Value::Object(input), json!({"output": output.clone()})], Mode::Args)).await?;
         match r.args.as_ref().and_then(|a| a.get(1)).and_then(|o| o.get("output")) {
             Some(Value::String(s)) => *output = s.clone(),
-            Some(other) => *output = crate::pystr::py_str(other),
+            Some(other) => *output = appv3_core::pyjson::py_str(other),
             None => return Err("'output'".into()),
         }
         Ok(())
@@ -328,31 +329,18 @@ impl ToolPlugin for JsToolPlugin {
         }
         Ok(None)
     }
-}
-
-fn load() -> Vec<ToolPluginRef> {
-    let mut out: Vec<ToolPluginRef> = vec![];
-    for js in appv3_jsplugin::plugins() {
-        let loaded: Arc<dyn LoadedPlugin> = js.clone();
-        match JsToolPlugin::load(&loaded) {
-            Ok(Some(p)) => {
-                tracing::info!("plugin_loaded file={}", js.file_name);
-                out.push(Arc::new(p));
-            }
-            Ok(None) => {}
-            Err(e) => {
-                tracing::warn!("plugin_load_failed file={} error={}", js.path.display(), e);
-                appv3_plugin_host::report_problem(&js.path, e);
-            }
-        }
+    async fn turn_completed(&self, ctx: &TurnCompletedCtx<'_>) -> Result<(), String> {
+        let arg = json!({
+            "sessionId": ctx.session_id,
+            "runId": ctx.run_id,
+            "workspace": ctx.workspace,
+            "agentName": ctx.agent_name,
+            "status": ctx.status.as_str(),
+            "responseText": ctx.response_text,
+        });
+        hook_call(EVENT_TURN_COMPLETED, self.js.call(&self.hooks, EVENT_TURN_COMPLETED, &[arg], Mode::Value)).await?;
+        Ok(())
     }
-    out
-}
-
-/// Process-wide plugin list (v2 caches per agent; `applies_to` is cached per agent name).
-pub fn tool_plugins() -> &'static Vec<ToolPluginRef> {
-    static P: OnceLock<Vec<ToolPluginRef>> = OnceLock::new();
-    P.get_or_init(load)
 }
 
 /// Tool hooks a running plugin bundle adds: a kernel contribution of its module.
@@ -404,6 +392,19 @@ pub async fn check_turn_stopping(ctx: &TurnStoppingCtx<'_>) -> Option<String> {
         }
     }
     None
+}
+
+/// Tell every running plugin that observes `turn.completed` that a turn
+/// closed. Failures are logged and never change the turn's outcome.
+pub async fn notify_turn_completed(ctx: &TurnCompletedCtx<'_>) {
+    for p in bundle_tool_hooks() {
+        if !p.has_turn_completed() || !p.applies_to(ctx.agent_name) {
+            continue;
+        }
+        if let Err(e) = p.turn_completed(ctx).await {
+            tracing::warn!("plugin_turn_completed_failed plugin={} error={}", p.id(), e);
+        }
+    }
 }
 
 /// What runs an [`ExtraTool`].

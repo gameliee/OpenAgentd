@@ -26,7 +26,7 @@ pub fn slugify(text: &str) -> String {
 }
 
 fn slug_ok(s: &str) -> bool {
-    static RE: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| regex::Regex::new(r"^[a-z0-9][a-z0-9._-]{0,99}").unwrap());
+    static RE: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| regex::Regex::new(r"^[a-z0-9][a-z0-9._-]{0,99}$").unwrap());
     RE.is_match(s)
 }
 
@@ -83,6 +83,16 @@ fn schedule_fields_check(st: &str, at: bool, every: bool, cron_expr: Option<&str
     Ok(())
 }
 
+fn validate_interval(seconds: Option<i64>, errors: &mut Vec<(String, String)>) {
+    if let Some(s) = seconds {
+        if s <= 0 {
+            errors.push(("every_seconds".into(), "Input should be greater than 0".into()));
+        } else if next_fire("every", None, Some(s), None, "UTC", None, 0).is_none() {
+            errors.push(("every_seconds".into(), "Interval exceeds the supported date range".into()));
+        }
+    }
+}
+
 impl TaskCreate {
     /// Field constraints + `_validate_schedule`. Returns `(loc, msg)` pairs.
     pub fn validate(&mut self) -> Result<(), Vec<(String, String)>> {
@@ -90,9 +100,7 @@ impl TaskCreate {
         if self.workspace.is_empty() {
             errs.push(("workspace".into(), "String should have at least 1 character".into()));
         }
-        if matches!(self.every_seconds, Some(s) if s <= 0) {
-            errs.push(("every_seconds".into(), "Input should be greater than 0".into()));
-        }
+        validate_interval(self.every_seconds, &mut errs);
         if matches!(self.max_runs, Some(s) if s <= 0) {
             errs.push(("max_runs".into(), "Input should be greater than 0".into()));
         }
@@ -155,9 +163,7 @@ impl TaskUpdate {
         if matches!(&self.workspace, Some(w) if w.is_empty()) {
             errs.push(("workspace".into(), "String should have at least 1 character".into()));
         }
-        if matches!(self.every_seconds, Some(s) if s <= 0) {
-            errs.push(("every_seconds".into(), "Input should be greater than 0".into()));
-        }
+        validate_interval(self.every_seconds, &mut errs);
         if matches!(self.max_runs, Some(s) if s <= 0) {
             errs.push(("max_runs".into(), "Input should be greater than 0".into()));
         }
@@ -413,7 +419,7 @@ impl TaskScheduler {
                 let me = self.clone();
                 let tc = t.clone();
                 let missed = FireKind::Missed(dt(&t.at_datetime).unwrap_or(now));
-                self.spawn_fire(&t.id, async move { me.fire_task(tc, Some(v), missed).await });
+                self.spawn_fire(&t.id, async move { me.fire_task(tc, v, missed).await });
             } else {
                 self.start_timer(t.clone());
             }
@@ -425,7 +431,7 @@ impl TaskScheduler {
     async fn fire_overdue_and_restart(self: Arc<Self>, task: ScheduledTask, v: u64) {
         let slug = task.slug.clone();
         let missed = FireKind::Missed(dt(&task.next_fire_at).unwrap_or_else(Utc::now));
-        self.clone().fire_task(task, Some(v), missed).await;
+        self.clone().fire_task(task, v, missed).await;
         if let Ok(Some(fresh)) = db::get_task_by_slug(&self.pool, &slug).await {
             if fresh.enabled && fresh.schedule_type != "at" {
                 self.start_timer(fresh);
@@ -445,8 +451,10 @@ impl TaskScheduler {
         tracing::info!("scheduler_stopped");
     }
 
-    async fn persist(&self, t: &ScheduledTask) -> anyhow::Result<ScheduledTask> {
-        db::save_task(&self.pool, t).await
+    /// Save `t`, whose status the machine moved from `from` (the status it
+    /// was read in). Refused when the stored status moved meanwhile.
+    async fn persist(&self, t: &ScheduledTask, from: &str) -> anyhow::Result<ScheduledTask> {
+        db::save_task(&self.pool, t, from).await?.ok_or_else(|| anyhow::anyhow!("The task changed while it was being saved; read it again."))
     }
 
     /// `add`.
@@ -552,10 +560,11 @@ impl TaskScheduler {
         self.invalidate_fire(&task.id);
         self.cancel_timer(&task.slug);
         // The runs are used up by count only: a stored "completed" stays completed.
+        let from = task.status.clone();
         let edit = TaskEvent::Edit { enabled, used_up: used_up(&task) };
         let state = transition(&mut task, edit)?;
         task.next_fire_at = if state == TaskState::Completed { None } else { nf(&task, None) };
-        let t = self.persist(&task).await?;
+        let t = self.persist(&task, &from).await?;
         if t.enabled {
             self.start_timer(t.clone());
         }
@@ -580,18 +589,20 @@ impl TaskScheduler {
         let mut t = self.get_task(slug).await?.ok_or_else(|| anyhow::anyhow!("No row was found when one was required"))?;
         self.invalidate_fire(&t.id);
         self.cancel_timer(slug);
+        let from = t.status.clone();
         transition(&mut t, TaskEvent::Pause)?;
-        self.persist(&t).await
+        self.persist(&t, &from).await
     }
 
     pub async fn resume(self: &Arc<Self>, slug: &str) -> anyhow::Result<ScheduledTask> {
         let _g = self.state_lock.lock().await;
         let mut t = self.get_task(slug).await?.ok_or_else(|| anyhow::anyhow!("No row was found when one was required"))?;
         self.invalidate_fire(&t.id);
+        let from = t.status.clone();
         let resume = TaskEvent::Resume { used_up: used_up(&t) };
         let state = transition(&mut t, resume)?;
         t.next_fire_at = if state == TaskState::Completed { None } else { nf(&t, None) };
-        let t = self.persist(&t).await?;
+        let t = self.persist(&t, &from).await?;
         if t.enabled {
             self.start_timer(t.clone());
         }
@@ -601,22 +612,23 @@ impl TaskScheduler {
     pub async fn trigger(self: &Arc<Self>, slug: &str) -> anyhow::Result<()> {
         let _g = self.state_lock.lock().await;
         let mut t = self.get_task(slug).await?.ok_or_else(|| anyhow::anyhow!("No row was found when one was required"))?;
+        let from = t.status.clone();
         if exhausted(&t) {
             transition(&mut t, TaskEvent::Resume { used_up: true })?;
             t.next_fire_at = None;
-            self.persist(&t).await?;
+            self.persist(&t, &from).await?;
             return Ok(());
         }
         if !TaskState::of(&t).enabled() {
             transition(&mut t, TaskEvent::RunNow)?;
             t.next_fire_at = nf(&t, None);
-            t = self.persist(&t).await?;
+            t = self.persist(&t, &from).await?;
             self.start_timer(t.clone());
         }
         let v = self.version(&t.id);
         let me = self.clone();
         let id = t.id.clone();
-        self.spawn_fire(&id, async move { me.fire_task(t, Some(v), FireKind::RunNow).await });
+        self.spawn_fire(&id, async move { me.fire_task(t, v, FireKind::RunNow).await });
         Ok(())
     }
 
@@ -628,7 +640,7 @@ impl TaskScheduler {
         db::get_task_by_slug(&self.pool, slug).await
     }
 
-    fn spawn_fire<F>(self: &Arc<Self>, id: &str, fut: F)
+    fn spawn_fire<F>(self: &Arc<Self>, id: &str, fut: F) -> tokio::task::JoinHandle<()>
     where
         F: std::future::Future<Output = ()> + Send + 'static,
     {
@@ -638,7 +650,7 @@ impl TaskScheduler {
         tokio::spawn(async move {
             fut.await;
             me.st.lock().unwrap().dispatch.dequeue(&id);
-        });
+        })
     }
 
     fn invalidate_fire(&self, id: &str) {
@@ -649,8 +661,9 @@ impl TaskScheduler {
         self.cancel_timer(&task.slug);
         let me = self.clone();
         let slug = task.slug.clone();
+        let mut st = self.st.lock().unwrap();
         let h = tokio::spawn(async move { me.timer_loop(task).await });
-        self.st.lock().unwrap().timers.insert(slug, h);
+        st.timers.insert(slug, h);
     }
 
     fn cancel_timer(&self, slug: &str) {
@@ -659,13 +672,25 @@ impl TaskScheduler {
         }
     }
 
+    fn spawn_slot(self: &Arc<Self>, task: ScheduledTask, slot: DateTime<Utc>) -> tokio::task::JoinHandle<()> {
+        let me = self.clone();
+        let id = task.id.clone();
+        let version = self.version(&id);
+        self.spawn_fire(&id, async move { me.fire_task(task, version, FireKind::Slot(slot)).await })
+    }
+
     async fn timer_loop(self: Arc<Self>, mut task: ScheduledTask) {
         while let Some(nxt) = next_fire(&task.schedule_type, task.cron_expression.as_deref(), task.every_seconds, dt(&task.at_datetime), &task.timezone, None, task.run_count) {
             wait_until(nxt, Utc::now).await;
-            // Firing runs detached so aborting the timer never cancels a dispatch mid-way.
-            let me = self.clone();
-            let t = task.clone();
-            let _ = tokio::spawn(async move { me.fire_task(t, None, FireKind::Slot(nxt)).await }).await;
+            // Register the detached slot before an edit can invalidate its version.
+            let fire = {
+                let _g = self.state_lock.lock().await;
+                if !self.st.lock().unwrap().timers.get(&task.slug).is_some_and(|h| h.id() == tokio::task::id()) {
+                    return;
+                }
+                self.spawn_slot(task.clone(), nxt)
+            };
+            let _ = fire.await;
             let fresh = match db::get_task_by_slug(&self.pool, &task.slug).await {
                 Ok(Some(f)) => f,
                 _ => break,
@@ -675,10 +700,13 @@ impl TaskScheduler {
                 break;
             }
         }
-        self.st.lock().unwrap().timers.remove(&task.slug);
+        let mut st = self.st.lock().unwrap();
+        if st.timers.get(&task.slug).is_some_and(|h| h.id() == tokio::task::id()) {
+            st.timers.remove(&task.slug);
+        }
     }
 
-    async fn fire_task(self: Arc<Self>, task: ScheduledTask, v: Option<u64>, kind: FireKind) {
+    async fn fire_task(self: Arc<Self>, task: ScheduledTask, v: u64, kind: FireKind) {
         // Superseded, or another fire of this task is running: nothing to do.
         let Some(v) = self.st.lock().unwrap().dispatch.begin(&task.id, v) else {
             return;
@@ -705,9 +733,10 @@ impl TaskScheduler {
         let _g = self.state_lock.lock().await;
         if let Ok(Some(mut t)) = db::get_task(&self.pool, &task.id).await {
             if TaskState::of(&t).enabled() && self.version(&task.id) == v {
+                let from = t.status.clone();
                 let _ = transition(&mut t, TaskEvent::Skip);
                 t.next_fire_at = nf(&t, Some(Utc::now()));
-                let _ = self.persist(&t).await;
+                let _ = self.persist(&t, &from).await;
             }
         }
     }
@@ -728,7 +757,7 @@ impl TaskScheduler {
                     let before = t.clone();
                     let _ = transition(&mut t, TaskEvent::Fire);
                     t.last_run_at = Some(codec::dt_db(&now));
-                    let _ = self.persist(&t).await;
+                    let _ = self.persist(&t, &before.status).await;
                     before
                 }
                 _ => return,
@@ -760,7 +789,7 @@ impl TaskScheduler {
             // first (and this run skips), and one sent after waits and
             // queues behind this run, so the session never runs two turns.
             let _sending = agent.user_message_lock.lock().await;
-            if !fresh && agent.has_active_user_turn() {
+            if !fresh && agent.is_busy() {
                 self.reschedule_without_firing(task, v).await;
                 tracing::info!("scheduler_skip_active_session task_slug={} name={} session_id={:?}", task.slug, task.name, resolved_sid);
                 return Ok(FireOutcome::Skipped(SkipReason::ActiveTurn));
@@ -814,8 +843,9 @@ impl TaskScheduler {
         let Ok(Some(mut t)) = db::get_task(&self.pool, &task.id).await else {
             return;
         };
+        let from = t.status.clone();
         record_run(&mut t, error.clone(), Utc::now());
-        let _ = self.persist(&t).await;
+        let _ = self.persist(&t, &from).await;
         tracing::info!("scheduler_fired task_slug={} name={} run_count={} error={:?}", task.slug, task.name, task.run_count + 1, error);
     }
 }

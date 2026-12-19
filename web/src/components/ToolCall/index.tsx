@@ -26,6 +26,7 @@ import { FileText, GitBranch } from 'lucide-react'
 import { previewsAvailable } from '@/api/preview'
 import { APP_EVENTS, dispatchAppEvent } from '@/lib/app-events'
 import { ToolResult } from '../ToolResult'
+import { tryParseJSON } from '../ToolResult/GenericResult'
 import type { ChatMenuItem } from '../ChatContextMenu'
 import { FileRefContext } from '../FileRefLink'
 import { useOpenCommand, useRunningCommand } from '../AgentView/open-command-context'
@@ -38,6 +39,7 @@ import { PINNED_HEADER, useCloseInPlace } from '@/hooks/useStickyFold'
 import { cn } from '@/lib/utils'
 import { Collapsible } from '@/components/ui/collapsible'
 import { getToolDisplay } from './display'
+import { webHalf } from './displayArgs'
 import { ShellCommand } from './ShellCommand'
 import { CommandOutput } from './CommandOutput'
 import { DiffView } from './DiffView'
@@ -102,15 +104,6 @@ interface ToolCallProps {
   startedAt?: number
   /** Needed by ``ask_human`` to match the call against the open question. */
   toolCallId?: string
-}
-
-
-function tryParseJSON(raw: string): unknown | null {
-  try {
-    return JSON.parse(raw)
-  } catch {
-    return null
-  }
 }
 
 function parseJsonStrings(val: unknown): unknown {
@@ -219,6 +212,8 @@ export const ToolCall = memo(function ToolCall({ name, args, done, liveOutput, r
   // lifetime of a running tool call just to redraw the duration label.
   const { header, headerTitle, fullTarget, language, suppressResult } =
     useMemo(() => getToolDisplay(name, args), [name, args])
+  // `web` shows its result as a search's hits or a fetched page, by its arguments.
+  const resultTool = name === 'web' ? webHalf(args) : name
   // The details show the full arguments, once here.
   const { formattedArgs } = useMemo(
     () => (fullArgs === undefined ? { formattedArgs: null } : getToolDisplay(name, fullArgs)),
@@ -652,7 +647,7 @@ export const ToolCall = memo(function ToolCall({ name, args, done, liveOutput, r
                   )}
                   {shownResult && !isShellTerminal && (
                     isScheduleTaskList ? (
-                      <ToolResult toolName={name} result={shownResult} />
+                      <ToolResult toolName={resultTool} result={shownResult} />
                     ) : (
                       <div>
                         <SectionHeader
@@ -663,7 +658,7 @@ export const ToolCall = memo(function ToolCall({ name, args, done, liveOutput, r
                           action={resultCopyButton}
                         />
                         <div className="bg-(--bg-input) px-3 py-2.5 text-xs leading-relaxed text-(--color-text)">
-                          <ToolResult toolName={name} result={shownResult} />
+                          <ToolResult toolName={resultTool} result={shownResult} />
                         </div>
                       </div>
                     )

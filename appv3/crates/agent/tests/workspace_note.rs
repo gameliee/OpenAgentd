@@ -48,11 +48,23 @@ async fn notes(pool: &appv3_db::DbPool, sid: &str) -> Vec<String> {
     rows.into_iter().filter(|r| r.extra_json().is_some_and(|e| e.get(WORKSPACE_NOTE_KEY).is_some())).filter_map(|r| r.content).collect()
 }
 
-/// Everything in the session's model window but its `<current_date>` and
-/// `<available_skills>` notes (tested on their own), oldest first.
+/// Everything in the session's model window but its `<current_date>`,
+/// `<available_skills>`, `<workspace_files>` and `<attribution>` notes
+/// (tested on their own), oldest first.
 async fn window(pool: &appv3_db::DbPool, sid: &str) -> Vec<String> {
-    let other_note = |r: &appv3_db::SessionMessage| common::is_date_note(r) || r.extra_json().is_some_and(|e| e.get(appv3_db::SKILLS_NOTE_KEY).is_some());
-    appv3_db::llm_window_rows(pool, sid, true).await.unwrap().into_iter().filter(|r| !other_note(r)).filter_map(|r| r.content).collect()
+    appv3_db::llm_window_rows(pool, sid, true)
+        .await
+        .unwrap()
+        .into_iter()
+        .filter(|r| !common::is_context_note(r) || r.extra_json().is_some_and(|e| e.get(WORKSPACE_NOTE_KEY).is_some()))
+        .filter_map(|r| r.content)
+        .collect()
+}
+
+/// The session's `<workspace_files>` notes, oldest first.
+async fn files(pool: &appv3_db::DbPool, sid: &str) -> Vec<String> {
+    let rows = appv3_db::llm_window_rows(pool, sid, true).await.unwrap();
+    rows.into_iter().filter(|r| r.extra_json().is_some_and(|e| e.get(appv3_db::WORKSPACE_FILES_KEY).is_some())).filter_map(|r| r.content).collect()
 }
 
 /// The note holding a project's root `AGENTS.md`.
@@ -99,16 +111,19 @@ async fn team() -> Team {
     Team { _tmp: tmp, pool, lead, app, worktree, other, chat }
 }
 
-/// S1, S2: a lead is given its project's `AGENTS.md` after the
-/// `<workspace>` note; in Chat, none.
+/// S1, S2: a lead is given its project's `AGENTS.md` and files after the
+/// `<workspace>` note; in Chat, neither.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_lead_gets_its_projects_instructions_and_chat_gets_none() {
     let t = team().await;
     assert_eq!(window(&t.pool, &t.lead).await, [first_note(&t.app, false), rules("App rule.", false), "map the code".into()]);
+    let listed = files(&t.pool, &t.lead).await;
+    assert!(listed.len() == 1 && listed[0].contains("\nAGENTS.md\nREADME.md\n"), "{listed:?}");
 
     let chat = session(&t.pool, &t.chat).await;
     workspace_note::transition(&t.pool, &chat, AnnounceEvent::sync(&t.chat)).await.unwrap();
     assert_eq!(window(&t.pool, &chat).await, [first_note(&t.chat, true)]);
+    assert!(files(&t.pool, &chat).await.is_empty());
 }
 
 /// S4, S5, S11: in the sender's checkout a fork starts with the sender's
@@ -120,14 +135,14 @@ async fn copies_in_the_same_checkout_hold_the_instructions_once() {
     let t = team().await;
     let lead_window = window(&t.pool, &t.lead).await;
 
-    let (fork, _) = engine::create_session(&t.pool, &t.lead, &t.app, false, true, false).await.unwrap();
+    let (fork, _, _) = engine::create_session(&t.pool, &t.lead, &t.app, false, true, None).await.unwrap();
     assert_eq!(window(&t.pool, &fork).await, lead_window, "a fork is its sender's conversation, nothing added");
-    let (fresh, _) = engine::create_session(&t.pool, &t.lead, &t.app, false, false, false).await.unwrap();
+    let (fresh, _, _) = engine::create_session(&t.pool, &t.lead, &t.app, false, false, None).await.unwrap();
     assert_eq!(window(&t.pool, &fresh).await, [first_note(&t.app, false), rules("App rule.", false)]);
 
-    let (nested_fork, _) = engine::create_session(&t.pool, &fork, &t.app, false, true, false).await.unwrap();
+    let (nested_fork, _, _) = engine::create_session(&t.pool, &fork, &t.app, false, true, None).await.unwrap();
     assert_eq!(window(&t.pool, &nested_fork).await, lead_window, "a fork of a fork");
-    let (nested_fresh, _) = engine::create_session(&t.pool, &fork, &t.app, false, false, false).await.unwrap();
+    let (nested_fresh, _, _) = engine::create_session(&t.pool, &fork, &t.app, false, false, None).await.unwrap();
     assert_eq!(window(&t.pool, &nested_fresh).await, [first_note(&t.app, false), rules("App rule.", false)]);
 }
 
@@ -138,10 +153,10 @@ async fn copies_in_the_same_checkout_hold_the_instructions_once() {
 async fn copies_on_a_worktree_read_their_own_checkout_or_keep_the_inherited_rules() {
     let t = team().await;
 
-    let (fresh, _) = engine::create_session(&t.pool, &t.lead, &t.worktree, false, false, false).await.unwrap();
+    let (fresh, _, _) = engine::create_session(&t.pool, &t.lead, &t.worktree, false, false, None).await.unwrap();
     assert_eq!(window(&t.pool, &fresh).await, [first_note(&t.worktree, false), rules("Branch rule.", false)]);
 
-    let (fork, _) = engine::create_session(&t.pool, &t.lead, &t.worktree, false, true, false).await.unwrap();
+    let (fork, _, _) = engine::create_session(&t.pool, &t.lead, &t.worktree, false, true, None).await.unwrap();
     assert_eq!(window(&t.pool, &fork).await, [first_note(&t.app, false), rules("App rule.", false), "map the code".into(), moved_note(&t.app, &t.worktree, true, false)]);
 }
 
@@ -151,10 +166,10 @@ async fn copies_on_a_worktree_read_their_own_checkout_or_keep_the_inherited_rule
 async fn copies_in_another_repository_get_its_instructions() {
     let t = team().await;
 
-    let (fresh, _) = engine::create_session(&t.pool, &t.lead, &t.other, false, false, false).await.unwrap();
+    let (fresh, _, _) = engine::create_session(&t.pool, &t.lead, &t.other, false, false, None).await.unwrap();
     assert_eq!(window(&t.pool, &fresh).await, [first_note(&t.other, false), rules("Other rule.", false)]);
 
-    let (fork, _) = engine::create_session(&t.pool, &t.lead, &t.other, false, true, false).await.unwrap();
+    let (fork, _, _) = engine::create_session(&t.pool, &t.lead, &t.other, false, true, None).await.unwrap();
     assert_eq!(
         window(&t.pool, &fork).await,
         [first_note(&t.app, false), rules("App rule.", false), "map the code".into(), moved_note(&t.app, &t.other, false, false), rules("Other rule.", true)]
@@ -166,10 +181,10 @@ async fn copies_in_another_repository_get_its_instructions() {
 async fn copies_in_chat_get_no_project_instructions() {
     let t = team().await;
 
-    let (fresh, _) = engine::create_session(&t.pool, &t.lead, &t.chat, false, false, false).await.unwrap();
+    let (fresh, _, _) = engine::create_session(&t.pool, &t.lead, &t.chat, false, false, None).await.unwrap();
     assert_eq!(window(&t.pool, &fresh).await, [first_note(&t.chat, true)]);
 
-    let (fork, _) = engine::create_session(&t.pool, &t.lead, &t.chat, false, true, false).await.unwrap();
+    let (fork, _, _) = engine::create_session(&t.pool, &t.lead, &t.chat, false, true, None).await.unwrap();
     assert_eq!(window(&t.pool, &fork).await, [first_note(&t.app, false), rules("App rule.", false), "map the code".into(), moved_note(&t.app, &t.chat, false, true)]);
 }
 
@@ -188,7 +203,7 @@ async fn a_member_on_a_worktree_is_told_its_own_root() {
     let lead = session(&pool, &app).await;
     workspace_note::transition(&pool, &lead, AnnounceEvent::sync(&app)).await.unwrap();
 
-    let (member, _) = engine::create_session(&pool, &lead, &wt_dir, false, false, false).await.unwrap();
+    let (member, _, _) = engine::create_session(&pool, &lead, &wt_dir, false, false, None).await.unwrap();
 
     let notes = notes(&pool, &member).await;
     assert_eq!(notes, [first_note(&wt_dir, false)], "one note, naming the member's own checkout");
@@ -211,7 +226,7 @@ async fn a_fork_on_a_worktree_is_told_it_moved_to_another_checkout() {
     workspace_note::transition(&pool, &lead, AnnounceEvent::sync(&app)).await.unwrap();
     appv3_db::save_message(&pool, &lead, appv3_db::NewMessage::user("map the code")).await.unwrap();
 
-    let (fork, _) = engine::create_session(&pool, &lead, &wt_dir, false, true, false).await.unwrap();
+    let (fork, _, _) = engine::create_session(&pool, &lead, &wt_dir, false, true, None).await.unwrap();
 
     let notes = notes(&pool, &fork).await;
     assert_eq!(notes, [first_note(&app, false), moved_note(&app, &wt_dir, true, false)]);
@@ -325,6 +340,7 @@ async fn every_request_extends_the_one_before_even_after_a_move() {
     assert!(tail.starts_with(&moved) && tail.ends_with("three"), "the move is said with the new prompt: {tail}");
     assert_eq!(sent[2].iter().filter(|(role, _)| role != "system").map(|(_, c)| c.matches("<workspace>\n").count()).sum::<usize>(), 2, "one first note, one move");
     let all: String = sent[2].iter().map(|(_, c)| c.as_str()).collect::<Vec<_>>().join("\n");
+    assert_eq!(all.matches("<attribution>\n").count(), 1, "the saved note stays in the shared prefix");
     assert_eq!(all.matches("<project_instructions").count(), 2, "one for each project: {all}");
     assert!(all.contains("First rule.") && !all.contains("First rule, edited."), "an edit mid-session is not sent: {all}");
     assert!(!sent[0][0].1.contains("First rule") && !sent[2][0].1.contains("Second rule"), "neither file is in the system prompt");

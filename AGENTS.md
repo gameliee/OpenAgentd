@@ -30,7 +30,7 @@ tauri-cli 2.
 
 ```bash
 bun install --cwd web --frozen-lockfile
-make run                           # v3 API on :8000
+make run                           # API on :8000
 make dev                           # API + Vite on :5173
 make dev PORT=8001 WEB_PORT=5174   # a second checkout or worktree
 make clean-stale                   # when the disk fills: old appv3/target outputs
@@ -39,7 +39,7 @@ make clean-stale                   # when the disk fills: old appv3/target outpu
 Done means `make verify-changed` passes: `make verify-quick`, then every
 target that covers the paths changed since upstream
 (`python3 scripts/verify_changed.py --list` names them). The targets are
-`make guardrails`, `make verify-v3`, `make verify-web`, `make verify-scripts`,
+`make guardrails`, `make verify-backend`, `make verify-web`, `make verify-scripts`,
 `make verify-docs`, `make verify-version`, `make verify-desktop`,
 `make verify-mobile`, `make verify-shell-core`, `make verify-cloud`,
 `make verify-signing` (macOS; runs when signing or release workflows change), and the
@@ -65,9 +65,13 @@ describes each. Focused commands per surface are in the nested `AGENTS.md`.
   source and rerun its build.
 - Change a release version by hand: the release scripts keep every file in
   step, and `make verify-version` checks them.
-- Stop reading data v2 installs wrote (DB rows, YAML configs and frontmatter,
-  snapshot repos). Wire and on-disk formats may change with the web client in
-  the same commit; name the change in that commit's Impact section.
+- Stop reading data a released build wrote (DB rows, YAML configs and
+  frontmatter, snapshot repos) without a migration. A config file carries
+  `schema_version` (`appv3/crates/core/src/schema_version.rs`) and migrates
+  once on load; keep each migration at least two minor releases (about six
+  months), then drop it with that version. Data only v2 wrote is not
+  supported. Wire and on-disk formats may change with the web client in the
+  same commit; name the change in that commit's Impact section.
 - Put durable behaviour in an axum route handler (`appv3/crates/api/`):
   handlers validate transport and shape responses; the runtime crates own the rest.
 - Ship desktop-only or mobile-only behaviour in `web/` without the existing

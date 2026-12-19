@@ -19,13 +19,15 @@ const P = 'components/settings/pages'
 /** The source files that render each page of the sidebar. */
 const PAGE_SOURCES: Record<TopLevelSection, readonly string[]> = {
   appearance: [`${P}/settings.general.tsx`],
+  keyboard: [`${P}/settings.keyboard.tsx`],
   chat: [`${P}/settings.general.tsx`],
   desktop: [`${P}/settings.desktop.tsx`, 'components/settings/StartupSection.tsx'],
-  models: [`${P}/settings.models.tsx`, 'components/settings/DefaultModelCard.tsx'],
+  models: [`${P}/settings.models.tsx`],
+  agents: [`${P}/settings.agents.tsx`],
   local_servers: [`${P}/settings.local_servers.tsx`, 'components/AppBackendPanel.tsx', 'components/network-access/NetworkAccessCard.tsx', 'components/network-access/DirectSessionsCard.tsx'],
-  account_devices: [`${P}/settings.account_devices.tsx`, `${P}/settings.remote.tsx`, 'components/account/DeviceRows.tsx'],
+  account_devices: [`${P}/settings.account_devices.tsx`, `${P}/settings.remote.tsx`, 'components/account/DeviceRows.tsx', 'components/account/AccountSetup.tsx'],
   about: [`${P}/settings.about.tsx`],
-  tools: [`${P}/settings.tools.tsx`],
+  tools: [`${P}/settings.tools.tsx`, `${P}/code-checks.tsx`],
   web_search: [`${P}/settings.web_search.tsx`, `${P}/web-search/SourceList.tsx`],
   permissions: [`${P}/settings.permissions.tsx`],
   memory: [`${P}/settings.memory.tsx`],

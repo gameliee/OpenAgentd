@@ -7,6 +7,9 @@ use appv3_providers::{AssistantMessage, ChatMessage, ContentBlock, EncryptedReas
 use serde_json::{json, Map, Value};
 use std::collections::HashSet;
 
+mod handoff;
+pub use handoff::ClientSurface;
+
 pub const INTERRUPTED_TOOL_RESULT: &str = "Tool execution was interrupted before a result could be recorded.";
 
 fn meta_from_row(row: &SessionMessage) -> MessageMeta {
@@ -52,7 +55,8 @@ pub fn message_from_row(row: SessionMessage) -> Option<ChatMessage> {
                     items = Some(vec![EncryptedReasoningItem { id, summary, encrypted_content: enc.to_string() }]);
                 }
             }
-            let tool_calls: Option<Vec<ToolCall>> = row.tool_calls_json().and_then(|v| serde_json::from_value::<Vec<ToolCall>>(v).ok());
+            // Read straight from the stored text: a stored value that is not a list of calls reads as none.
+            let tool_calls: Option<Vec<ToolCall>> = row.tool_calls.as_deref().and_then(|raw| serde_json::from_str::<Vec<ToolCall>>(raw).ok());
             ChatMessage::Assistant(AssistantMessage {
                 content: row.content,
                 reasoning_content: row.reasoning_content,
@@ -85,20 +89,19 @@ pub fn deserialize_messages(rows: Vec<SessionMessage>, sanitize_tool_pairs: bool
     let mut bad: HashSet<String> = HashSet::new();
     for msg in result.iter_mut() {
         if let ChatMessage::Assistant(a) = msg {
-            if let Some(tcs) = &a.tool_calls {
-                let clean: Vec<ToolCall> = tcs
-                    .iter()
-                    .filter(|tc| {
-                        let ok = serde_json::from_str::<Value>(&tc.function.arguments).is_ok();
-                        if !ok {
-                            bad.insert(tc.id.clone());
-                        }
-                        ok
-                    })
-                    .cloned()
-                    .collect();
-                if clean.len() != tcs.len() {
-                    a.tool_calls = if clean.is_empty() { None } else { Some(clean) };
+            if let Some(tcs) = &mut a.tool_calls {
+                // Checked without building a value (`IgnoredAny`): every
+                // call of the history passes through here on every turn.
+                let before = tcs.len();
+                tcs.retain(|tc| {
+                    let ok = serde_json::from_str::<serde::de::IgnoredAny>(&tc.function.arguments).is_ok();
+                    if !ok {
+                        bad.insert(tc.id.clone());
+                    }
+                    ok
+                });
+                if tcs.len() != before && tcs.is_empty() {
+                    a.tool_calls = None;
                 }
             }
         }
@@ -197,6 +200,10 @@ fn attachment_hint_parts(message: &str, attachments: &[Value]) -> Vec<ContentBlo
 
 /// `apply_llm_content_overrides`.
 pub fn apply_llm_content_overrides(messages: Vec<ChatMessage>) -> Vec<ChatMessage> {
+    with_handoffs(messages, handoff::Handoff::default())
+}
+
+fn with_handoffs(messages: Vec<ChatMessage>, mut handoff: handoff::Handoff) -> Vec<ChatMessage> {
     let mut out = Vec::with_capacity(messages.len());
     for mut msg in messages {
         if let ChatMessage::User { content, parts, meta } = &mut msg {
@@ -223,7 +230,9 @@ pub fn apply_llm_content_overrides(messages: Vec<ChatMessage>) -> Vec<ChatMessag
                 }
             }
         }
+        let note = handoff.observe(&msg);
         out.push(msg);
+        out.extend(note);
     }
     out
 }
@@ -260,12 +269,6 @@ fn workspace_message_header(extra: &serde_json::Map<String, Value>) -> Option<St
     if let Some(start) = f.get("start").and_then(Value::as_str) {
         let who = match start {
             "fork" => format!("You are a fork of the conversation above: the agent in session {} started you to do one task, the message below, while it goes on with its own work. From here on, work only on that task.", s(f, "session_id")),
-            "read_only" => format!(
-                "You are a read-only agent: the agent in workspace '{}' ({}), session {}, started you to find out what the message below asks. You did not see its conversation, so this message is all you know. You have no tools that edit files; do not change files with shell either: read, run read-only commands, and report what you found.",
-                s(f, "workspace_name"),
-                s(f, "workspace"),
-                s(f, "session_id")
-            ),
             _ => format!(
                 "You are a copy of the agent in workspace '{}' ({}), session {}, started to do one task for it: the message below. You did not see its conversation, so this message is all you know.",
                 s(f, "workspace_name"),
@@ -273,11 +276,8 @@ fn workspace_message_header(extra: &serde_json::Map<String, Value>) -> Option<St
                 s(f, "session_id")
             ),
         };
-        let edits = if start == "read_only" {
-            ""
-        } else {
-            " Other agents may be changing this checkout: edit only what your task covers, and when a build or test fails in code you did not touch, say so instead of fixing it."
-        };
+        let edits =
+            " Other agents may be changing this checkout: edit only what your task covers, and when a build or test fails in code you did not touch, say so instead of fixing it.";
         return Some(format!(
             "[{who} {tail} Lead with the result and cite path:line instead of pasting large blocks: it receives at most {} characters.{edits}]",
             appv3_core::pystr::thousands(crate::delegation::engine::MAX_REPORT_CHARS)
@@ -333,7 +333,11 @@ pub async fn get_messages_for_llm(pool: &DbPool, session_id: &str) -> Result<Vec
     let started = std::time::Instant::now();
     let rows = db::llm_window_rows(pool, session_id, true).await?;
     let rows_count = rows.len();
-    let messages = window_messages(rows);
+    let handoff = match rows.iter().find(|r| r.kind == db::kind::SUMMARY) {
+        Some(summary) => handoff::Handoff::before(pool, summary).await?,
+        None => handoff::Handoff::default(),
+    };
+    let messages = window_messages(rows, handoff);
     tracing::debug!("llm_window_loaded session_id={} rows={} elapsed_ms={}", session_id, rows_count, started.elapsed().as_millis());
     Ok(messages)
 }
@@ -342,14 +346,14 @@ pub async fn get_messages_for_llm(pool: &DbPool, session_id: &str) -> Result<Vec
 /// summary keeps its text but not its signed thinking: Anthropic binds that
 /// to the conversation the summary replaced, and rejects it once sent after
 /// the summary ("bound to a different conversation").
-fn window_messages(rows: Vec<SessionMessage>) -> Vec<ChatMessage> {
+fn window_messages(rows: Vec<SessionMessage>, handoff: handoff::Handoff) -> Vec<ChatMessage> {
     // `created_at` is the fixed-width `dt_db` form: text order is time order.
     let summarized_at = rows.iter().filter(|r| r.kind == db::kind::SUMMARY).map(|r| r.created_at.clone()).max();
     let stale: HashSet<String> = match &summarized_at {
         Some(at) => rows.iter().filter(|r| r.role == "assistant" && r.created_at < *at).map(|r| db::codec::api_uuid(&r.id)).collect(),
         None => HashSet::new(),
     };
-    let mut messages = apply_llm_content_overrides(deserialize_messages(rows, true));
+    let mut messages = with_handoffs(deserialize_messages(rows, true), handoff);
     for m in messages.iter_mut() {
         if let ChatMessage::Assistant(a) = m {
             if a.meta.db_id.as_ref().is_some_and(|id| stale.contains(id)) {
@@ -363,6 +367,16 @@ fn window_messages(rows: Vec<SessionMessage>) -> Vec<ChatMessage> {
 /// Rows → runtime messages without the pair sanitiser (queued injection).
 pub fn rows_to_llm_messages(rows: Vec<SessionMessage>) -> Vec<ChatMessage> {
     apply_llm_content_overrides(deserialize_messages(rows, false))
+}
+
+/// Already promoted rows must reach the agent even if the context lookup fails.
+pub(crate) async fn steer_messages(pool: &DbPool, rows: Vec<SessionMessage>) -> Vec<ChatMessage> {
+    let Some(first) = rows.first() else { return Vec::new() };
+    let handoff = handoff::Handoff::before(pool, first).await.unwrap_or_else(|error| {
+        tracing::warn!(%error, "steer_handoff_lookup_failed");
+        handoff::Handoff::default()
+    });
+    with_handoffs(deserialize_messages(rows, false), handoff)
 }
 
 // ── Persistence (typed save_message) ─────────────────────────────────────────
@@ -389,6 +403,7 @@ pub fn content_block_dump(b: &ContentBlock) -> Value {
         ContentBlock::ImageData { data, media_type } => {
             json!({"type": "image_data", "data": data, "media_type": media_type})
         }
+        ContentBlock::MediaFile { path, media_type } => json!({"type": "media_file", "path": path, "media_type": media_type}),
     }
 }
 
@@ -565,7 +580,7 @@ mod tests {
             row('c', "assistant", "chat", "2026-11-16 10:51:00.000000", signed),
         ];
 
-        let out = window_messages(rows);
+        let out = window_messages(rows, handoff::Handoff::default());
 
         let kept = out[1].as_assistant().unwrap();
         assert_eq!(kept.reasoning_signature, None);
@@ -648,6 +663,26 @@ mod tests {
         meta.kind = kind.into();
         meta.extra = extra.as_object().cloned();
         m
+    }
+
+    #[test]
+    fn handoff_only_between_known_clients_on_replay() {
+        let clients = ["desktop_app", "mobile_app", "desktop_browser", "mobile_browser"];
+        for a in clients {
+            for b in clients {
+                let prompt = |client| user_msg("chat", json!({"client_surface":client}));
+                let input = vec![prompt(a), prompt("unknown"), user_msg("chat", json!({})), prompt(b)];
+                for _ in 0..2 {
+                    let out = apply_llm_content_overrides(input.clone());
+                    assert_eq!(out.len(), 4 + usize::from(a != b));
+                    if a != b {
+                        assert_eq!(out[2].meta().kind, "chat");
+                        assert_eq!(out[4].meta().kind, "note");
+                        assert!(prompt_text(&out[4]).unwrap().contains(&format!("from the {} to the {}", a.replace('_', " "), b.replace('_', " "))));
+                    }
+                }
+            }
+        }
     }
 
     /// Notes and other agents' messages travel in the user role; only what

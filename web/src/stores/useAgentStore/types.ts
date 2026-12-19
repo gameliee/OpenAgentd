@@ -55,7 +55,6 @@ export interface PendingMessage {
 }
 
 export type CacheInvalidation =
-  | { kind: 'workspace_files'; sessionId: string }
   | { kind: 'coding_workspace'; workspace: string }
   | { kind: 'coding_workspace_paths'; workspace: string; paths: string[] }
   | { kind: 'scheduler' }
@@ -94,7 +93,7 @@ export interface ResolvedQuestion {
   reason: QuestionClosedReason | null
 }
 
-export interface SetupRequiredNotice {
+interface SetupRequiredNotice {
   agent: string
   message: string
   action: { type?: string; tab?: string }
@@ -165,7 +164,6 @@ export interface AgentStoreState {
    * change it only with ``applySettings``.
    */
   runSettingsState: SessionSettings
-  sessionFastMode: boolean
   /**
    * Whether a turn is live in this session (``run-state.ts``). Read it with
    * ``isRunLive``; change it only with ``applyRun``.
@@ -273,7 +271,6 @@ export interface SendMessageOptions {
   workspace: string
   model?: string | null
   thinkingLevel?: string | null
-  fastMode?: boolean
   mentions?: string[]
   /**
    * "Queue until done": if the message queues, the server holds it until the
@@ -282,10 +279,10 @@ export interface SendMessageOptions {
   holdUntilTurnEnd?: boolean
 }
 
-export interface AgentStoreActions {
+interface AgentStoreActions {
   /** Resolves ``true`` when the backend accepted the message, ``false`` otherwise. */
   sendMessage: (content: string, files: File[] | undefined, options: SendMessageOptions) => Promise<boolean>
-  setSessionModelSettings: (model: string | null, thinkingLevel: string | null, fastMode?: boolean) => void
+  setSessionModelSettings: (model: string | null, thinkingLevel: string | null) => void
   /**
    * Change how the next message runs: model, thinking level, account. Shows
    * at once and is saved on the session (PATCH); a refusal puts the previous
@@ -399,7 +396,7 @@ export interface AgentStoreActions {
    * ``'stale'``: the user left the session meanwhile.
    */
   catchUpLiveTurn: (sessionId: string, workspace: string | null) => Promise<'attach' | 'reload' | 'stale'>
-  beginResolvedSession: (sessionId: string | null, options: { workspace: string; model?: string | null; thinkingLevel?: string | null; credentialId?: string | null; fastMode?: boolean; skipInitialRestore?: boolean }) => void
+  beginResolvedSession: (sessionId: string | null, options: { workspace: string; model?: string | null; thinkingLevel?: string | null; credentialId?: string | null; skipInitialRestore?: boolean }) => void
   loadOlderMessages: () => Promise<void>
   /**
    * Load older pages until one holds a prompt the user wrote (at most

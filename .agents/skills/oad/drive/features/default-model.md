@@ -1,20 +1,18 @@
 # Default model and Tools
 
-The agent's prompt and tools are built in. The user chooses its default model
-and thinking level, and can see what tools it has.
+The agent's tools are built in. Every agent profile names its own model;
+the default agent's (`config/agents/openagentd.md`) is the default model.
+The user can see what tools the agent has.
 
 ## Sub-features
 
-- Settings → Models & keys → **Default model**: one picker for provider and model
-  (grouped by provider), and the chosen model's thinking levels. Each pick is
-  saved at once to `settings.yaml` (`agent.model`, `agent.thinking_level`).
-- Below it, **Read-only agents**: the same picker, empty ("Same as default
-  model") until picked, and its own thinking levels
-  ("Read-only agents thinking level"). Saved to `agent.read_only_model` and
-  `agent.read_only_thinking_level`; clearing the model clears both.
+- The default model: `model:` and `thinking_level:` in the header of
+  `openagentd.md`. The first model the user connects is written there; after
+  that it is changed in the file (or by asking the agent). Settings → Model
+  providers has no picker for it.
 - First run: after the setup card connects a model, the new-session screen
-  shows a **You're set** card: a few tips (search, @, /, plans), then
-  **Model for read-only agents** (optional), and Done. It is not shown again
+  shows a **You're set** card: a few tips (search, @, /, plans) and Done.
+  It is not shown again
   after Done or a reload, until Getting started asks for it.
 - Settings → **Tools**: the built-in tools by group, read-only. Each row is a
   button that opens to the rest of the description the model gets and a
@@ -22,23 +20,16 @@ and thinking level, and can see what tools it has.
 
 ## How to get to it (user POV)
 
-- **Desktop:** "Settings" in the status bar, then Models or Tools on the left.
-- **Phone:** "Settings" in the Sessions toolbar, then Models or Tools in the
-  list; the thinking levels fill the width.
+- **Desktop and phone:** edit `openagentd.md` (or ask the agent to);
+  "Settings", then Tools on the left (desktop) or in the list (phone).
 
 ## Driving it with Playwright
 
-- The model picker is the first combobox on the Models page; type a provider
-  id to list its models, then click an option.
-- The read-only picker is the combobox "Read-only agents model". Its option
-  list covers the row below it: click the option before anything under it.
-- Thinking level: radiogroup "Thinking level" (only for a model with levels;
-  `anthropic:stub` has low, medium and high in the drive registry).
-- Check the save with `GET /api/agent/settings` and in
-  `<sandbox>/config/settings.yaml`.
+- Set or clear the model with `ctx.setDefaultModel(model | null)`, which
+  edits the sandbox's `config/agents/openagentd.md`; check it with
+  `GET /api/agent/settings`.
 
 ## Gotchas
 
-- `local:stub` has no thinking levels, so the control is hidden for it.
 - The journey puts `local:stub` back at the end, since other journeys chat
   on it.

@@ -25,6 +25,16 @@ fn strips_ansi() {
 }
 
 #[test]
+fn spill_path_reads_the_file_a_cut_result_names() {
+    let spilled = "[Failed — exit code 1]\n\n...output truncated — full output saved to /s/.tool_results/shell/ab12.txt\n\n...output truncated (9 lines omitted)...\nlast";
+    assert_eq!(spill_path(spilled), Some("/s/.tool_results/shell/ab12.txt"));
+    let capped = "[Succeeded]\n\n...output truncated (spill file capped) — full output saved to /s/x.txt\n\ntail";
+    assert_eq!(spill_path(capped), Some("/s/x.txt"));
+    assert_eq!(spill_path("[Succeeded]\n\n...output truncated\n\ntail"), None, "cut, but no spill file");
+    assert_eq!(spill_path("[Succeeded]\n\nhello"), None);
+}
+
+#[test]
 fn live_text_keeps_characters_split_across_reads() {
     let (mut out, mut carry) = (String::new(), Vec::new());
     let bytes = "é 日本 🦀".as_bytes();
@@ -74,9 +84,23 @@ async fn runs_commands_like_v2() {
     assert_eq!(out, ToolOutput::text("[Succeeded]\n\nhi\nerr\n"));
     let out = ShellTool.run(&c, serde_json::json!({"command": "exit 3"})).await.unwrap();
     assert_eq!(out, ToolOutput::text("[Failed — exit code 3]"));
-    let out = ShellTool.run(&c, serde_json::json!({"command": sleep, "timeout_seconds": 1})).await.unwrap();
+    let out = ShellTool.run(&c, serde_json::json!({"command": sleep, "timeout": 1})).await.unwrap();
     let ToolOutput::Text(t) = out else { panic!() };
     assert!(t.starts_with("[Timed out after 1s]\n\n(No output before timeout)\n\n<shell_metadata>"), "{t}");
+}
+
+#[tokio::test]
+async fn timeout_seconds_is_an_alias_for_timeout() {
+    let d = tempfile::tempdir().unwrap();
+    let c = ctx(d.path());
+    let sleep = match shell_name_of(&acceptable()).as_str() {
+        "pwsh" | "powershell" => "Start-Sleep -Seconds 5",
+        "cmd" => "ping -n 6 127.0.0.1 >nul",
+        _ => "sleep 5",
+    };
+    let out = ShellTool.run(&c, serde_json::json!({"command": sleep, "timeout_seconds": 1})).await.unwrap();
+    let ToolOutput::Text(t) = out else { panic!() };
+    assert!(t.starts_with("[Timed out after 1s]"), "{t}");
 }
 
 #[tokio::test]
@@ -100,9 +124,9 @@ fn zsh_argv_turns_off_nomatch_after_the_rc_files() {
 
 #[test]
 fn timeout_hint_points_to_background_at_the_ceiling() {
-    assert!(timeout_hint(1, "sleep 9").contains("higher timeout_seconds value (at most 270)"));
+    assert!(timeout_hint(1, "sleep 9").contains("higher timeout value (at most 270)"));
     let at_cap = timeout_hint(MAX_TIMEOUT_SECONDS, "sleep 999");
-    assert!(at_cap.contains("background=true") && !at_cap.contains("higher timeout_seconds"), "{at_cap}");
+    assert!(at_cap.contains("background=true") && !at_cap.contains("higher timeout"), "{at_cap}");
 }
 
 #[tokio::test]
@@ -110,7 +134,7 @@ async fn timeout_is_capped_at_the_ceiling() {
     let d = tempfile::tempdir().unwrap();
     let c = ctx(d.path());
     // A requested 10_000s is clamped; the call still runs and succeeds.
-    let out = ShellTool.run(&c, serde_json::json!({"command": "exit 0", "timeout_seconds": 10_000})).await.unwrap();
+    let out = ShellTool.run(&c, serde_json::json!({"command": "exit 0", "timeout": 10_000})).await.unwrap();
     assert_eq!(out, ToolOutput::text("[Succeeded]"));
 }
 
@@ -219,13 +243,33 @@ async fn returns_when_the_command_exits_and_leaves_its_background_process_runnin
     let c = ctx(d.path());
     let command = format!("sleep 30 & echo $! > '{}'; echo done", pidfile.display());
     let started = std::time::Instant::now();
-    let out = ShellTool.run(&c, serde_json::json!({"command": command, "timeout_seconds": 20})).await.unwrap();
+    let out = ShellTool.run(&c, serde_json::json!({"command": command, "timeout": 20})).await.unwrap();
     let ToolOutput::Text(t) = out else { panic!() };
     assert!(started.elapsed() < Duration::from_secs(5), "waited {:?} for a process the command left running", started.elapsed());
     assert!(t.starts_with("[Succeeded]\n\ndone\n"), "{t}");
     assert!(t.contains("still running in the background"), "{t}");
     let pid = Pid::from_raw(std::fs::read_to_string(&pidfile).unwrap().trim().parse().unwrap());
     assert!(kill(pid, None).is_ok(), "the background process was ended with the call");
+    let _ = kill(pid, Signal::SIGKILL);
+}
+
+/// The timeout limits the command, not the moment spent collecting what a
+/// finished command left in its pipe: one that exits just inside its time and
+/// leaves a process holding the pipe succeeded, and nothing is signalled.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_command_that_exits_in_time_is_not_timed_out_by_the_pipe_grace() {
+    use nix::sys::signal::{kill, Signal};
+    use nix::unistd::Pid;
+    let d = tempfile::tempdir().unwrap();
+    let pidfile = d.path().join("pid");
+    let c = ctx(d.path());
+    // Exits after 0.8 s of its 1 s; the pipe grace (0.3 s in tests) would end past it.
+    let command = format!("sleep 30 & echo $! > '{}'; sleep 0.8; echo done", pidfile.display());
+    let out = ShellTool.run(&c, serde_json::json!({"command": command, "timeout": 1})).await.unwrap();
+    let ToolOutput::Text(t) = out else { panic!() };
+    assert!(t.starts_with("[Succeeded]\n\ndone\n"), "{t}");
+    let pid = Pid::from_raw(std::fs::read_to_string(&pidfile).unwrap().trim().parse().unwrap());
     let _ = kill(pid, Signal::SIGKILL);
 }
 
@@ -239,4 +283,13 @@ fn timeout_hint_points_a_recursive_grep_or_find_to_rg() {
     for other in ["grep foo file.txt", "rg foo", "cargo test", "git grep -n foo"] {
         assert!(!timeout_hint(120, other).contains("rg "), "{other}");
     }
+}
+
+#[test]
+fn a_tilde_names_the_home_folder_only_alone_or_before_a_slash() {
+    assert_eq!(expand_home("~", "/home/me"), "/home/me");
+    assert_eq!(expand_home("~/work", "/home/me"), "/home/me/work");
+    // Another user's folder is not ours with the name glued on.
+    assert_eq!(expand_home("~root/work", "/home/me"), "~root/work");
+    assert_eq!(expand_home("relative/~x", "/home/me"), "relative/~x");
 }

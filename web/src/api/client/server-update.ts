@@ -1,5 +1,5 @@
 /**
- * The server's self-update API (v3; `capabilities` includes
+ * The server's self-update API (`capabilities` includes
  * "api.server_update"). A server `agentd server start` launched updates
  * itself, and a desktop app that installs its own updates (macOS, Windows)
  * updates its server by updating itself (`method: 'desktop_app'`); any other
@@ -8,10 +8,10 @@
 import { apiBaseUrl } from '../base-url'
 import { parseDetailOrThrow } from './_shared'
 
-export type ServerUpdateBlocker = 'desktop_sidecar' | 'foreground' | 'unsupported_platform'
+type ServerUpdateBlocker = 'desktop_sidecar' | 'foreground' | 'unsupported_platform'
 
 /** The last update a server started, as the helper recorded it. */
-export interface ServerUpdateRun {
+interface ServerUpdateRun {
   state: 'running' | 'finished'
   ok?: boolean
   from?: string

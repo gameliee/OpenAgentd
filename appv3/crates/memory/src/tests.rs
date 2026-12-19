@@ -19,7 +19,7 @@ fn compose_empty_and_catalog() {
     let d = tempfile::tempdir().unwrap();
     let root = d.path();
     let s = compose_memory_context(&compile_global_snapshot(root), root);
-    // v2 renders `global_root.as_posix()`.
+    // The root renders with forward slashes on every OS.
     assert_eq!(
         s,
         format!("<openagentd_memory>\n  <memory_roots>\n    <global_root>{}</global_root>\n  </memory_roots>\n</openagentd_memory>", root.to_string_lossy().replace('\\', "/"))
@@ -222,4 +222,49 @@ fn page_under_names_memory_pages_only() {
     assert_eq!(page_under(&root, &root.join("notes.txt")), None);
     assert_eq!(page_under(&root, &root), None);
     assert_eq!(page_under(&root, Path::new("/elsewhere/user.md")), None);
+}
+
+/// A folder linked into itself must not be walked for ever.
+#[cfg(unix)]
+#[test]
+fn a_symlink_back_to_a_parent_folder_is_not_walked_again() {
+    let d = tempfile::tempdir().unwrap();
+    let root = d.path();
+    page_aged(root, "notes/a.md", "note", 0);
+    std::os::unix::fs::symlink(root.join("notes"), root.join("notes/again")).unwrap();
+    std::os::unix::fs::symlink(root.join("notes"), root.join("notes/twice")).unwrap();
+    let mut all = Vec::new();
+    walk_md(root, &mut all);
+    assert_eq!(all.len(), 1, "{all:?}");
+}
+
+/// A folder linked in from elsewhere is still part of the memory.
+#[cfg(unix)]
+#[test]
+fn a_symlinked_folder_of_pages_is_still_listed() {
+    let d = tempfile::tempdir().unwrap();
+    let elsewhere = tempfile::tempdir().unwrap();
+    page_aged(elsewhere.path(), "vault/b.md", "note", 0);
+    std::os::unix::fs::symlink(elsewhere.path().join("vault"), d.path().join("vault")).unwrap();
+    let mut all = Vec::new();
+    walk_md(d.path(), &mut all);
+    assert_eq!(all.len(), 1);
+}
+
+/// A page is replaced whole through core's writer (synced file, synced
+/// directory), stays owner-only as before, and leaves no temporary file.
+#[test]
+fn a_written_page_is_replaced_whole_and_owner_only() {
+    let d = tempfile::tempdir().unwrap();
+    let page = d.path().join("topics").join("db.md");
+    write_atomic(&page, "one").unwrap();
+    write_atomic(&page, "two").unwrap();
+    assert_eq!(std::fs::read_to_string(&page).unwrap(), "two");
+    let names: Vec<_> = std::fs::read_dir(page.parent().unwrap()).unwrap().map(|e| e.unwrap().file_name()).collect();
+    assert_eq!(names, ["db.md"]);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(std::fs::metadata(&page).unwrap().permissions().mode() & 0o777, 0o600);
+    }
 }

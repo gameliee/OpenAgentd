@@ -9,20 +9,26 @@
 import { afterEach, beforeEach, describe, expect, it, mock } from 'bun:test'
 import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
+import { restoreNavigatorOS, setNavigatorOS } from '@/__tests__/helpers/navigator-os'
 import { DockTabBar, type DockTabBarProps } from '@/components/WorkspacePanel/DockTabBar'
 import type { DockOpenItem } from '@/components/WorkspacePanel/DockLauncher'
 import type { DockTab } from '@/components/WorkspacePanel/dock-tabs'
 import { requestDockAddMenu, useDockAddMenuRequest } from '@/components/WorkspacePanel/dock-add-menu-request'
-import { APP_SHORTCUTS, DOCK_TAB_SHORTCUTS, shortcutLabel } from '@/lib/app-shortcuts'
+import { APP_SHORTCUTS, DOCK_TAB_SHORTCUTS, ariaShortcut, shortcutLabel } from '@/lib/app-shortcuts'
+import { getPlatform } from '@/hooks/use-platform'
 import { _resetKeyboardForTests } from '@/lib/keyboard/dispatcher'
 import { _resetTooltipTimingForTests } from '@/components/ui/tooltip'
+import { hoverForTooltip } from '@/__tests__/helpers/tooltip'
 
 beforeEach(() => {
   _resetKeyboardForTests()
   _resetTooltipTimingForTests()
   useDockAddMenuRequest.setState({ pending: false })
 })
-afterEach(cleanup)
+afterEach(() => {
+  cleanup()
+  restoreNavigatorOS()
+})
 
 const tab = (id: string): DockTab => ({ id, type: 'file', title: id, file: { name: id, path: id } } as unknown as DockTab)
 const openItem: DockOpenItem = { id: 'review', label: 'Changes', group: 'view', run: () => {} }
@@ -43,6 +49,8 @@ function renderStrip(overrides: Partial<DockTabBarProps> = {}) {
     onToggleMaximized: () => {},
     ...overrides,
   }
+  // The labels follow the platform the hooks read, not the strip's `os` prop.
+  setNavigatorOS(props.os === 'linux' ? 'linux' : 'macos')
   return render(<DockTabBar {...props} />)
 }
 
@@ -59,7 +67,7 @@ const rows = (menu: HTMLElement): [string, string][] =>
 describe('tab strip actions', () => {
   it('has "+" and Maximize, in that order, and no Refresh button', () => {
     const { container } = renderStrip()
-    expect(names(cluster(container))).toEqual(['Open in canvas', 'Maximize canvas (⌘⇧D)'])
+    expect(names(cluster(container))).toEqual(['Open in canvas', 'Maximize canvas'])
     expect(screen.queryByRole('button', { name: /^Refresh/ })).toBeNull()
   })
 
@@ -83,9 +91,10 @@ describe('tab strip actions', () => {
     expect(onToggleMaximized).toHaveBeenCalledTimes(1)
   })
 
-  it('puts a Restore label on Maximize once maximized, with the key spelled', () => {
-    renderStrip({ maximized: true, os: 'linux' })
-    expect(screen.getByRole('button', { name: `Restore canvas (${shortcutLabel(APP_SHORTCUTS.maximizeDock, 'linux')})` })).toBeTruthy()
+  it('puts a Restore label on Maximize once maximized, its key named for assistive tech', () => {
+    renderStrip({ maximized: true })
+    const restore = screen.getByRole('button', { name: 'Restore canvas' })
+    expect(restore.getAttribute('aria-keyshortcuts')).toBe(ariaShortcut(APP_SHORTCUTS.maximizeDock, getPlatform().os))
   })
 })
 
@@ -191,18 +200,17 @@ describe('the tab menu', () => {
       expect(screen.queryByRole('menu', { name: 'Open in canvas' })).toBeNull()
     })
 
-    it('opens no menu over an empty canvas, whose launcher lists the same rows', () => {
+    it('opens it over an empty canvas too, which only points at "+"', () => {
       requestDockAddMenu()
       renderStrip({ tabs: [], activeTabId: undefined })
-      expect(screen.queryByRole('menu', { name: 'Open in canvas' })).toBeNull()
+      expect(screen.getByRole('menu', { name: 'Open in canvas' })).toBeTruthy()
       expect(useDockAddMenuRequest.getState().pending).toBe(false)
     })
 
     it('names the key on "+", which keeps its name', async () => {
       renderStrip()
       const plus = screen.getByRole('button', { name: 'Open in canvas' })
-      await userEvent.setup().hover(plus)
-      expect((await screen.findByRole('tooltip')).textContent).toBe(`Open in canvas (${shortcutLabel(APP_SHORTCUTS.newTab, 'macos')})`)
+      expect((await hoverForTooltip(() => userEvent.setup().hover(plus))).textContent).toBe(`Open in canvas (${shortcutLabel(APP_SHORTCUTS.newTab, getPlatform().os)})`)
     })
   })
 
@@ -348,14 +356,14 @@ describe('the tab ×', () => {
   // one hint's exit never has to finish before the next is read.
   it('hints "Close tab (⌘W)" on the open tab, the one ⌘W closes', async () => {
     const { container } = renderStrip()
-    await userEvent.setup().hover(container.querySelector<HTMLElement>('[data-dock-tab="a"] [data-dock-tab-close]')!)
-    expect((await screen.findByRole('tooltip', {}, { timeout: 4000 })).textContent).toBe('Close tab (⌘W)')
+    const close = container.querySelector<HTMLElement>('[data-dock-tab="a"] [data-dock-tab-close]')!
+    expect((await hoverForTooltip(() => userEvent.setup().hover(close))).textContent).toBe(`Close tab (${shortcutLabel(APP_SHORTCUTS.closeTab, getPlatform().os)})`)
   })
 
   it('hints "Close tab" on a tab that is not open (⌘W does not close it)', async () => {
     const { container } = renderStrip()
-    await userEvent.setup().hover(container.querySelector<HTMLElement>('[data-dock-tab="b"] [data-dock-tab-close]')!)
-    expect((await screen.findByRole('tooltip', {}, { timeout: 4000 })).textContent).toBe('Close tab')
+    const close = container.querySelector<HTMLElement>('[data-dock-tab="b"] [data-dock-tab-close]')!
+    expect((await hoverForTooltip(() => userEvent.setup().hover(close))).textContent).toBe('Close tab')
   })
 
   it('closes its tab', () => {

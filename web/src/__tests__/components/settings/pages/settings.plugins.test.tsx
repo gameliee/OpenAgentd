@@ -17,12 +17,7 @@ import { useToastStore } from '@/stores/useToastStore'
 
 const DATA: PluginsResponse = {
   dirs: ['/home/u/.config/openagentd/plugins'],
-  plugins: [
-    { name: 'agy_auth', file: 'agy_auth.ts', path: '/p/agy_auth.ts', status: 'loaded', provider: 'agy', hooks: [], errors: [] },
-    { name: 'scrub', file: 'scrub.ts', path: '/p/scrub.ts', status: 'loaded', provider: null, hooks: ['tool.after'], errors: [] },
-    { name: 'bad', file: 'bad.ts', path: '/p/bad.ts', status: 'error', provider: null, hooks: [], errors: ['bad.ts:1:5: Unexpected token'] },
-  ],
-  unported: [{ name: 'legacy', file: 'legacy.py', path: '/p/legacy.py' }],
+  bundles: [],
 }
 
 /** A bundle with code: the full shape, as the server sends it. */
@@ -82,9 +77,10 @@ const NOTES: PluginBundle = {
 
 const WITH_BUNDLES: PluginsResponse = { ...DATA, bundles: [CHANGELOG, BROKEN, NOTES] }
 
-function renderPage(data?: PluginsResponse) {
+function renderPage(data?: PluginsResponse, capabilities: string[] = []) {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } } })
   if (data) client.setQueryData(queryKeys.plugins(), data)
+  client.setQueryData(queryKeys.health(), { status: 'ok', version: '4.1.0', capabilities })
   return render(
     <QueryClientProvider client={client}>
       <PluginsSettingsPage />
@@ -141,54 +137,6 @@ const bundleRow = (name: string) => screen.getByRole('listitem', { name })
 
 /** The chip that says `text`, inside `scope`. */
 const chipText = (scope: HTMLElement, text: string) => within(scope).getByText(text).closest('[data-slot="chip"]') as HTMLElement
-
-describe('PluginsSettingsPage — single-file plugins', () => {
-  it('lists plugins with their provider, hooks and load errors', () => {
-    renderPage(DATA)
-    const list = screen.getByRole('region', { name: 'Single-file plugins' })
-    expect(within(list).getByText('3 plugins · 1 failed')).toBeInTheDocument()
-    // "Provider: agy" and "Hooks: after tool call" are lines of words; the
-    // raw hook name rides in a title.
-    const lines = within(list).getAllByRole('listitem').map((row) => row.textContent)
-    expect(lines.some((text) => text?.includes('Provider: agy'))).toBe(true)
-    expect(lines.some((text) => text?.includes('Hooks: after tool call'))).toBe(true)
-    expect(within(list).getByTitle('tool.after').textContent).toBe('after tool call')
-    expect(within(list).queryByText('tool.after')).toBeNull()
-    expect(within(list).queryByText('provider: agy')).toBeNull()
-    expect(within(list).getByText('bad.ts:1:5: Unexpected token')).toBeInTheDocument()
-    expect(screen.getByText('/home/u/.config/openagentd/plugins')).toBeInTheDocument()
-  })
-
-  it('says that single-file plugins load only when OpenAgentd starts', () => {
-    renderPage(DATA)
-    const list = screen.getByRole('region', { name: 'Single-file plugins' })
-    expect(within(list).getByText(/Restart OpenAgentd to load new or changed plugins\./)).toBeInTheDocument()
-  })
-
-  it("shows each plugin's state as a Chip: Loaded or Couldn't load", () => {
-    renderPage(DATA)
-    const list = screen.getByRole('region', { name: 'Single-file plugins' })
-    const chips = within(list).getAllByRole('listitem').map((row) => chipIn(row))
-    expect(chips.map((chip) => chip?.textContent)).toEqual(['Loaded', 'Loaded', "Couldn't load"])
-    expect(chips.map((chip) => chip?.getAttribute('data-tone'))).toEqual(['success', 'success', 'error'])
-    expect(within(list).queryByLabelText('Loaded')).toBeNull()
-    expect(within(list).queryByLabelText("Couldn't load")).toBeNull()
-  })
-
-  it('warns about Python plugins the backend does not run', () => {
-    renderPage(DATA)
-    const alert = screen.getByRole('alert')
-    expect(within(alert).getByText('1 Python plugin is not running')).toBeInTheDocument()
-    expect(within(alert).getByText('legacy.py')).toBeInTheDocument()
-  })
-
-  it('shows no warning and no single-file section when no such plugin is installed', () => {
-    renderPage({ dirs: ['/p'], plugins: [], unported: [], bundles: [] })
-    expect(screen.queryByRole('alert')).toBeNull()
-    expect(screen.queryByRole('region', { name: 'Single-file plugins' })).toBeNull()
-    expect(screen.queryByText(/single-file plugins/i)).toBeNull()
-  })
-})
 
 describe('PluginsSettingsPage — bundles', () => {
   it('lists each bundle with its name, version, description, state and a switch', () => {
@@ -559,19 +507,64 @@ describe('PluginsSettingsPage — Reload', () => {
   })
 })
 
-describe('PluginsSettingsPage — older servers and empty lists', () => {
-  it('renders a response without `bundles` (a server that predates them)', () => {
-    renderPage(DATA)
-    // The single-file list is whole, and bundles read as none.
-    const files = screen.getByRole('region', { name: 'Single-file plugins' })
-    expect(within(files).getByText('scrub.ts')).toBeInTheDocument()
-    const bundles = screen.getByRole('region', { name: 'Plugin folders' })
-    expect(within(bundles).queryByRole('listitem')).toBeNull()
-    expect(within(bundles).getByText('agentd plugin add <git-url or folder>')).toBeInTheDocument()
+describe('PluginsSettingsPage — Remove', () => {
+  const open = (name: string) => fireEvent.click(within(bundleRow(name)).getAllByRole('button')[0])
+
+  it('ends the details with a Remove row, only on a server that removes plugins', () => {
+    const { unmount } = renderPage(WITH_BUNDLES)
+    open('changelog-tools')
+    expect(screen.queryByRole('button', { name: 'Remove changelog-tools' })).toBeNull()
+    unmount()
+    renderPage(WITH_BUNDLES, ['api.plugin_install'])
+    expect(screen.queryByRole('button', { name: 'Remove changelog-tools' })).toBeNull()
+    open('changelog-tools')
+    expect(screen.getByRole('button', { name: 'Remove changelog-tools' })).toHaveTextContent('Remove plugin')
+    expect(bundleRow('changelog-tools')).toHaveTextContent('Deletes its folder. Its data folder is kept, so installing it again brings its settings back.')
   })
 
+  it('asks first with Cancel focused, then deletes it and says so', async () => {
+    let held: PluginBundle[] = [CHANGELOG, NOTES]
+    const calls = serve((call) => {
+      if (call.method === 'DELETE') {
+        held = [NOTES]
+        return json({ ok: true })
+      }
+      return json({ ...DATA, bundles: held })
+    })
+    renderPage({ ...DATA, bundles: held }, ['api.plugin_install'])
+    open('changelog-tools')
+    await userEvent.click(screen.getByRole('button', { name: 'Remove changelog-tools' }))
+    const dialog = await screen.findByRole('dialog', { name: 'Remove changelog-tools?' })
+    expect(dialog).toHaveTextContent('/Users/me/.config/openagentd/plugins/changelog-tools')
+    expect(within(dialog).getByRole('button', { name: 'Cancel' })).toHaveFocus()
+    expect(calls.some((c) => c.method === 'DELETE')).toBe(false)
+
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Remove plugin' }))
+    await waitFor(() => expect(calls.filter((c) => c.method === 'DELETE').map((c) => c.path)).toEqual(['/api/plugins/bundles/changelog-tools']))
+    await waitFor(() => expect(screen.queryByRole('listitem', { name: 'changelog-tools' })).toBeNull())
+    expect(useToastStore.getState().toasts.map((t) => t.title)).toEqual(['Removed changelog-tools'])
+  })
+
+  it('says only the link goes for a linked plugin, and keeps a plugin it could not remove', async () => {
+    const LINKED: PluginBundle = { ...NOTES, link: true }
+    serve((call) => (call.method === 'DELETE' ? json({ detail: "Couldn't remove notes-sync. The app log says why." }, 422) : json({ ...DATA, bundles: [LINKED] })))
+    renderPage({ ...DATA, bundles: [LINKED] }, ['api.plugin_install'])
+    open('notes-sync')
+    await userEvent.click(screen.getByRole('button', { name: 'Remove notes-sync' }))
+    const dialog = await screen.findByRole('dialog', { name: 'Remove notes-sync?' })
+    expect(dialog).toHaveTextContent('Removes the link. The folder it points to stays.')
+    expect(dialog).toHaveTextContent('Points to /p/notes-sync')
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Remove plugin' }))
+    await waitFor(() => expect(useToastStore.getState().toasts).toHaveLength(1))
+    expect(useToastStore.getState().toasts[0]).toMatchObject({ tone: 'error', title: "Couldn't remove notes-sync", description: "Couldn't remove notes-sync. The app log says why." })
+    expect(screen.getByRole('dialog', { name: 'Remove notes-sync?' })).toBeInTheDocument()
+    expect(bundleRow('notes-sync')).toBeInTheDocument()
+  })
+})
+
+describe('PluginsSettingsPage — empty lists', () => {
   it('points to an agent and `agentd plugin add` when no plugin folder is installed', () => {
-    renderPage({ dirs: ['/p'], plugins: [], unported: [], bundles: [] })
+    renderPage({ dirs: ['/p'], bundles: [] })
     const bundles = screen.getByRole('region', { name: 'Plugin folders' })
     // The desktop app puts no `agentd` on PATH, so the command alone leaves its users stuck.
     expect(within(bundles).getByText('No plugin folders yet')).toBeInTheDocument()
@@ -589,7 +582,7 @@ describe('PluginsSettingsPage — older servers and empty lists', () => {
   it('has a heading for each plugin entry of the settings search, so a result can scroll to it', () => {
     renderPage(WITH_BUNDLES)
     const entries = SETTINGS_INDEX.filter((entry) => entry.section === 'plugins')
-    expect(entries.map((e) => e.label)).toEqual(['Plugin folders', 'Marketplace', 'Single-file plugins'])
+    expect(entries.map((e) => e.label)).toEqual(['Plugin folders', 'Marketplace'])
     // The marketplace's heading is its own card's (PluginMarketplace.test.tsx).
     for (const entry of entries.filter((e) => e.label !== 'Marketplace')) {
       expect([entry.label, revealSetting(document.body, entry.anchor ?? entry.label)]).toEqual([entry.label, true])
@@ -607,7 +600,7 @@ describe('PluginsSettingsPage — older servers and empty lists', () => {
     globalThis.fetch = (async () => {
       calls += 1
       if (calls === 1) return json({ detail: 'boom' }, 500)
-      return json({ dirs: ['/p'], plugins: [], unported: [], bundles: [CHANGELOG] })
+      return json({ dirs: ['/p'], bundles: [CHANGELOG] })
     }) as typeof fetch
     renderPage()
 
@@ -619,18 +612,20 @@ describe('PluginsSettingsPage — older servers and empty lists', () => {
 })
 
 describe('pluginNoticeText', () => {
-  it('summarises unported and failed plugins, keyed by the affected files', () => {
-    const n = pluginNoticeText(DATA)!
-    expect(n.description).toBe('1 Python plugin needs a TypeScript port; 1 failed to load.')
-    expect(n.key).toContain('legacy.py')
-    expect(n.key).toContain('bad.ts')
+  const failed = (name: string, enabled = true): PluginBundle => ({ ...CHANGELOG, name, enabled, state: 'failed', errors: ['plugin.json: bad'] })
+
+  it('counts failed plugin folders, keyed by their names', () => {
+    const n = pluginNoticeText({ ...DATA, bundles: [CHANGELOG, failed('b'), failed('a')] })!
+    expect(n.description).toBe('2 failed to load.')
+    expect(n.key).toContain('a,b')
   })
 
-  it('is silent when every plugin runs', () => {
-    expect(pluginNoticeText({ ...DATA, plugins: DATA.plugins.slice(0, 2), unported: [] })).toBeNull()
+  it('is silent when every enabled plugin runs', () => {
+    expect(pluginNoticeText({ ...DATA, bundles: [CHANGELOG] })).toBeNull()
+    expect(pluginNoticeText({ ...DATA, bundles: [{ ...CHANGELOG, enabled: false, state: 'disabled' }] })).toBeNull()
   })
 
-  it('opens Extensions → Plugins from its one button', () => {
+  it('opens Plugins from its one button', () => {
     const toast = pluginNoticeToast('1 failed to load.')
     expect(toast.action?.label).toBe('Open Plugins')
     toast.action?.onAction()

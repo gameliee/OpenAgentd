@@ -4,7 +4,6 @@
 use super::is_executable;
 use regex::Regex;
 use serde_json::{json, Value};
-use sha2::{Digest, Sha256};
 use std::collections::HashMap;
 use std::io::Read;
 use std::path::{Path, PathBuf};
@@ -33,7 +32,7 @@ const BUN_ASSETS: &[(&str, &str, &str, &str)] = &[
     ("windows", "x86_64", "bun-windows-x64-baseline.zip", "538f9c846355d9e847b2671bc00c47da4229a0befb24df3282b739770f3b475f"),
 ];
 
-/// Test seams (v2 tests monkeypatch the equivalent module attributes).
+/// Test seams: tests point these at local servers.
 #[derive(Debug, Clone)]
 pub struct Endpoints {
     pub pypi_base: String,
@@ -63,7 +62,7 @@ fn endpoints() -> Endpoints {
     endpoints_lock().read().unwrap().clone()
 }
 
-/// Python exception categories that v2 callers branch on.
+/// The failure categories callers branch on.
 #[derive(Debug, Clone)]
 pub enum InstallError {
     Permission(String),
@@ -167,11 +166,6 @@ pub struct BunAsset {
     pub executable_member: String,
 }
 
-fn sha256_hex(b: &[u8]) -> String {
-    let d = Sha256::digest(b);
-    d.iter().map(|x| format!("{x:02x}")).collect()
-}
-
 fn open_zip(payload: &[u8]) -> IResult<zip::ZipArchive<std::io::Cursor<&[u8]>>> {
     zip::ZipArchive::new(std::io::Cursor::new(payload)).map_err(|_| InstallError::Other("File is not a zip file".into()))
 }
@@ -189,7 +183,7 @@ fn read_member(archive: &mut zip::ZipArchive<std::io::Cursor<&[u8]>>, member: &s
 }
 
 pub fn verified_bun_binary(payload: &[u8], asset: &BunAsset) -> IResult<Vec<u8>> {
-    if sha256_hex(payload) != asset.sha256 {
+    if appv3_core::digest::sha256_hex(payload) != asset.sha256 {
         return Err(InstallError::Value("Bun archive checksum verification failed".into()));
     }
     let mut archive = open_zip(payload)?;
@@ -268,7 +262,7 @@ pub fn select_python_tool_wheel(name: &str, version: &str, urls: &[Value]) -> IR
 }
 
 pub fn verified_python_tool_binary(payload: &[u8], name: &str, version: &str, expected_sha256: &str) -> IResult<Vec<u8>> {
-    if sha256_hex(payload) != expected_sha256 {
+    if appv3_core::digest::sha256_hex(payload) != expected_sha256 {
         return Err(InstallError::Value(format!("{name} wheel checksum verification failed")));
     }
     let exe = executable_name(name);
@@ -611,6 +605,7 @@ impl ManagedLspTools {
             .stdin(std::process::Stdio::null())
             .env("BUN_INSTALL_CACHE_DIR", self.root().join("bun-cache"))
             .kill_on_drop(true);
+        crate::shell_env::scrub(&mut cmd);
         let child = cmd.spawn().map_err(|e| InstallError::io(e, &bun))?;
         let out = match tokio::time::timeout(Duration::from_secs(180), child.wait_with_output()).await {
             Ok(r) => r.map_err(|e| InstallError::Other(e.to_string()))?,

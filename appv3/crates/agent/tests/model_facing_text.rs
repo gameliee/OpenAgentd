@@ -1,5 +1,5 @@
 //! Text the model reads must only point at tools and commands the model has.
-//! A stale name (a removed tool, a user slash command, a v2 tool) sends the
+//! A stale name (a removed tool or a user slash command) sends the
 //! agent after something that fails, so these tests read the real prompt and
 //! tool definitions of a lead turn and a delegated turn.
 
@@ -42,10 +42,11 @@ fn root() -> &'static Path {
 
 /// The system prompt and tool definitions of the first model call of a turn.
 async fn first_call(name: &str, delegated: bool) -> (String, Vec<Value>) {
-    first_call_with(name, delegated, default_tool_registry().into_values().collect()).await
+    let (system, _, tools) = first_call_with(name, delegated, default_tool_registry().into_values().collect()).await;
+    (system, tools)
 }
 
-async fn first_call_with(name: &str, delegated: bool, tools: Vec<appv3_tools::ToolRef>) -> (String, Vec<Value>) {
+async fn first_call_with(name: &str, delegated: bool, tools: Vec<appv3_tools::ToolRef>) -> (String, usize, Vec<Value>) {
     let root = root();
     let pool = appv3_db::create_pool(root.join(format!("{name}.db"))).await.unwrap();
     let ws = root.join("project");
@@ -61,9 +62,19 @@ async fn first_call_with(name: &str, delegated: bool, tools: Vec<appv3_tools::To
     } else {
         None
     };
-    let agent = Agent::new(provider, name, prompts::coding_prompt(), tools, Some("mock:mock".into()));
-    let session = AgentSession::new(agent, None, Some(ws.display().to_string()), pool, factory, parent);
+    let agent = Agent::new(provider, name, "", tools, Some("mock:mock".into()));
+    let session = AgentSession::new(agent, None, Some(ws.display().to_string()), pool.clone(), factory, parent.clone());
     let sid = uuid::Uuid::now_v7().to_string();
+    // A session of the default profile as a first start writes it.
+    let copy = appv3_agent::profiles::ProfileCopy { name: "openagentd".into(), body: appv3_agent::profiles::shipped_default_body(), ..Default::default() };
+    let row = appv3_db::NewSession {
+        id: uuid::Uuid::parse_str(&sid).ok(),
+        parent_session_id: parent,
+        workspace: ws.display().to_string(),
+        agent_profile: Some(serde_json::to_string(&copy).unwrap()),
+        ..Default::default()
+    };
+    appv3_db::create_session(&pool, row).await.unwrap();
     session.handle_user_message(UserMessage { content: "hi".into(), session_id: sid.clone(), origin: "user".into(), ..Default::default() }).await.unwrap();
     if let Some(mut sub) = store().attach(&sid) {
         let _ = tokio::time::timeout(Duration::from_secs(10), async { while sub.next().await.is_some() {} }).await;
@@ -75,7 +86,17 @@ async fn first_call_with(name: &str, delegated: bool, tools: Vec<appv3_tools::To
         ChatMessage::System { content, .. } => content.clone().unwrap_or_default(),
         other => panic!("first message is not the system prompt: {other:?}"),
     };
-    (system, tools.clone().unwrap_or_default())
+    // The wire joins consecutive user messages, so count only the note.
+    let attribution_chars = messages
+        .iter()
+        .filter_map(ChatMessage::content)
+        .find_map(|text| {
+            let (_, rest) = text.split_once("<attribution>")?;
+            let (note, _) = rest.split_once("</attribution>")?;
+            Some("<attribution></attribution>\n\n".len() + note.chars().count())
+        })
+        .unwrap_or_default();
+    (system, attribution_chars, tools.clone().unwrap_or_default())
 }
 
 fn tool_names(defs: &[Value]) -> BTreeSet<String> {
@@ -132,8 +153,8 @@ async fn every_tool_schema_reaches_every_provider_intact() {
 }
 
 /// Characters a coding lead's first request carries before any user text,
-/// memory, or `AGENTS.md`: the system prompt plus every tool definition, as
-/// they were before the prompt review. Every turn pays for this text, so a
+/// memory, or `AGENTS.md`: the system prompt, attribution note, and every
+/// tool definition. Every turn pays for this text, so a
 /// change that grows it should be a deliberate one; raise the number then.
 /// Raised for the memory rules that tell the agent it has memory and to save
 /// facts given inside a request.
@@ -186,7 +207,7 @@ async fn every_tool_schema_reaches_every_provider_intact() {
 /// where they open, that the user is asked once per site, and never to type
 /// the user's passwords. Without it a model does not know it may open one.
 /// Raised by 90 when `browser` was regrouped (open, read, act, chain) and
-/// told the model when to use it and when `web_fetch` is enough, so it does
+/// told the model when to use it and when fetching a page was enough, so it does
 /// not open a public site, and ask the user, only to read a page's text.
 /// Raised by 441 for `shell`'s `wait` argument and the line that a
 /// background command saves its output and reports its exit: without it a
@@ -244,13 +265,26 @@ async fn every_tool_schema_reaches_every_provider_intact() {
 /// Raised by 204 when the agent's prompt (`data/agentd.md`) became generic
 /// and its tool mechanics moved to the runtime protocol under a heading of
 /// their own, each rule with a bold label.
-const LEAD_ALWAYS_ON_CHARS: usize = 42_446;
+/// Lowered by 6714 when the runtime protocol and the agent prompt shrank to
+/// the core (`prompts::core`), the coding guidance moved to the default
+/// profile, and the rest went to the descriptions of the tools it is about.
+/// Raised by 346 for `team`'s `agent` argument, which starts a profile from
+/// the `<agents>` note: without it a model cannot name one.
+/// Raised by 167 for `app_guide`'s Dashboard line, so a model can point a
+/// user who asks what is running to it.
+/// Raised by 141 for `patch` to say a step's edits and commands run in the
+/// order written, so a model puts several edits and their test in one step.
+/// Raised by 136 for the commit block, so commits credit OpenAgentd as a
+/// co-author unless `settings.yaml` turns it off.
+/// Raised by 235 for `app_guide`'s Plugins line, so a model can send a user
+/// to install or remove a plugin in Settings, or offer a plugin's link.
+const LEAD_ALWAYS_ON_CHARS: usize = 36_757;
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_coding_leads_always_on_text_stays_within_its_budget() {
     let registry = default_tool_registry();
     let names: Vec<String> = appv3_agent::tool_registry::own_tool_names().into_iter().map(String::from).collect();
-    let (system, mut tools) = first_call_with("budget", false, names.iter().map(|n| registry[n].clone()).collect()).await;
+    let (system, attribution_chars, mut tools) = first_call_with("budget", false, names.iter().map(|n| registry[n].clone()).collect()).await;
     // Leave out what differs by machine: the temp root and the shell's OS line.
     // The prompt shows the root canonicalized (`/private/var/...` on macOS, the
     // long `C:\Users\runneradmin\...` form on Windows), so strip that form too,
@@ -265,7 +299,7 @@ async fn a_coding_leads_always_on_text_stays_within_its_budget() {
         t["function"]["description"] = Value::String(d);
     }
 
-    let total = system.chars().count() + serde_json::to_string(&tools).unwrap().chars().count();
+    let total = system.chars().count() + attribution_chars + serde_json::to_string(&tools).unwrap().chars().count();
 
     assert!(total <= LEAD_ALWAYS_ON_CHARS, "always-on text grew to {total} chars (budget {LEAD_ALWAYS_ON_CHARS})");
 }
@@ -318,8 +352,8 @@ fn team_text_says_what_parallel_work_shares() {
     root();
     let team = appv3_agent::tools::team::description();
     assert!(team.starts_with("Start a copy of yourself"), "{team}");
-    // The copy has the sender's tools and skills, so nothing lists profiles.
-    assert!(team.contains("same tools, skills and model"), "{team}");
+    // The copy has the sender's prompt, tools and skills, and its model.
+    assert!(team.contains("same prompt, tools and skills, on your model"), "{team}");
     assert!(!team.contains("profile"), "{team}");
     assert!(team.contains("A fork (the default in this checkout) starts with this conversation so far"), "{team}");
     assert!(team.contains("with fork=false (the default elsewhere) it sees only your message"), "{team}");
@@ -327,6 +361,11 @@ fn team_text_says_what_parallel_work_shares() {
     assert!(team.contains("so do not poll: do other work or end your turn"), "{team}");
     assert!(team.contains("Agents in this checkout share your files: give each its own files, or a worktree to edit on, and tell it what the others are changing."), "{team}");
     assert!(team.contains("which keeps its context"), "{team}");
+    // What the Delegating and Parallel work rules of the system prompt said.
+    assert!(team.contains("Hand off work that takes many steps when you need only its result"), "{team}");
+    assert!(team.contains("Read files yourself when you will edit them or need their exact text"), "{team}");
+    assert!(team.contains("A whole feature, or work another session here would collide with, gets its own worktree."), "{team}");
+    assert!(team.contains("Do not redo delegated work, and check the claims you rely on."), "{team}");
     assert!(team.contains("from the last commit, without uncommitted changes, installed dependencies or build output"), "{team}");
 }
 

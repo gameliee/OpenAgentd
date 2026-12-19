@@ -58,6 +58,26 @@ fn assistant_content_rules_match_v2() {
     assert_eq!(out[4]["content"], "...");
 }
 
+/// Only the self-hosted dialect sends earlier reasoning back, next to the
+/// content or tool calls; a reasoning-only turn keeps it as content.
+#[test]
+fn self_hosted_sends_earlier_reasoning() {
+    let tc = ToolCall::new("c1", "read", "{}");
+    let msgs = vec![
+        ChatMessage::user("hi"),
+        ChatMessage::Assistant(AssistantMessage { reasoning_content: Some("plan".into()), tool_calls: Some(vec![tc]), ..Default::default() }),
+        ChatMessage::tool("c1", Some("read".into()), "ok"),
+        ChatMessage::Assistant(AssistantMessage { reasoning_content: Some("check".into()), content: Some("done".into()), ..Default::default() }),
+        ChatMessage::Assistant(AssistantMessage { reasoning_content: Some("only".into()), ..Default::default() }),
+    ];
+    let out = convert_messages(&msgs, CompletionsDialect::Legacy);
+    assert_eq!(out[1]["reasoning_content"], "plan");
+    assert_eq!(out[3]["reasoning_content"], "check");
+    assert_eq!((&out[4]["content"], out[4].get("reasoning_content")), (&json!("only"), None));
+    let out = convert_messages(&msgs, CompletionsDialect::OpenAi);
+    assert!(out.iter().all(|m| m.get("reasoning_content").is_none()));
+}
+
 #[test]
 fn request_fields_per_dialect() {
     let mut kw = Kwargs::new();
@@ -295,4 +315,93 @@ async fn codex_turn_state_and_stream_assembly() {
     assert!(!has(0, "x-codex-turn-state") && has(1, "x-codex-turn-state: tok-1") && !has(2, "x-codex-turn-state"));
     assert!(has(0, "session-id: s1") && has(0, "x-codex-routing-hint: model=gpt-5.4"));
     assert!(reqs[0].contains("\"instructions\":\"sys\"") && reqs[0].contains("\"prompt_cache_key\":\"s1\""));
+}
+
+/// The Responses API takes text parts only in a function_call_output: a tool
+/// result carrying an image must arrive as its text, not as input_image parts.
+#[test]
+fn responses_tool_output_is_text_only_even_with_images() {
+    let h = ResponsesHandler::new("m", "http://127.0.0.1:1", vec![], false);
+    let image = ContentBlock::ImageData { data: "QUJD".into(), media_type: "image/png".into() };
+    let msgs = vec![ChatMessage::Tool {
+        content: Some("see image".into()),
+        tool_call_id: "c1".into(),
+        name: Some("read".into()),
+        parts: Some(vec![ContentBlock::text("see image"), image]),
+        meta: Default::default(),
+    }];
+    let out = h.convert_messages(&msgs);
+    assert_eq!(out[0], json!({"type": "function_call_output", "call_id": "c1", "output": "see image"}));
+    // All-text parts keep their input_text shape.
+    let msgs =
+        vec![ChatMessage::Tool { content: None, tool_call_id: "c2".into(), name: Some("read".into()), parts: Some(vec![ContentBlock::text("ok")]), meta: Default::default() }];
+    let out = h.convert_messages(&msgs);
+    assert_eq!(out[0]["output"], json!([{"type": "input_text", "text": "ok"}]));
+}
+
+fn off_kw() -> Kwargs {
+    [("thinking_level".to_string(), json!("none"))].into_iter().collect()
+}
+
+/// A model nobody has listed yet gets the current API's rules: OpenAI's own
+/// models from GPT-6 on reject `reasoning effort: none`, so Off sends `low`;
+/// the older models that take `none` are the listed exception, and other
+/// OpenAI-compatible servers keep `none`.
+#[test]
+fn off_on_an_unlisted_openai_model_sends_the_lowest_effort() {
+    let msgs = [ChatMessage::user("x")];
+    let chat = |model: &str, base: &str| CompletionsHandler::new(model, base, vec![], CompletionsDialect::OpenAi).build_request(&msgs, None, false, &off_kw());
+    assert_eq!(chat("gpt-9-zeta", "https://api.openai.com/v1")["reasoning_effort"], "low");
+    assert_eq!(chat("gpt-5-legacy-made-up", "https://api.openai.com/v1")["reasoning_effort"], "none");
+    assert_eq!(chat("gpt-9-zeta", "https://openrouter.ai/api/v1")["reasoning_effort"], "none");
+    let responses = |base: &str| ResponsesHandler::new("gpt-9-zeta", base, vec![], false).build_request(&msgs, None, false, &off_kw());
+    assert_eq!(responses("https://api.openai.com/v1")["reasoning"], json!({"effort": "low"}));
+    assert_eq!(responses("https://opencode.ai/zen/v1")["reasoning"], json!({"effort": "none"}));
+    let mut codex = ResponsesHandler::new("gpt-9-zeta", "https://chatgpt.com/backend-api/codex", vec![], true);
+    codex.flavor = Flavor::Codex(Arc::new(CodexTurn::default()));
+    assert_eq!(codex.build_request(&msgs, None, false, &off_kw())["reasoning"], json!({"effort": "low"}));
+}
+
+/// A PDF from `read` goes out as a file part; an image part with a PDF data
+/// URL is refused.
+#[test]
+fn a_pdf_part_is_sent_as_a_file() {
+    let parts = [ContentBlock::ImageData { data: "JVBERi0=".into(), media_type: "application/pdf".into() }];
+    assert_eq!(oai_parts(&parts)[0], json!({"type": "file", "file": {"filename": "document.pdf", "file_data": "data:application/pdf;base64,JVBERi0="}}));
+    assert_eq!(responses::resp_parts(&parts)[0], json!({"type": "input_file", "filename": "document.pdf", "file_data": "data:application/pdf;base64,JVBERi0="}));
+}
+
+/// An output item type this code does not know (a new hosted tool, say) is
+/// skipped, streamed or not, and the text around it still arrives.
+#[test]
+fn unknown_responses_output_items_are_skipped() {
+    let h = ResponsesHandler::new("m", "https://api.openai.com/v1", vec![], false);
+    let data = json!({"output": [
+        {"type": "future_tool_call", "id": "x1", "payload": {"a": 1}},
+        {"type": "message", "content": [{"type": "output_text", "text": "done"}]},
+    ]});
+    let a = h.parse_response(&data, None);
+    assert_eq!(a.content.as_deref(), Some("done"));
+    assert!(a.tool_calls.is_none());
+
+    let mut p = ResponsesStreamParser::new("m".into());
+    let mut all = vec![];
+    all.extend(p.feed(&json!({"type": "response.output_item.added", "output_index": 0, "item": {"type": "future_tool_call", "id": "x1"}}), "").unwrap());
+    all.extend(p.feed(&json!({"type": "response.future_tool_call.delta", "item_id": "x1", "delta": "?"}), "").unwrap());
+    all.extend(p.feed(&json!({"type": "response.output_item.done", "output_index": 0, "item": {"type": "future_tool_call", "id": "x1"}}), "").unwrap());
+    all.extend(p.feed(&json!({"type": "response.output_text.delta", "item_id": "msg_1", "delta": "done"}), "").unwrap());
+    assert_eq!(streamed_text(&all), "done");
+    assert!(all.iter().all(|c| c.choices.iter().all(|ch| ch.delta.tool_calls.is_none())));
+}
+
+/// Cloudflare Workers AI (Kimi and others) streams its thinking in a
+/// `reasoning` field; it reaches the reasoning text, not the reply.
+#[test]
+fn a_reasoning_field_is_read_as_reasoning() {
+    let chunk = parse_stream_chunk_ext(&json!({"id": "c1", "choices": [{"index": 0, "delta": {"reasoning": "think"}}]}), false).unwrap();
+    assert_eq!(chunk.choices[0].delta.reasoning_content.as_deref(), Some("think"));
+    assert_eq!(chunk.choices[0].delta.content, None);
+    let h = h(CompletionsDialect::OpenAi);
+    let a = h.parse_response(&json!({"choices": [{"message": {"content": "hi", "reasoning": "think"}}]}), None);
+    assert_eq!((a.content.as_deref(), a.reasoning_content.as_deref()), (Some("hi"), Some("think")));
 }

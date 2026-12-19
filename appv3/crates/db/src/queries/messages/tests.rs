@@ -38,7 +38,7 @@ async fn queued_queries_use_the_queued_index() {
     }
 }
 
-/// v3's extra indexes must not take the history page off `(seq, id)`.
+/// The extra `session_messages` indexes must not take the history page off `(seq, id)`.
 #[tokio::test]
 async fn history_page_keeps_the_seq_index() {
     let dir = tempfile::tempdir().unwrap();
@@ -106,6 +106,27 @@ async fn the_latest_request_from_another_session_counts_hops() {
     assert!(!has_queued_from(&pool, &sid, "b").await.unwrap(), "b's message already ran");
 }
 
+#[tokio::test]
+async fn a_prompt_the_user_writes_ends_the_chain_of_hops() {
+    let dir = tempfile::tempdir().unwrap();
+    let pool = crate::create_pool(dir.path().join("t.db")).await.unwrap();
+    let id = uuid::Uuid::now_v7();
+    let sid = id.to_string();
+    crate::create_session(&pool, crate::NewSession { id: Some(id), workspace: "/w".into(), ..Default::default() }).await.unwrap();
+    let mut e = Map::new();
+    e.insert("sent_from".into(), serde_json::json!({"session_id": "a", "reply": true, "hops": 3}));
+    save_message(&pool, &sid, NewMessage { extra: Some(e.clone()), ..NewMessage::user("do it") }).await.unwrap();
+    assert_eq!(latest_sent_from(&pool, &sid).await.unwrap().unwrap()["hops"], 3);
+    let mut hidden = Map::new();
+    hidden.insert("hidden_from_user".into(), Value::Bool(true));
+    save_message(&pool, &sid, NewMessage { extra: Some(hidden), ..NewMessage::user("runtime note") }).await.unwrap();
+    assert_eq!(latest_sent_from(&pool, &sid).await.unwrap().unwrap()["hops"], 3, "a hidden note is not the user's prompt");
+    save_message(&pool, &sid, NewMessage::user("now this")).await.unwrap();
+    assert!(latest_sent_from(&pool, &sid).await.unwrap().is_none(), "the user's prompt starts the chain again");
+    save_message(&pool, &sid, NewMessage { extra: Some(e), ..NewMessage::user("again") }).await.unwrap();
+    assert_eq!(latest_sent_from(&pool, &sid).await.unwrap().unwrap()["hops"], 3);
+}
+
 /// The snapshot sweep read every column of every row (13k rows with their
 /// tool output on a long session) only to find `extra.snapshot`.
 #[tokio::test]
@@ -140,4 +161,42 @@ async fn snapshot_marks_match_the_full_rows_without_reading_them() {
     assert_eq!(snapshot_marks(&pool, &db_sid).await.unwrap(), full);
     let p = plan(&pool, SNAPSHOT_MARKS_SQL, 1).await;
     assert!(p.contains("ix_session_messages_session_seq_id") && !p.contains("TEMP B-TREE"), "{p}");
+}
+
+/// A cancel that read the row while it was queued must not delete it once a
+/// release has made it a sent message.
+#[tokio::test]
+async fn a_stale_cancel_does_not_delete_a_message_that_was_released() {
+    let dir = tempfile::tempdir().unwrap();
+    let pool = crate::create_pool(dir.path().join("t.db")).await.unwrap();
+    let s = crate::queries::sessions::create_session(&pool, crate::NewSession { workspace: "/w".into(), ..Default::default() }).await.unwrap();
+    let queued = save_message(&pool, &s.id, NewMessage { kind: Some("queued".into()), ..NewMessage::user("later") }).await.unwrap();
+    let stale = get_message(&pool, &queued.id).await.unwrap().unwrap();
+    assert!(may_cancel(&stale));
+    release_queued_user_messages(&pool, &s.id, None).await.unwrap();
+
+    let mut tx = pool.begin().await.unwrap();
+    assert!(!take_back(&mut tx, &stale.session_id, &stale).await.unwrap(), "deleted a sent message");
+    tx.commit().await.unwrap();
+    assert_eq!(get_message(&pool, &queued.id).await.unwrap().unwrap().kind, "chat");
+}
+
+#[tokio::test]
+async fn cancelling_a_queued_message_removes_it_and_what_is_attached() {
+    let dir = tempfile::tempdir().unwrap();
+    let pool = crate::create_pool(dir.path().join("t.db")).await.unwrap();
+    let s = crate::queries::sessions::create_session(&pool, crate::NewSession { workspace: "/w".into(), ..Default::default() }).await.unwrap();
+    let queued = save_message(&pool, &s.id, NewMessage { kind: Some("queued".into()), ..NewMessage::user("later") }).await.unwrap();
+    let file = dir.path().join("a.txt");
+    std::fs::write(&file, "x").unwrap();
+    sqlx::query("UPDATE session_messages SET extra = ? WHERE id = ?")
+        .bind(serde_json::json!({"attachments": [{"path": file}]}).to_string())
+        .bind(&queued.id)
+        .execute(&pool)
+        .await
+        .unwrap();
+    assert!(cancel_queued_user_message(&pool, &s.id, &queued.id).await.unwrap());
+    assert!(get_message(&pool, &queued.id).await.unwrap().is_none());
+    assert!(!file.exists());
+    assert!(!cancel_queued_user_message(&pool, &s.id, &queued.id).await.unwrap(), "nothing left to cancel");
 }

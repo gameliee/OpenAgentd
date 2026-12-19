@@ -37,8 +37,6 @@ pub const MAX_SCRIPT_CALLS: usize = 200;
 pub const MAX_SCRIPT_OUTPUT: usize = 50_000;
 /// Most nested calls listed in the result; the rest are counted.
 const MAX_TRACE_LINES: usize = 30;
-/// Nested calls a script runs at once.
-pub const MAX_CONCURRENT_NESTED: usize = 10;
 /// Most media blocks (images) one script returns to the model; when a script
 /// produces more, the latest are kept in call order.
 pub const MAX_SCRIPT_IMAGES: usize = 10;
@@ -217,7 +215,7 @@ fn result_size(text: &str, images: usize) -> String {
 fn is_media(block: &ContentBlock) -> bool {
     match block {
         ContentBlock::Text { .. } => false,
-        ContentBlock::ImageData { .. } | ContentBlock::ImageUrl { .. } => true,
+        ContentBlock::ImageData { .. } | ContentBlock::ImageUrl { .. } | ContentBlock::MediaFile { .. } => true,
     }
 }
 
@@ -357,10 +355,11 @@ fn parse_source(ctx: &ToolContext, args: &Value, dirs: &ScriptDirs) -> Result<So
 /// Shorten a nested `shell` call's timeout to the time the script has left.
 fn clamp_shell_timeout(args: &mut Value, left: Duration) {
     let left_s = left.as_secs().max(1);
-    let asked = args.get("timeout_seconds").and_then(Value::as_u64).unwrap_or(appv3_tools::shell::DEFAULT_TIMEOUT_SECONDS);
+    let asked = ["timeout", "timeout_seconds"].iter().find_map(|k| args.get(*k).and_then(Value::as_u64)).unwrap_or(appv3_tools::shell::DEFAULT_TIMEOUT_SECONDS);
     if asked > left_s {
         if let Some(o) = args.as_object_mut() {
-            o.insert("timeout_seconds".into(), Value::from(left_s));
+            o.remove("timeout_seconds");
+            o.insert("timeout".into(), Value::from(left_s));
         }
     }
 }
@@ -417,15 +416,10 @@ impl Tool for ScriptTool {
             let (runner, trace, sink, collected) = (runner.clone(), trace.clone(), sink.clone(), collected.clone());
             Box::pin(async move {
                 let t = Instant::now();
-                let result = match refused_in_script(&name, &call_args) {
-                    Some(why) => Err(format!("{name} cannot be called from a script: {why}")),
-                    None => {
-                        if name == "shell" {
-                            clamp_shell_timeout(&mut call_args, deadline.saturating_duration_since(Instant::now()));
-                        }
-                        runner(name, call_args).await
-                    }
-                };
+                if name == "shell" {
+                    clamp_shell_timeout(&mut call_args, deadline.saturating_duration_since(Instant::now()));
+                }
+                let result = runner(name, call_args).await;
                 let ms = t.elapsed().as_millis();
                 let (end, js_result) = match result {
                     Ok(out) => {
@@ -540,10 +534,14 @@ mod tests {
     fn shell_timeouts_shrink_to_the_time_left() {
         let mut a = json!({"command": "sleep 1000"});
         clamp_shell_timeout(&mut a, Duration::from_secs(30));
-        assert_eq!(a["timeout_seconds"], 30);
-        let mut a = json!({"command": "x", "timeout_seconds": 5});
+        assert_eq!(a["timeout"], 30);
+        let mut a = json!({"command": "x", "timeout": 5});
         clamp_shell_timeout(&mut a, Duration::from_secs(30));
-        assert_eq!(a["timeout_seconds"], 5);
+        assert_eq!(a["timeout"], 5);
+        // The old name is read too, and replaced when shortened.
+        let mut a = json!({"command": "x", "timeout_seconds": 1000});
+        clamp_shell_timeout(&mut a, Duration::from_secs(30));
+        assert_eq!(a, json!({"command": "x", "timeout": 30}));
     }
 
     #[test]

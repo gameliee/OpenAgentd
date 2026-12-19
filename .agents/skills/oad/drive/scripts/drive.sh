@@ -24,7 +24,8 @@ EVIDENCE_ROOT=${EVIDENCE_ROOT:-$ROOT/.openagentd/drive}
 # DRIVE_PROFILE=release runs an optimized backend (scripts/perf measures against one).
 DRIVE_PROFILE=${DRIVE_PROFILE:-debug}
 case "$DRIVE_PROFILE" in debug|release) ;; *) echo "[drive] DRIVE_PROFILE must be debug or release" >&2; exit 1 ;; esac
-AGENTD="$ROOT/appv3/target/$DRIVE_PROFILE/agentd"
+# cargo builds into CARGO_TARGET_DIR when it is set, so the binary is there too.
+AGENTD="${CARGO_TARGET_DIR:-$ROOT/appv3/target}/$DRIVE_PROFILE/agentd"
 API="http://127.0.0.1:$API_PORT/api"
 WEB="http://localhost:$WEB_PORT"
 
@@ -127,8 +128,9 @@ cmd_up() {
   echo $! >"$DRIVE_DIR/api.pid"
   wait_for "backend" "$API/health/ready" api
 
-  # Point the agent's default model at the stub (settings.yaml → agent:).
-  curl -sf -X PUT "$API/agent/settings" -H 'Content-Type: application/json' -d '{"model": "local:stub"}' >/dev/null \
+  # Give the default agent the stub, as a first model choice does: it writes
+  # config/agents/openagentd.md.
+  curl -sf -X POST "$API/settings/default-model" -H 'Content-Type: application/json' -d '{"provider_model": "local:stub"}' >/dev/null \
     || fail "the backend did not take the stub as the default model"
 
   # Have the backend read each provider's model list from the stub, as the
@@ -171,7 +173,28 @@ cmd_doctor() {
   check "every backend module started" modules_ok
   check "backend runs the current build" build_is_current
   check "web UI serves the app" curl -sf "$WEB/"
+  outside_clients
   [[ $bad -eq 0 ]] || fail "not worth driving: run 'drive.sh up' again"
+}
+
+# A page held open on the drive's ports by another process (a Preview tab of
+# the installed app, a browser left open) keeps an event feed open, so the
+# backend counts a page loader and the preview journey waits on it. Before a
+# run, only our own processes should hold a connection to them.
+outside_clients() {
+  local ours=() pid port cmd
+  for name in web api model; do
+    pid=$(alive "$name") || continue
+    ours+=("$pid" $(pgrep -P "$pid" || true))
+  done
+  for port in "$WEB_PORT" "$API_PORT"; do
+    { lsof -nP -iTCP:"$port" -sTCP:ESTABLISHED -Fpc 2>/dev/null || true; } \
+      | awk '/^p/ { p = substr($0, 2) } /^c/ { print p "\t" substr($0, 2) }' \
+      | while IFS=$'\t' read -r pid cmd; do
+      [[ " ${ours[*]} " == *" $pid "* ]] && continue
+      log "WARN  pid $pid ($cmd) holds a connection to :$port; a page outside this run may count as a page loader (close it, or use other ports)"
+    done
+  done
 }
 
 modules_ok() {

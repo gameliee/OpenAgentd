@@ -1,4 +1,4 @@
-import { useEffect } from 'react'
+import { useEffect, useState } from 'react'
 import { useMutation, useQuery, useQueryClient, type QueryClient } from '@tanstack/react-query'
 import {
   getPluginMarketplace,
@@ -8,6 +8,7 @@ import {
   type PluginBundle,
   type PluginsResponse,
 } from '@/api/client'
+import { removePluginBundle } from '@/api/client/plugin-updates'
 import { queryKeys } from './keys'
 
 /** How often to re-read the list while an enabled bundle is still starting. */
@@ -20,23 +21,23 @@ export const PLUGINS_PENDING_POLL_MS = 2_000
  * bundle's state, unlike an MCP server's.
  */
 export function pluginsPollInterval(data: PluginsResponse | undefined): number | false {
-  const starting = data?.bundles?.some((b) => b.enabled && b.state === 'pending') ?? false
+  const starting = data?.bundles.some((b) => b.enabled && b.state === 'pending') ?? false
   return starting ? PLUGINS_PENDING_POLL_MS : false
 }
 
 /**
- * Plugin status (v3 `api.plugins`). Deliberately not re-exported from the
- * queries barrel: only lazily loaded UI (the Plugins page, the plugin notice)
- * uses it, which keeps it out of the eager bundle.
+ * Plugin status (`api.plugins`). Deliberately not re-exported from the
+ * queries barrel: only lazily loaded UI (the Plugins page) uses it, which
+ * keeps it out of the eager bundle.
  */
 export function usePluginsQuery(enabled = true, options?: { pollWhilePending?: boolean }) {
   return useQuery({
     queryKey: queryKeys.plugins(),
     queryFn: listPlugins,
     enabled,
-    // Single-file plugins load once per server process, and `config_changed`
-    // invalidates this entry when plugin files change on disk. A bundle's own
-    // changes (turning it on or off, Reload) write the answer in place.
+    // `config_changed` invalidates this entry when plugin files change on
+    // disk. A bundle's own changes (turning it on or off, Reload) write the
+    // answer in place.
     staleTime: 60_000,
     // Opt-in: only the page that shows live state wants the extra traffic.
     refetchInterval: options?.pollWhilePending
@@ -46,7 +47,7 @@ export function usePluginsQuery(enabled = true, options?: { pollWhilePending?: b
 }
 
 /** The MCP servers and skills a bundle brings come and go with it. */
-function invalidateBundleContent(client: QueryClient) {
+export function invalidateBundleContent(client: QueryClient) {
   void client.invalidateQueries({ queryKey: queryKeys.mcp.all() })
   void client.invalidateQueries({ queryKey: queryKeys.skillFiles.all() })
 }
@@ -57,9 +58,7 @@ function patchBundle(
   patch: (bundle: PluginBundle) => PluginBundle,
 ) {
   client.setQueryData<PluginsResponse>(queryKeys.plugins(), (old) =>
-    old?.bundles
-      ? { ...old, bundles: old.bundles.map((b) => (b.name === name ? patch(b) : b)) }
-      : old,
+    old ? { ...old, bundles: old.bundles.map((b) => (b.name === name ? patch(b) : b)) } : old,
   )
 }
 
@@ -109,11 +108,29 @@ export function useReloadPluginsMutation() {
 }
 
 /**
+ * Remove an installed plugin. The plugins, the marketplace's marks and the
+ * update records (all under `plugins`) refresh after, whatever the answer.
+ */
+export function useRemovePluginMutation() {
+  const client = useQueryClient()
+  return useMutation({
+    mutationFn: removePluginBundle,
+    onSettled: () => {
+      void client.invalidateQueries({ queryKey: queryKeys.plugins() })
+      invalidateBundleContent(client)
+    },
+  })
+}
+
+/**
  * The marketplace's plugins. The cached list shows at once; opening it also
- * fetches the list now, as the connector gallery does.
+ * fetches the list now, as the connector gallery does. `fresh` is true once
+ * that fetch has answered (or failed), so a caller looking for one plugin
+ * does not give up on the cached copy alone.
  */
 export function usePluginMarketplaceQuery() {
   const client = useQueryClient()
+  const [fresh, setFresh] = useState(false)
   const query = useQuery({
     queryKey: queryKeys.pluginMarketplace(),
     queryFn: () => getPluginMarketplace(false),
@@ -122,10 +139,16 @@ export function usePluginMarketplaceQuery() {
   useEffect(() => {
     let live = true
     getPluginMarketplace(true)
-      .then((m) => { if (live) client.setQueryData(queryKeys.pluginMarketplace(), m) })
+      .then(async (m) => {
+        if (!live) return
+        // A read of the cached copy still in flight would land over the fresh list.
+        await client.cancelQueries({ queryKey: queryKeys.pluginMarketplace() })
+        client.setQueryData(queryKeys.pluginMarketplace(), m)
+      })
       // The list already shown stays; the next open tries again.
       .catch(() => {})
+      .finally(() => { if (live) setFresh(true) })
     return () => { live = false }
   }, [client])
-  return query
+  return { ...query, fresh }
 }

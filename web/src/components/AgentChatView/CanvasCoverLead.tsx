@@ -10,7 +10,6 @@
 import { ChevronLeft } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { StatusChip } from '@/components/ui/chip'
-import type { OS } from '@/hooks/use-platform'
 import { STATUS } from '@/lib/status'
 import { cn } from '@/lib/utils'
 import { useAgentStore } from '@/stores/useAgentStore'
@@ -19,7 +18,7 @@ import { isRunLive } from '@/stores/useAgentStore/run-state'
 import { ChatHeaderLead } from './AgentChatHeader'
 
 /** What the covered chat is doing, in the shared words: it waits on you, or it runs. */
-export function useCoveredChatState(): 'needsYou' | 'running' | null {
+function useCoveredChatState(): 'needsYou' | 'running' | null {
   const waiting = useAgentStore((s) => openQuestion(s) !== null)
   const running = useAgentStore((s) => isRunLive(s.sessionRun))
   return waiting ? 'needsYou' : running ? 'running' : null
@@ -28,7 +27,6 @@ export function useCoveredChatState(): 'needsYou' | 'running' | null {
 export function CanvasCoverLead({
   isMacOverlay,
   sidebarShown,
-  os,
   onSidebarToggle,
   onSearch,
   onNewChat,
@@ -38,7 +36,6 @@ export function CanvasCoverLead({
 }: {
   isMacOverlay: boolean
   sidebarShown: boolean
-  os: OS
   onSidebarToggle: () => void
   onSearch?: () => void
   onNewChat?: () => void
@@ -54,7 +51,6 @@ export function CanvasCoverLead({
       <ChatHeaderLead
         sidebarShown={sidebarShown}
         isMacOverlay={isMacOverlay}
-        os={os}
         onSidebarToggle={onSidebarToggle}
         onSearch={onSearch}
         onNewChat={onNewChat}

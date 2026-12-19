@@ -15,6 +15,7 @@ import { useToastStore } from '@/stores/useToastStore'
 import { useAgentStore } from '@/stores/useAgentStore'
 import type { AgentStream } from '@/stores/useAgentStore/types'
 import { useSkippableTimers } from '../../fake-timers'
+import { hoverForTooltip } from '@/__tests__/helpers/tooltip'
 
 const WS = '/Users/me/project'
 const ORIGIN = 'http://127.0.0.1:52011'
@@ -41,6 +42,8 @@ let workspacePages: string[] = []
 let missingPaths = new Set<string>()
 // Workspace paths whose preview answer waits until released (a slow start).
 let heldPaths = new Map<string, Promise<void>>()
+// Every preview answer waits on this while it is set (a listener that never answers).
+let holdAll: Promise<void> | null = null
 
 // The previewed page is simulated with postMessage: answer the iframe's own
 // page load locally instead of reaching for the network.
@@ -61,12 +64,14 @@ beforeEach(() => {
   workspaceFiles = []
   missingPaths = new Set()
   heldPaths = new Map()
+  holdAll = null
   globalThis.fetch = mock(async (input: unknown, raw?: unknown) => {
     const url = String(input)
     const init = raw as RequestInit | undefined
     if (url.endsWith('/api/preview')) {
       const body = JSON.parse(String(init?.body)) as Record<string, unknown>
       previewBodies.push(body)
+      if (holdAll) await holdAll
       if (typeof body.path === 'string') await heldPaths.get(body.path)
       if (typeof body.path === 'string' && missingPaths.has(body.path)) {
         return new Response(JSON.stringify({ detail: `'${body.path}' is not a file in the workspace.` }), { status: 422 })
@@ -470,6 +475,19 @@ describe('PreviewTabView', () => {
     expect((screen.getByRole('button', { name: /^Comment on an element/ }) as HTMLButtonElement).disabled).toBe(false)
   })
 
+  it('a coming back whose listener never answers does not block the next one', async () => {
+    await renderView()
+    const timers = (grace = useSkippableTimers({ atLeast: 5000 }))
+    holdAll = new Promise<void>(() => {})
+    const asked = previewBodies.length
+    act(() => { document.dispatchEvent(new Event('visibilitychange')) })
+    await waitFor(() => expect(previewBodies.length).toBe(asked + 1))
+    // Past the coming back's deadline, the next one asks again.
+    await act(async () => { timers.skip(30_000) })
+    act(() => { document.dispatchEvent(new Event('visibilitychange')) })
+    await waitFor(() => expect(previewBodies.length).toBe(asked + 2))
+  })
+
   it('shows a loading bar from the moment the page starts to leave until the next one loads', async () => {
     const { iframe, frameWindow } = await renderView()
     expect(screen.queryByRole('progressbar', { name: 'Loading page' })).toBeNull()
@@ -754,8 +772,8 @@ describe('PreviewTabView', () => {
     expect(forward.getAttribute('aria-description')).toBe("Can't go forward yet: the page is still loading")
 
     // The tooltip says the reason, not just "Back", while the button is disabled.
-    fireEvent.mouseEnter(back.parentElement as HTMLElement)
-    expect((await screen.findByRole('tooltip', undefined, { timeout: 1500 })).textContent).toBe("Can't go back yet: the page is still loading")
+    const tip = await hoverForTooltip(() => fireEvent.mouseEnter(back.parentElement as HTMLElement))
+    expect(tip.textContent).toBe("Can't go back yet: the page is still loading")
     fireEvent.mouseLeave(back.parentElement as HTMLElement)
 
     fromPage(frameWindow, { type: 'ready', path: '/pricing', title: 'Pricing', status: 'ok' })

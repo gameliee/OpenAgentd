@@ -70,6 +70,8 @@ pub struct Inner {
     /// Rewrites the next pending object served (a malicious cloud).
     pub tamper_pending: Option<fn(&mut Value)>,
     pub signed_requests: usize,
+    /// Nonces handed out by `POST /v1/auth/nonce` (not the ones that ride on answers).
+    pub nonce_fetches: usize,
     /// relay token → (account, device)
     pub tokens: HashMap<String, (String, String)>,
     /// slot id → invitation.
@@ -91,6 +93,9 @@ pub struct Inner {
     pub relay_token_delay: Option<std::time::Duration>,
     /// Holds an offer until the test releases it: (seen, release).
     pub offer_barrier: Option<(Arc<tokio::sync::Notify>, Arc<tokio::sync::Notify>)>,
+    /// Holds the account creation (genesis) until the test releases it:
+    /// (seen, release).
+    pub genesis_barrier: Option<(Arc<tokio::sync::Notify>, Arc<tokio::sync::Notify>)>,
     /// Holds a device-code poll this long while the code is pending, so an
     /// approval answers it at once instead of a poll interval later.
     pub pending_hold: Option<std::time::Duration>,
@@ -311,6 +316,11 @@ pub(crate) fn problem(a: &Account) -> Option<Response> {
 }
 
 async fn genesis(State(f): State<Fake>, headers: HeaderMap, Json(body): Json<Value>) -> Response {
+    let barrier = f.0.lock().unwrap().genesis_barrier.clone();
+    if let Some((seen, release)) = barrier {
+        seen.notify_one();
+        release.notified().await;
+    }
     let mut s = f.0.lock().unwrap();
     let (account, device) = match session_of(&s, &headers) {
         Ok(v) => v,
@@ -533,6 +543,7 @@ macro_rules! signed_or_return {
 
 async fn nonce(State(f): State<Fake>, Json(body): Json<Value>) -> Response {
     let mut s = f.0.lock().unwrap();
+    s.nonce_fetches += 1;
     let n = format!("n1.{}.{}", rand_id(24), rand_id(24));
     s.nonces.insert(n.clone(), (body["account_id"].as_str().unwrap_or("").into(), body["device_id"].as_str().unwrap_or("").into()));
     Json(json!({ "nonce": n, "expires_in": 120, "expires_at": 0 })).into_response()

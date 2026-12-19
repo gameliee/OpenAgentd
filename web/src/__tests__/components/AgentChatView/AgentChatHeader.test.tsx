@@ -1,6 +1,6 @@
 import type { ComponentProps } from 'react'
 import { describe, expect, it, mock } from 'bun:test'
-import { render, screen } from '@testing-library/react'
+import { cleanup, render, screen } from '@testing-library/react'
 import '@testing-library/jest-dom'
 import userEvent from '@testing-library/user-event'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
@@ -8,6 +8,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { AgentChatHeader } from '@/components/AgentChatView/AgentChatHeader'
 import { queryKeys } from '@/queries/keys'
 import { headerProps } from '@/__tests__/helpers/chatview/header-props'
+import { hoverForTooltip } from '@/__tests__/helpers/tooltip'
 
 function renderHeader(overrides: Partial<ComponentProps<typeof AgentChatHeader>> = {}) {
   const props = headerProps({ isMobile: true, ...overrides })
@@ -172,9 +173,7 @@ describe('AgentChatHeader', () => {
       const user = userEvent.setup()
       renderHeader({ isMobile: false })
 
-      await user.hover(screen.getByText('Fix updater restart'))
-
-      const tooltip = await screen.findByRole('tooltip')
+      const tooltip = await hoverForTooltip(() => user.hover(screen.getByText('Fix updater restart')))
       expect(tooltip).toHaveTextContent('Fix updater restart')
       expect(tooltip).not.toHaveTextContent(/rename/i)
     })
@@ -251,8 +250,8 @@ describe('AgentChatHeader', () => {
       ['Canvas', /^Show canvas \((⌘D|Ctrl\+D)\)$/],
     ]
     for (const [name, form] of cases) {
-      await user.hover(screen.getByRole('button', { name }))
-      expect([name, (await screen.findByRole('tooltip')).textContent?.match(form) !== null]).toEqual([name, true])
+      const tip = await hoverForTooltip(() => user.hover(screen.getByRole('button', { name })))
+      expect([name, tip.textContent?.match(form) !== null]).toEqual([name, true])
       await user.unhover(screen.getByRole('button', { name }))
     }
   })
@@ -288,10 +287,7 @@ describe('AgentChatHeader', () => {
     const user = userEvent.setup()
     renderHeader({ isMobile: false, sessionTitle: null })
 
-    await user.hover(screen.getByText('Workspace A'))
-
-    // Tooltips open after the hover delay.
-    expect(await screen.findByRole('tooltip')).toHaveTextContent('/Users/name/Workspace A')
+    expect(await hoverForTooltip(() => user.hover(screen.getByText('Workspace A')))).toHaveTextContent('/Users/name/Workspace A')
   })
 
   it('never leaks the home path into the chat workspace tooltip', async () => {
@@ -303,9 +299,7 @@ describe('AgentChatHeader', () => {
       sessionTitle: null,
     })
 
-    await user.hover(screen.getByText('Chat'))
-
-    expect(await screen.findByRole('tooltip')).toHaveTextContent('Chat')
+    expect(await hoverForTooltip(() => user.hover(screen.getByText('Chat')))).toHaveTextContent('Chat')
     expect(screen.queryByText('/Users/name')).not.toBeInTheDocument()
   })
 
@@ -348,6 +342,17 @@ describe('AgentChatHeader', () => {
       expect(screen.getByRole('status', { name: "Loading the session's title" })).toBeTruthy()
       expect(screen.queryByText('Choose a workspace')).toBeNull()
       expect(screen.queryByText('Untitled session')).toBeNull()
+    })
+
+    it('gives a draft the title alone: its workspace is on the chip below, not repeated in the bar', () => {
+      const { container } = renderHeader({ onBack: () => undefined, sessionId: null, sessionTitle: null })
+      const title = container.querySelector('[data-phone-nav-title]')!
+      expect(title).toHaveTextContent('New session')
+      expect(title).not.toHaveTextContent('Workspace A')
+      // A saved session keeps its workspace line.
+      cleanup()
+      const saved = renderHeader({ onBack: () => undefined })
+      expect(saved.container.querySelector('[data-phone-nav-title]')).toHaveTextContent('Workspace A')
     })
 
     it('trades the sidebar toggle for ‹ Sessions, which goes back', async () => {

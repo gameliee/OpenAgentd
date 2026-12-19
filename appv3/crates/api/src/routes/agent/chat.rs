@@ -133,11 +133,10 @@ async fn agent_chat(State(st): State<AppState>, req: Request) -> ApiResult<Respo
     let mut errs = vec![];
     let interrupt = form_bool(&form, "interrupt", &mut errs);
     let keep_goal = form_bool(&form, "keep_goal", &mut errs);
-    let fast_mode = form_bool(&form, "fast_mode", &mut errs);
-    // v3 addition: "Queue until done". Only matters when the message queues;
+    // "Queue until done". Only matters when the message queues;
     // an idle agent runs it at once, which is what waiting would have done.
     let hold_until_turn_end = form_bool(&form, "hold_until_turn_end", &mut errs);
-    // v3 addition: `agentd run` sends its prompt here when a server runs.
+    // `agentd run` sends its prompt here when a server runs.
     // Nobody can answer that turn, so it runs unattended.
     let one_shot_run = form_bool(&form, "one_shot_run", &mut errs);
     let workspace = form.opt("workspace");
@@ -151,7 +150,7 @@ async fn agent_chat(State(st): State<AppState>, req: Request) -> ApiResult<Respo
     let session_id = form.opt("session_id");
     let model_raw = form.opt("model");
     let thinking_raw = form.opt("thinking_level");
-    // v3 addition: the account a new session's draft was pinned to.
+    // The account a new session's draft was pinned to.
     let credential_raw = form.opt("credential_id").map(|c| c.trim().to_string()).filter(|c| !c.is_empty());
     let mentions: Option<Vec<String>> = match form.opt("mentions") {
         None => None,
@@ -234,8 +233,11 @@ async fn agent_chat(State(st): State<AppState>, req: Request) -> ApiResult<Respo
         save_run_settings(&st.pool, &sid, row, model_change, None, Some(Some(cred))).await?;
     }
     let message = message.unwrap_or_default();
-    let attachments = form.files;
     let mut extra = serde_json::Map::new();
+    if let Some(surface) = form.get("client_surface").and_then(|s| serde_json::from_value::<appv3_agent::history::ClientSurface>(json!(s)).ok()) {
+        extra.insert("client_surface".into(), json!(surface));
+    }
+    let attachments = form.files;
     if one_shot_run {
         extra.insert(appv3_agent::agent::ONE_SHOT_RUN_EXTRA.to_string(), json!(true));
     }
@@ -262,7 +264,7 @@ async fn agent_chat(State(st): State<AppState>, req: Request) -> ApiResult<Respo
     if resolved.existed_id.is_some() {
         db::cleanup_reverted_tail(&st.pool, &sid).await?;
     }
-    if resolved.existed_id.is_some() && waits_behind_turn(agent.has_active_user_turn(), agent.is_awaiting_question_answer(), hold_until_turn_end) {
+    if resolved.existed_id.is_some() && waits_behind_turn(agent.is_busy(), agent.is_awaiting_question_answer(), hold_until_turn_end) {
         // A question can be open while the turn still runs (it opens before
         // the reply's other tool calls finish). A steer replaces it there
         // too, and so does every tool call waiting for approval; a held
@@ -285,13 +287,12 @@ async fn agent_chat(State(st): State<AppState>, req: Request) -> ApiResult<Respo
                 model_provided,
                 thinking_level: thinking_level.clone(),
                 thinking_level_provided: thinking_provided,
-                fast: fast_mode,
                 hold_until_turn_end,
                 extra: extra.clone(),
             },
         )
         .await?;
-        if !agent.has_active_user_turn() {
+        if !agent.is_busy() {
             agent.activate_queued_user_messages(&sid).await;
         } else if agent.is_stopping() {
             // The stop outlasted the wait above: run the queue once it ends.
@@ -309,7 +310,6 @@ async fn agent_chat(State(st): State<AppState>, req: Request) -> ApiResult<Respo
         model_provided,
         thinking_level,
         thinking_level_provided: thinking_provided,
-        service_tier: fast_mode.then(|| "fast".to_string()),
         mentions,
         origin: "user".into(),
         extra,
@@ -557,9 +557,9 @@ fn serialize_agent(agent: &appv3_agent::Agent, workspace: Option<&str>, custom: 
         "name": agent.name,
         "description": agent.description.clone().unwrap_or_default(),
         "model": agent.model_id,
-        // v3 only: lets the UI name the agent's level when the session sets none.
+        // Lets the UI name the agent's level when the session sets none.
         "thinking_level": agent.thinking_level,
-        "summary_trigger_tokens": appv3_agent::hooks::summarization::resolve_prompt_token_threshold(agent.model_id.as_deref(), custom),
+        "summary_trigger_tokens": appv3_agent::hooks::summarization::threshold::resolve_prompt_token_threshold(agent.model_id.as_deref(), custom),
         "tools": tools.into_iter().map(|(n, d)| json!({"name": n, "description": d})).collect::<Vec<_>>(),
         "mcp_servers": agent.mcp_servers,
         "capabilities": appv3_providers::registry::capabilities_dict(agent.model_id.as_deref()),

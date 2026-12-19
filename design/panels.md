@@ -61,20 +61,33 @@ primitives in `components/ui/`:
   computers from anywhere are first-run screens, so every word on that path
   is an everyday one. Shared strings live in
   `components/settings/pages/remote-copy.tsx` (`FEATURE_NAME`,
-  `DEVICES_PAGE`, `CODE_TIMED_OUT`, `WRONG_NUMBER`, `JOIN_ENDED`,
-  `CAN_ADD_DEVICES`, `CANT_ADD_DEVICES`, `JOINING_COPY`); the phone shell's
+  `ACCOUNT_DEVICES_PAGE`, `CODE_TIMED_OUT`, `WRONG_NUMBER`, `JOIN_ENDED`,
+  `CAN_ADD_DEVICES`, `CANT_ADD_DEVICES`, the setup's step names); the phone shell's
   own messages in `mobile/src-tauri/src/cloud.rs` match them. The account
   site (account.openagentd.dev) uses the same glossary. Remote control has
   one home per platform: Settings → Account devices on the desktop (under
   the Remote control heading, beside Local servers), the account sheet on
   the phone's Computers screen.
 
+  Setting it up is one flow on every device (`AccountSetup`): **Sign in →
+  Add this device → Done**, with a step bar. Sign in opens the browser on
+  the account page with the sign-in code filled in. The account decides the
+  second step: a new account saves its recovery code (Download, Copy code,
+  then two groups typed back); an account with devices approves this one on
+  a device that can add devices, with the matching code shown large, and
+  "No device to approve with? Use your recovery code" as the one fallback.
+  Done on a computer offers to add a phone with an invitation code in
+  place. Scanning goes one way: the device already in the account shows the
+  code and the new phone scans it (the phone's Sign in sits beside Scan QR
+  code); a new device never shows a code for another phone. The roles, a
+  recovery code and an invitation link wait under More options.
+
   | Instead of | Say |
   |---|---|
   | OpenAgentd Cloud, the cloud | Remote control, or nothing at all |
   | signer, approves devices, Can approve other devices, Let it approve new devices | Can add devices (one wording everywhere) |
   | enrollment, pending, roster, joining | wants to join / adding / added |
-  | fingerprint, key | Device ID, and only under a Details row or on the Sign in with Google step, where the account page shows it too |
+  | fingerprint, key | Device ID, and only under a Details row or on the step that waits for the browser, where the account page shows it too |
   | relay | nothing on the main path (a Details row) |
   | user code, the code (8 letters) | sign-in code |
   | 6-digit code, code to compare | matching code (only on the fallback that compares one) |
@@ -119,14 +132,14 @@ Settings adds its own shell on top:
   column.
 - **Pages.** Every page is a row of the sidebar, under a heading for what
   it is about; no page is a list of links to others. **General**:
-  Appearance, Session view, and Desktop app in the desktop app. **Agent**: Models
-  & keys, Tools, Web search, Memory, Sessions, Workspaces. **Remote control**:
+  Appearance, Session view, and Desktop app in the desktop app. **Agent**: Model
+  providers, Agents, Tools, Permissions, Web search, Memory, Sessions, Workspaces. **Remote control**:
   Local servers (this computer, the ones added by address, the local
   network) and Account devices (the account's computers and phones; shown
   where the server has the account, and always in the desktop and phone
   apps). **Extensions**: Skills, Connectors, Plugins. About sits apart at
   the bottom. The phone's Settings list has the same headings and rows.
-  Only an editor (a skill, a connector) opens with Back to its list. A
+  Only an editor (a skill, a connector, an agent) opens with Back to its list. A
   sentence that names a page uses its sidebar name and opens it
   (`SettingsPageLink`); a path names the heading too ("Agent → Web
   search", `pagePath`).
@@ -136,7 +149,7 @@ Settings adds its own shell on top:
   narrow or short for the sidebar, keeps the overlay header
   (`OverlayHeader`) with Back and Done; in dark mode it is `bg-page` with
   no bottom line, so it reads as the card's top.
-- **Models & keys.** Providers split in two: **Connected** (a key, a
+- **Model providers.** Providers split in two: **Connected** (a key, a
   sign-in or a running local server, hidden ones included with their chip)
   first, then **Add a provider**: a filter, the first four, and "Show N
   more" for the rest. A provider to add shows a Connect button where the
@@ -181,6 +194,13 @@ Settings adds its own shell on top:
 - **Long lists are rows, not cards.** Models is one bordered list of
   rows (name, a subline such as "API key · 1 key · 13 models", a status
   chip); a row opens in place. Secondary row actions go in a "More" menu.
+- **Agents are files.** Each profile is a file (`agents/*.md`) naming its
+  own model; the default agent's `model:` is the default model. Settings →
+  Agents shows them as Memory shows pages: the list (where each comes from,
+  its model, "N notes" for fields the app ignores, and "Not loaded" files
+  with why), and the open file as its highlighted text, saved from the save
+  bar. No fields or pickers stand in for the file. A plugin's file is
+  read-only; a phone edits one full screen.
 - **Local servers.** The same `AppBackendPanel` appears in Settings →
   Local servers and as the Computers dialog (with the account's computers
   added). The dialog is used before the app is ready, from the footer

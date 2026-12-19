@@ -1,8 +1,7 @@
 //! `settings.yaml`.
 //!
-//! Field set, defaults and serialisation order match the Pydantic models
-//! (`model_dump(mode="json", exclude_none=True, exclude={"server"})`), so a
-//! file written by v3 is identical to one written by v2.
+//! Field set, defaults and serialisation order are fixed, so saving a file
+//! with no changes rewrites it byte for byte.
 
 use crate::secret_files::write_secret_file;
 use crate::settings::settings;
@@ -22,8 +21,8 @@ pub struct TitleGenerationSettings {
     pub enabled: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
-    /// Retitle a session from its summary after each compaction (v3 only,
-    /// opt-in). Written only when on, so existing files stay unchanged.
+    /// Retitle a session from its summary after each compaction
+    /// (opt-in). Written only when on, so existing files stay unchanged.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub update_after_compaction: bool,
 }
@@ -33,15 +32,14 @@ impl Default for TitleGenerationSettings {
     }
 }
 
-#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
 pub struct SummarizationSettings {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub prompt_token_threshold: Option<i64>,
     /// Compact an idle session (lead or member) before its prompt cache
-    /// expires (v3 only, opt-in). Written only when on, so existing files
-    /// stay unchanged.
-    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    /// expires. Written only when off, so existing files stay unchanged.
+    #[serde(skip_serializing_if = "skip_if_on")]
     pub idle_compaction: bool,
     /// Share of the effective compaction trigger (1-100) a session must reach
     /// before idle compaction runs; `None` means
@@ -51,6 +49,12 @@ pub struct SummarizationSettings {
 }
 
 pub const DEFAULT_IDLE_COMPACTION_PERCENT: i64 = 70;
+
+impl Default for SummarizationSettings {
+    fn default() -> Self {
+        Self { prompt_token_threshold: None, idle_compaction: true, idle_compaction_percent: None }
+    }
+}
 
 impl SummarizationSettings {
     /// The effective idle-compaction percent. A hand-edited value outside
@@ -69,12 +73,12 @@ impl SummarizationSettings {
 
 /// `goals` — limits of the goal an approved plan runs ("Approve and
 /// keep going"), whether goal turns may ask questions, and whether that
-/// is the main button on a plan review (v3 only). Written only when it differs
+/// is the main button on a plan review. Written only when it differs
 /// from the default, so files stay unchanged. The completion check always
 /// runs on the session's own model, so it reuses the turn's prompt cache.
 /// A goal has no token budget; a `token_budget` left in an older file is
 /// ignored and dropped on the next save.
-#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
 pub struct GoalSettings {
     /// Turns a new goal may run; `None` means [`DEFAULT_GOAL_MAX_TURNS`].
@@ -84,8 +88,10 @@ pub struct GoalSettings {
     /// run unattended: `ask_human` refuses, and `plan` saves without a review.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub allow_questions: bool,
-    /// "Approve and keep going" is the main button on a plan review.
-    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    /// "Approve and keep going" is the main button on a plan review. On by
+    /// default; off is written only when turned off, so existing files stay
+    /// unchanged.
+    #[serde(skip_serializing_if = "skip_if_on")]
     pub keep_going_default: bool,
 }
 
@@ -93,7 +99,22 @@ pub const DEFAULT_GOAL_MAX_TURNS: i64 = 50;
 /// Largest accepted `max_turns`.
 pub const MAX_GOAL_MAX_TURNS: i64 = 1000;
 
+/// `skip_serializing_if` for a field whose default is on: only "off" is
+/// written, so a file without the key reads the default and files stay
+/// unchanged until the user turns it off.
+fn skip_if_on(v: &bool) -> bool {
+    *v
+}
+
+impl Default for GoalSettings {
+    fn default() -> Self {
+        Self { max_turns: None, allow_questions: false, keep_going_default: true }
+    }
+}
+
 impl GoalSettings {
+    /// `keep_going_default` is on by default; the block is written only when
+    /// it differs (off, a turn limit, or questions on).
     fn is_default(&self) -> bool {
         *self == Self::default()
     }
@@ -107,7 +128,7 @@ impl GoalSettings {
     }
 }
 
-/// `telemetry` — how long local spans are kept (v3 only).
+/// `telemetry` — how long local spans are kept.
 /// Written only when it differs from the default, so files stay unchanged.
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
@@ -179,16 +200,6 @@ impl ProviderUiSettings {
     }
 }
 
-/// Legacy `server:` block — read for migration, never written.
-#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
-#[serde(default)]
-pub struct LegacyServerBlock {
-    pub host: Option<String>,
-    #[serde(default, deserialize_with = "crate::server_yaml::lax_int_opt")]
-    pub port: Option<i64>,
-    pub access_key: Option<String>,
-}
-
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
 pub struct AgentSettings {
@@ -197,22 +208,38 @@ pub struct AgentSettings {
     pub model: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub thinking_level: Option<String>,
-    /// The model `team` gives a `read_only` agent; `None`: its sender's.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub read_only_model: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub read_only_thinking_level: Option<String>,
+}
+
+/// `tools` — tools taken away from every agent (no UI;
+/// `appv3_agent::tool_registry::Held` applies it). Written only when set,
+/// so existing files stay unchanged.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct ToolSettings {
+    /// Tool names (`team`, `memory`, …); names no tool has are ignored.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub remove: Vec<String>,
+}
+
+impl ToolSettings {
+    fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
 pub struct RuntimeSettings {
+    /// The file's format version (`crate::schema_version`); written first.
+    pub schema_version: crate::schema_version::SchemaVersion<{ SETTINGS_FORMAT.current }>,
     pub title_generation: TitleGenerationSettings,
     pub summarization: SummarizationSettings,
-    #[serde(skip_serializing)]
-    pub server: Option<LegacyServerBlock>,
     pub providers: IndexMap<String, ProviderUiSettings>,
     pub lsp: IndexMap<String, Vec<String>>,
+    /// `false` turns language servers off (Settings → Tools → Code checks,
+    /// `appv3_tools::lsp::set_enabled`). Written only when off.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub lsp_enabled: Option<bool>,
     #[serde(skip_serializing_if = "GoalSettings::is_default")]
     pub goals: GoalSettings,
     #[serde(skip_serializing_if = "questions::QuestionSettings::is_default")]
@@ -221,29 +248,39 @@ pub struct RuntimeSettings {
     /// Permissions). Written only when it differs from the default.
     #[serde(skip_serializing_if = "permissions::PermissionSettings::is_default")]
     pub permissions: permissions::PermissionSettings,
+    #[serde(skip_serializing_if = "ToolSettings::is_default")]
+    pub tools: ToolSettings,
     #[serde(skip_serializing_if = "TelemetrySettings::is_default")]
     pub telemetry: TelemetrySettings,
     /// `false` turns off the daily anonymous usage count (Settings →
     /// About, `appv3_api::usage_count`). Written only when off.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub usage_count: Option<bool>,
+    /// `false` turns off automatic plugin updates (Settings → Plugins,
+    /// `appv3_api::plugin_updates`). Written only when off.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub plugin_auto_update: Option<bool>,
+    /// `false` disables commit trailers and their reminder in new sessions.
+    /// Existing sessions keep their setting. The PR footer is independent.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub commit_co_author: Option<bool>,
     /// What this computer is called in the apps' lists; its host name when
     /// unset (`GET|PUT /api/server/name`).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub computer_name: Option<String>,
-    /// Where `web_search` gets results (v3 only). Written only when it
+    /// Where the `web` tool's search gets results. Written only when it
     /// differs from the default, so existing files stay unchanged.
     #[serde(skip_serializing_if = "WebSearchSettings::is_default")]
     pub web_search: WebSearchSettings,
-    /// The agent's default model and thinking level (Settings → Models).
-    /// `None` when the file has no `agent:` block: a fresh install, or one
-    /// not yet migrated from the former `agents/code.md`.
+    /// An older install's default model and thinking level. The default
+    /// agent's profile (`openagentd.md`) holds them now; this block is read
+    /// only to move them there, and kept as it is.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub agent: Option<AgentSettings>,
 }
 
 /// `web_search` in `settings.yaml` (Settings → Web search): the sources the
-/// `web_search` tool tries, top to bottom, moving on when one fails.
+/// `web` tool's search tries, top to bottom, moving on when one fails.
 ///
 /// Source ids are `free`, `exa`, `firecrawl`, or a model provider id
 /// (`codex`, `anthropic`, a plugin's id, …) whose built-in search runs on
@@ -340,12 +377,16 @@ pub fn load_runtime_settings_from(path: &Path) -> Result<RuntimeSettings> {
         return Ok(RuntimeSettings::default());
     }
     let text = std::fs::read_to_string(path)?;
-    let raw = load_yaml_or_empty(&text, "settings.yaml")?;
-    match raw {
-        serde_json::Value::Object(_) => Ok(serde_json::from_value(raw)?),
-        _ => bail!("settings.yaml must contain a YAML mapping."),
+    let mut raw = load_yaml_or_empty(&text, "settings.yaml")?;
+    if !raw.is_object() {
+        bail!("settings.yaml must contain a YAML mapping.");
     }
+    SETTINGS_FORMAT.upgrade_value(&mut raw).map_err(anyhow::Error::msg)?;
+    Ok(serde_json::from_value(raw)?)
 }
+
+/// `settings.yaml`'s format. Add a migration here when a key changes shape.
+pub const SETTINGS_FORMAT: crate::schema_version::Format = crate::schema_version::Format { file: "settings.yaml", current: 1, oldest: 1, migrations: &[] };
 
 pub fn load_runtime_settings() -> Result<RuntimeSettings> {
     load_runtime_settings_from(&settings().runtime_settings_path())
@@ -400,35 +441,12 @@ pub fn goal_settings() -> GoalSettings {
     load_runtime_settings().map(|c| c.goals).unwrap_or_default()
 }
 
-/// The agent's default model and thinking level from `path`; an empty
-/// value counts as unset.
+/// An older install's default model and thinking level from `path`
+/// (`agent:`); an empty value counts as unset.
 pub fn agent_settings_from(path: &Path) -> Result<AgentSettings> {
     let a = load_runtime_settings_from(path)?.agent.unwrap_or_default();
     let some = |v: Option<String>| v.map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
-    Ok(AgentSettings {
-        model: some(a.model),
-        thinking_level: some(a.thinking_level),
-        read_only_model: some(a.read_only_model),
-        read_only_thinking_level: some(a.read_only_thinking_level),
-    })
-}
-
-/// [`agent_settings_from`] the process's `settings.yaml`.
-pub fn agent_settings() -> Result<AgentSettings> {
-    agent_settings_from(&settings().runtime_settings_path())
-}
-
-/// Save the agent's default model and thinking level to `path`, keeping
-/// the rest of the file.
-pub fn save_agent_settings_to(path: &Path, agent: &AgentSettings) -> Result<()> {
-    update_runtime_settings_at(path, |cfg| {
-        cfg.agent = Some(agent.clone());
-        Ok(())
-    })
-}
-
-pub fn save_agent_settings(agent: &AgentSettings) -> Result<()> {
-    save_agent_settings_to(&settings().runtime_settings_path(), agent)
+    Ok(AgentSettings { model: some(a.model), thinking_level: some(a.thinking_level) })
 }
 
 /// Telemetry settings (defaults when the file is unreadable).
@@ -548,7 +566,8 @@ pub fn ensure_runtime_settings(path: &Path, provider_model: &str) -> Result<bool
     Ok(true)
 }
 
-/// `yaml.safe_load(text) or {}` with v2's `"{file} YAML parse error: …"` text.
+/// The YAML in `text`, or `{}` when it is empty; a parse error reads
+/// `"{file} YAML parse error: …"`.
 pub(crate) fn load_yaml_or_empty(text: &str, file: &str) -> Result<serde_json::Value> {
     match crate::pyyaml::safe_load_py(text) {
         Ok(p) if !p.truthy() => Ok(serde_json::Value::Object(Default::default())),
@@ -579,7 +598,7 @@ mod tests {
             (serde_json::json!({"source": "exa"}), vec!["exa", "free"], vec![]),
             (serde_json::json!({"source": "exa", "fallback": true}), vec!["exa", "free"], vec![]),
             (serde_json::json!({"source": "firecrawl", "fallback": false}), vec!["firecrawl"], vec![]),
-            (serde_json::json!({"source": "model", "model": "openai:gpt-5-mini", "fallback": true}), vec!["openai", "free"], vec![("openai", "gpt-5-mini")]),
+            (serde_json::json!({"source": "model", "model": "openai:gpt-6-luna", "fallback": true}), vec!["openai", "free"], vec![("openai", "gpt-6-luna")]),
             (serde_json::json!({"source": "model", "model": "anthropic:claude-haiku-4-5", "fallback": false}), vec!["anthropic"], vec![("anthropic", "claude-haiku-4-5")]),
             (serde_json::json!({"source": "model", "fallback": false}), vec!["free"], vec![]),
         ];
@@ -606,23 +625,42 @@ mod tests {
     #[test]
     fn serialises_like_pydantic_model_dump() {
         let mut cfg = RuntimeSettings::default();
-        cfg.providers.insert("openai".into(), ProviderUiSettings { visible_models: vec!["gpt-5".into()], ..Default::default() });
+        cfg.providers.insert("openai".into(), ProviderUiSettings { visible_models: vec!["gpt-6-luna".into()], ..Default::default() });
         let text = to_pyyaml(&cfg).unwrap();
         assert_eq!(
             text,
-            "title_generation:\n  enabled: true\nsummarization: {}\nproviders:\n  openai:\n    visible_models:\n    - gpt-5\n    cached_models: []\n    is_disconnected: false\nlsp: {}\n"
+            "schema_version: 1\ntitle_generation:\n  enabled: true\nsummarization: {}\nproviders:\n  openai:\n    visible_models:\n    - gpt-6-luna\n    cached_models: []\n    is_disconnected: false\nlsp: {}\n"
         );
     }
 
     #[test]
-    fn reads_v2_file_with_unknown_and_legacy_keys() {
+    fn a_file_without_a_version_loads_and_a_newer_one_is_refused() {
         let dir = tempfile::tempdir().unwrap();
         let p = dir.path().join("settings.yaml");
-        std::fs::write(&p, "title_generation:\n  model: codex:gpt-5.4-mini\nserver:\n  access_key: k\nsomething_else: 1\n").unwrap();
+        std::fs::write(&p, "usage_count: false\n").unwrap();
+        let cfg = load_runtime_settings_from(&p).unwrap();
+        assert_eq!(cfg.usage_count, Some(false));
+        assert!(to_pyyaml(&cfg).unwrap().starts_with("schema_version: 1\n"));
+        std::fs::write(&p, "schema_version: 2\nusage_count: false\n").unwrap();
+        let err = load_runtime_settings_from(&p).unwrap_err().to_string();
+        assert!(err.contains("settings.yaml was written by a newer OpenAgentd"), "{err}");
+        // A refused file is not rewritten by an update.
+        assert!(update_runtime_settings_at(&p, |c: &mut RuntimeSettings| -> anyhow::Result<()> {
+            c.usage_count = None;
+            Ok(())
+        })
+        .is_err());
+        assert_eq!(std::fs::read_to_string(&p).unwrap(), "schema_version: 2\nusage_count: false\n");
+    }
+
+    #[test]
+    fn reads_a_file_with_unknown_keys() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("settings.yaml");
+        std::fs::write(&p, "title_generation:\n  model: codex:gpt-5.4-mini\nsomething_else: 1\n").unwrap();
         let cfg = load_runtime_settings_from(&p).unwrap();
         assert_eq!(cfg.title_generation.model.as_deref(), Some("codex:gpt-5.4-mini"));
         assert!(cfg.title_generation.enabled);
-        assert_eq!(cfg.server.unwrap().access_key.as_deref(), Some("k"));
     }
 
     /// Messages between workspaces have no switch any more: a file that
@@ -649,12 +687,24 @@ mod tests {
     }
 
     #[test]
+    fn removed_tools_are_written_only_when_set() {
+        let mut cfg = RuntimeSettings::default();
+        assert!(!to_pyyaml(&cfg).unwrap().contains("tools"));
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("settings.yaml");
+        std::fs::write(&p, "tools: { remove: [team, preview] }\n").unwrap();
+        cfg = load_runtime_settings_from(&p).unwrap();
+        assert_eq!(cfg.tools.remove, ["team", "preview"]);
+        assert!(to_pyyaml(&cfg).unwrap().ends_with("tools:\n  remove:\n  - team\n  - preview\n"));
+    }
+
+    #[test]
     fn update_after_compaction_written_only_when_on() {
         let mut cfg = RuntimeSettings::default();
         assert!(!to_pyyaml(&cfg).unwrap().contains("update_after_compaction"));
         cfg.title_generation.update_after_compaction = true;
         let text = to_pyyaml(&cfg).unwrap();
-        assert!(text.starts_with("title_generation:\n  enabled: true\n  update_after_compaction: true\n"), "{text}");
+        assert!(text.starts_with("schema_version: 1\ntitle_generation:\n  enabled: true\n  update_after_compaction: true\n"), "{text}");
         let dir = tempfile::tempdir().unwrap();
         let p = dir.path().join("settings.yaml");
         std::fs::write(&p, &text).unwrap();
@@ -664,12 +714,20 @@ mod tests {
     #[test]
     fn goal_settings_written_only_when_set() {
         let mut cfg = RuntimeSettings::default();
+        // The default (keep_going_default: true) is the default, so no goals block.
         assert!(!to_pyyaml(&cfg).unwrap().contains("goals"));
         assert_eq!(cfg.goals.max_turns(), DEFAULT_GOAL_MAX_TURNS);
+        assert!(cfg.goals.keep_going_default, "keep going is on by default");
         assert!(!cfg.goals.allow_questions);
+        // Turning it off writes the block with keep_going_default: false.
+        cfg.goals.keep_going_default = false;
+        let text = to_pyyaml(&cfg).unwrap();
+        assert!(text.contains("goals:\n  keep_going_default: false\n"), "{text}");
+        // A non-default combination is written in full.
         cfg.goals = GoalSettings { max_turns: Some(20), allow_questions: true, keep_going_default: true };
         let text = to_pyyaml(&cfg).unwrap();
-        assert!(text.ends_with("goals:\n  max_turns: 20\n  allow_questions: true\n  keep_going_default: true\n"), "{text}");
+        // keep_going_default is on by default, so it is not written.
+        assert!(text.ends_with("goals:\n  max_turns: 20\n  allow_questions: true\n"), "{text}");
         let dir = tempfile::tempdir().unwrap();
         let p = dir.path().join("settings.yaml");
         std::fs::write(&p, &text).unwrap();
@@ -699,16 +757,18 @@ mod tests {
     #[test]
     fn idle_compaction_keys_written_only_when_set() {
         let mut cfg = RuntimeSettings::default();
+        // idle_compaction is on by default, so it is skipped (not written).
         assert!(to_pyyaml(&cfg).unwrap().contains("summarization: {}\n"));
-        cfg.summarization.idle_compaction = true;
+        // Turning it off writes it, so the choice survives a reload.
+        cfg.summarization.idle_compaction = false;
         cfg.summarization.idle_compaction_percent = Some(60);
         let text = to_pyyaml(&cfg).unwrap();
-        assert!(text.contains("summarization:\n  idle_compaction: true\n  idle_compaction_percent: 60\n"), "{text}");
+        assert!(text.contains("summarization:\n  idle_compaction: false\n  idle_compaction_percent: 60\n"), "{text}");
         let dir = tempfile::tempdir().unwrap();
         let p = dir.path().join("settings.yaml");
         std::fs::write(&p, &text).unwrap();
         let back = load_runtime_settings_from(&p).unwrap().summarization;
-        assert!(back.idle_compaction);
+        assert!(!back.idle_compaction);
         assert_eq!(back.idle_compaction_percent(), 60);
     }
 
@@ -747,28 +807,25 @@ mod tests {
         assert_eq!(with(Some(365)), 365);
     }
 
-    /// A fresh file has no `agent:` block; once saved, the model and thinking
-    /// level read back and the rest of the file is kept.
+    /// An older install's `agent:` block reads back, empty values as unset,
+    /// and a write of another section keeps it.
     #[test]
-    fn agent_block_is_absent_until_saved_and_reads_back() {
+    fn an_older_agent_block_reads_back_and_is_kept() {
         let dir = tempfile::tempdir().unwrap();
         let p = dir.path().join("settings.yaml");
         std::fs::write(&p, "goals:\n  max_turns: 20\n").unwrap();
-        assert_eq!(load_runtime_settings_from(&p).unwrap().agent, None);
         assert_eq!(agent_settings_from(&p).unwrap(), AgentSettings::default());
 
-        save_agent_settings_to(&p, &AgentSettings { model: Some("openai:gpt-5".into()), thinking_level: Some("high".into()), ..Default::default() }).unwrap();
-
-        let text = std::fs::read_to_string(&p).unwrap();
-        assert!(text.ends_with("agent:\n  model: openai:gpt-5\n  thinking_level: high\n"), "{text}");
-        assert_eq!(load_runtime_settings_from(&p).unwrap().goals.max_turns(), 20);
+        std::fs::write(&p, "agent:\n  model: openai:gpt-5\n  thinking_level: high\n").unwrap();
+        update_runtime_settings_at::<(), anyhow::Error>(&p, |cfg| {
+            cfg.computer_name = Some("mini".into());
+            Ok(())
+        })
+        .unwrap();
         let back = agent_settings_from(&p).unwrap();
         assert_eq!((back.model.as_deref(), back.thinking_level.as_deref()), (Some("openai:gpt-5"), Some("high")));
         std::fs::write(&p, "agent:\n  model: ''\n  thinking_level: ' '\n").unwrap();
         assert_eq!(agent_settings_from(&p).unwrap(), AgentSettings::default(), "empty values are unset");
-        std::fs::write(&p, "agent:\n  read_only_model: p:small\n  read_only_thinking_level: low\n").unwrap();
-        let ro = agent_settings_from(&p).unwrap();
-        assert_eq!((ro.model, ro.read_only_model.as_deref(), ro.read_only_thinking_level.as_deref()), (None, Some("p:small"), Some("low")));
     }
 
     /// A model's Responses API choice is written only once made, reads
@@ -815,19 +872,23 @@ mod tests {
                 }
             })
         };
-        let agent = {
+        let names = {
             let p = p.clone();
             std::thread::spawn(move || {
                 for i in 1..=N {
-                    save_agent_settings_to(&p, &AgentSettings { model: Some(format!("p:m{i}")), ..Default::default() }).unwrap();
+                    update_runtime_settings_at::<(), anyhow::Error>(&p, |cfg| {
+                        cfg.computer_name = Some(format!("m{i}"));
+                        Ok(())
+                    })
+                    .unwrap();
                 }
             })
         };
         rules.join().unwrap();
-        agent.join().unwrap();
+        names.join().unwrap();
         let cfg = load_runtime_settings_from(&p).unwrap();
         assert_eq!(cfg.permissions.developer.len(), N, "every rule is kept");
-        assert_eq!(cfg.agent.and_then(|a| a.model), Some(format!("p:m{N}")), "the last model is kept");
+        assert_eq!(cfg.computer_name, Some(format!("m{N}")), "the last name is kept");
         assert_eq!(cfg.goals.max_turns(), 20, "an untouched section is kept");
     }
 }

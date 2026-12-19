@@ -47,15 +47,17 @@ fn root() -> &'static Path {
         appv3_core::settings::install(appv3_core::settings::Settings::from_env());
         std::fs::create_dir_all(root.path().join("config")).unwrap();
         std::fs::write(root.path().join("config/settings.yaml"), "title_generation:\n  enabled: false\n").unwrap();
+        // A user's first model choice writes the default agent's profile,
+        // whose body is part of the prompt.
+        appv3_agent::profiles::default::set_model_if_unset(&root.path().join("config/agents"), "mock:lead", None).unwrap();
         root
     })
     .path()
 }
 
-/// The first model call of a lead turn of the agent whose `settings.yaml`
-/// is `settings_yaml`,
-/// with a goal running when `goal` is set.
-async fn lead_request(name: &str, settings_yaml: &str, goal: bool) -> Value {
+/// The first model call of a lead turn of the default agent, with a goal
+/// running when `goal` is set.
+async fn lead_request(name: &str, goal: bool) -> Value {
     let root = root();
     let pool = appv3_db::create_pool(root.join(format!("{name}.db"))).await.unwrap();
     let ws = root.join("project");
@@ -64,9 +66,7 @@ async fn lead_request(name: &str, settings_yaml: &str, goal: bool) -> Value {
     let provider: Arc<dyn LlmProvider> = mock.clone();
     let p2 = provider.clone();
     let factory: ProviderFactory = Arc::new(move |_, _| Ok(p2.clone()));
-    let settings_path = root.join(format!("{name}-settings.yaml"));
-    std::fs::write(&settings_path, settings_yaml).unwrap();
-    let agent = loader::rebuild_agent_from_disk(&settings_path, &factory).unwrap();
+    let agent = loader::rebuild_agent_from_disk(&appv3_agent::profiles::default::default_file(&root.join("config/agents")), &factory).unwrap();
     let session = AgentSession::new(agent, None, Some(ws.display().to_string()), pool.clone(), factory, None);
     let sid = uuid::Uuid::now_v7().to_string();
     if goal {
@@ -79,6 +79,13 @@ async fn lead_request(name: &str, settings_yaml: &str, goal: bool) -> Value {
         let _ = tokio::time::timeout(Duration::from_secs(20), async { while sub.next().await.is_some() {} }).await;
     }
     tokio::time::timeout(Duration::from_secs(20), session.wait_turn_finished()).await.expect("turn finishes");
+    let rows = appv3_db::llm_window_rows(&pool, &sid, true).await.unwrap();
+    let notes: Vec<_> = rows.iter().filter(|row| row.content.as_deref().is_some_and(|text| text.starts_with("<attribution>\n"))).collect();
+    assert_eq!(notes.len(), 1, "attribution is saved once in history");
+    assert!(notes[0].pinned && notes[0].kind == appv3_db::kind::NOTE);
+    assert_eq!(notes[0].extra_json().unwrap()["hidden_from_user"], true);
+    let (visible, _, _) = appv3_db::history_page(&pool, &sid, None).await.unwrap();
+    assert!(!visible.iter().any(|row| row.id == notes[0].id), "the saved note is hidden from the transcript");
     let calls = mock.calls.lock().unwrap();
     render(calls.first().expect("the model was called"))
 }
@@ -89,8 +96,6 @@ async fn lead_request(name: &str, settings_yaml: &str, goal: bool) -> Value {
 async fn copy_request() -> Value {
     let root = root();
     let pool = appv3_db::create_pool(root.join("copy.db")).await.unwrap();
-    appv3_core::runtime_settings::save_agent_settings(&appv3_core::runtime_settings::AgentSettings { model: Some("mock:lead".into()), thinking_level: None, ..Default::default() })
-        .unwrap();
     // Every copy runs its sender's model: one provider answers the copy.
     let (lead_mock, copy_mock) = (Arc::new(MockProvider::new(vec![])), Arc::new(MockProvider::new(vec![MockProvider::text("Mapped.")])));
     let factory: ProviderFactory = common::CopyRouter::factory(lead_mock, copy_mock.clone());
@@ -169,9 +174,18 @@ fn normalize(v: Value) -> Value {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn requests_match_the_snapshot() {
-    let lead = lead_request("code", "agent:\n  model: mock:mock\n", false).await;
+    let lead = lead_request("code", false).await;
     let copy = copy_request().await;
-    let goal = lead_request("goal", "agent:\n  model: mock:mock\n", true).await;
+    let goal = lead_request("goal", true).await;
+    for request in [&lead, &copy, &goal] {
+        let messages = request["messages"].as_array().unwrap();
+        let notes: Vec<_> = messages.iter().filter(|message| message["content"].as_str().is_some_and(|text| text.contains("Co-authored by OpenAgentd"))).collect();
+        assert_eq!(notes.len(), 1, "each request contains one attribution note");
+        assert_eq!(notes[0]["role"], "user", "attribution belongs in conversation context, not the system prompt");
+        let text = notes[0]["content"].as_str().unwrap();
+        assert!(text.contains("<attribution>\ngit commit: `--trailer 'Co-authored-by: OpenAgentd"), "{text}");
+        assert!(!messages.iter().any(|message| message["role"] == "system" && message["content"].as_str().is_some_and(|text| text.contains("Co-authored-by: OpenAgentd"))));
+    }
     let tools = lead["tools"].clone();
     let shared = |mut scenario: Value| {
         if scenario["tools"] == tools {

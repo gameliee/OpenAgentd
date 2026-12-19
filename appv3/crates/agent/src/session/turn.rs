@@ -14,19 +14,38 @@ use crate::checkpointer::Checkpointer;
 use crate::delegation::state::TurnOutcome;
 use crate::errors::{format_agent_error, AgentError};
 use crate::events::{self, Envelope};
-use crate::hooks::basic::{QueuedInjectionHook, RuntimeProtocolHook, ToolResultOffloadHook, WorkspaceInstructionsHook};
+use crate::hooks::basic::{QueuedInjectionHook, SystemPromptHook, ToolResultOffloadHook, WorkspaceInstructionsHook};
 use crate::hooks::publisher::StreamPublisherHook;
 use crate::hooks::summarization::build_summarization_hook;
 use crate::hooks::title::{build_summary_retitle, build_title_generation_hook};
-use crate::hooks::HookRef;
+use crate::hooks::{HookRef, RunMode};
 use crate::notification;
 use crate::question::QuestionState;
 use crate::restart_resume::{self, InflightEvent};
 use crate::stream_store::store;
+use crate::tool_registry::Held;
 use appv3_core::settings::settings;
 use appv3_db as db;
 use appv3_tools::WorkspacePaths;
 use futures::FutureExt;
+
+/// The hidden notes every turn makes sure of, after its `<workspace>` note.
+/// A note that goes with a tool is left out of a session that does not
+/// hold that tool (`tool_registry::Held`).
+async fn ensure_notes(pool: &db::DbPool, sid: &str, ws: &str, held: &Held) -> anyhow::Result<bool> {
+    crate::global_note::ensure(pool, sid).await?;
+    if held.has("memory") {
+        crate::memory_note::ensure(pool, sid, ws).await?;
+    }
+    if held.has("skill") {
+        crate::skills_note::ensure(pool, sid, ws).await?;
+    }
+    if held.has("team") {
+        crate::agents_note::ensure(pool, sid, ws).await?;
+    }
+    crate::date_note::ensure(pool, sid).await?;
+    crate::agent::attribution::ensure(pool, sid).await
+}
 use serde_json::{json, Map, Value};
 use std::path::Path;
 use std::sync::atomic::Ordering;
@@ -54,15 +73,30 @@ impl AgentSession {
         // Before the message, so a new session's first `<workspace>` note
         // precedes what the user said.
         crate::workspace_note::transition(&self.pool, sid, crate::workspace_note::AnnounceEvent::sync(ws)).await?;
-        crate::global_note::ensure(&self.pool, sid).await?;
-        crate::memory_note::ensure(&self.pool, sid, ws).await?;
-        crate::skills_note::ensure(&self.pool, sid, ws).await?;
-        crate::date_note::ensure(&self.pool, sid).await?;
+        let profile = crate::session_profile::ensure(&self.pool, sid, ws).await?;
+        ensure_notes(&self.pool, sid, ws, &Held::of(&profile)).await?;
         Ok(TurnSettings::resolve(&self.agent(), runtime.0.as_deref(), runtime.1.as_deref()))
     }
 
-    pub(super) async fn run_turn(self: Arc<Self>, opts: TurnOptions) {
+    pub(super) async fn run_turn(self: Arc<Self>, mut opts: TurnOptions) {
         let sid = self.session_id();
+        // A queued steer or a question's answer continues the run that
+        // started the turn, so every plugin hook of it shares one run id.
+        let continuing = if opts.origin.starts_run() { None } else { self.pending_turn.lock().unwrap().as_ref().filter(|p| p.session_id == sid).cloned() };
+        if let Some(pending) = &continuing {
+            opts.run_id = pending.run_id.clone();
+        }
+        // A compaction is housekeeping: it keeps its own run id but must not
+        // replace a conversation turn's pending completion (a paused question
+        // may still be waiting for it).
+        if opts.work().is_conversation() {
+            let answer_after = match &continuing {
+                Some(pending) => pending.answer_after,
+                None if sid.is_empty() => None,
+                None => db::last_assistant_seq(&self.pool, &sid).await.ok(),
+            };
+            *self.pending_turn.lock().unwrap() = Some(super::PendingTurn { session_id: sid.clone(), run_id: opts.run_id.clone(), answer_after });
+        }
         // The session this turn marked in flight. The AgentSession can be
         // bound to another session while the turn runs, so the end clears
         // this one, not whatever `session_id()` reads by then.
@@ -96,7 +130,6 @@ impl AgentSession {
         *self.turn_suspension.lock().unwrap() = Suspension::None;
         // A failure belongs to the turn it ended: the next turn's close must
         // not report it again.
-        *self.last_error.lock().unwrap() = None;
         *self.last_error_info.lock().unwrap() = None;
         self.emit_status(None);
         if !sid.is_empty() {
@@ -177,7 +210,6 @@ impl AgentSession {
                 }
                 self.transition(Transition::FailTurn);
                 let info = format_agent_error(&e, Some(&self.name()));
-                *self.last_error.lock().unwrap() = info["message"].as_str().map(String::from);
                 *self.last_error_info.lock().unwrap() = Some(info.clone());
                 let mut data = Map::new();
                 for k in ["message", "title", "code", "category"] {
@@ -277,7 +309,7 @@ impl AgentSession {
                     // moves it) yet ends the turn for clients: the plan waits
                     // as "Needs you", told at submit, and Approve or a message
                     // starts the next turn.
-                    self.close_turn(&sid, outcome, false, false, goal_id.as_deref()).await;
+                    self.close_turn(&sid, outcome, false, false, goal_id.as_deref(), &opts.run_id).await;
                 } else {
                     // A plain question expires when nobody answers in time.
                     if let Some(row) = &row {
@@ -305,13 +337,13 @@ impl AgentSession {
                     self.record_end(tracks_in_flight, &marked_sid, outcome).await;
                     self.transition(Transition::Finish);
                     self.emit_status(None);
-                    self.close_turn(&sid, outcome, notify, opts.origin.is_idle_compaction(), goal_id.as_deref()).await;
+                    self.close_turn(&sid, outcome, notify, opts.origin.is_idle_compaction(), goal_id.as_deref(), &opts.run_id).await;
                     completed = true;
                 }
             }
             TurnExit::Failed => {
                 self.record_end(tracks_in_flight, &marked_sid, outcome).await;
-                self.close_turn(&sid, outcome, notify, opts.origin.is_idle_compaction(), goal_id.as_deref()).await;
+                self.close_turn(&sid, outcome, notify, opts.origin.is_idle_compaction(), goal_id.as_deref(), &opts.run_id).await;
             }
         }
         if !activated {
@@ -362,34 +394,40 @@ impl AgentSession {
     async fn execute_turn(&self, opts: &TurnOptions) -> Result<(), AgentError> {
         let sid = self.session_id();
         let workspace = self.workspace();
-        let agent = self.agent();
-        let name = agent.name.clone();
-        let agent_mode = settings().workspace_mode(if workspace.is_empty() { None } else { Some(Path::new(&workspace)) });
         let dberr = |e: anyhow::Error| AgentError::Other(e.to_string());
+        // The agent as this session's profile copy holds it.
+        let profile = crate::session_profile::ensure(&self.pool, &sid, &workspace).await.map_err(dberr)?;
+        let held = Held::of(&profile);
+        let agent_mode = settings().workspace_mode(if workspace.is_empty() { None } else { Some(Path::new(&workspace)) });
 
         let mut runtime_model = opts.runtime_model.clone().filter(|m| !m.is_empty());
         let mut runtime_thinking = opts.runtime_thinking_level.clone().filter(|m| !m.is_empty());
         let mut credential = None;
-        let mut read_only = false;
         db::cleanup_reverted_tail(&self.pool, &sid).await.map_err(dberr)?;
         // A turn no user message started (a delegated task, a scheduled
         // run, a restart) is told its workspace here.
         crate::workspace_note::transition(&self.pool, &sid, crate::workspace_note::AnnounceEvent::sync(&workspace)).await.map_err(dberr)?;
-        crate::global_note::ensure(&self.pool, &sid).await.map_err(dberr)?;
-        crate::memory_note::ensure(&self.pool, &sid, &workspace).await.map_err(dberr)?;
-        crate::skills_note::ensure(&self.pool, &sid, &workspace).await.map_err(dberr)?;
-        crate::date_note::ensure(&self.pool, &sid).await.map_err(dberr)?;
+        let commit_co_author = ensure_notes(&self.pool, &sid, &workspace, &held).await.map_err(dberr)?;
+        let mut agent = crate::session_profile::apply(&self.agent(), &profile, &held);
+        agent.commit_co_author = commit_co_author;
+        let agent = Arc::new(agent);
+        let name = agent.name.clone();
         crate::session_frozen::load(&self.pool, &sid).await.map_err(dberr)?;
         if let Some(row) = db::get_session(&self.pool, &sid).await.map_err(dberr)? {
             if runtime_model.is_none() {
-                runtime_model = row.model.clone();
+                runtime_model = row.model.clone().filter(|m| !m.is_empty());
             }
             if runtime_thinking.is_none() {
                 runtime_thinking = row.thinking_level.clone();
             }
+            // No model picked for the session: it runs on its profile's,
+            // as copied when it started, not on today's default.
+            if runtime_model.is_none() && profile.model.is_some() {
+                runtime_model = profile.model.clone();
+                runtime_thinking = runtime_thinking.or_else(|| profile.thinking_level.clone());
+            }
             self.release_stale_pin(&sid, &row).await;
             credential = self.pinned_credential(&row).await;
-            read_only = row.read_only();
         }
         if self.parent_session_id.is_none() {
             let plan_dir = appv3_tools::paths::session_artifacts_dir(Some(&sid));
@@ -407,7 +445,7 @@ impl AgentSession {
         let goal = if opts.work().is_conversation() { self.goal_for_turn(&sid).await } else { None };
 
         let ws_path = session_workspace_dir(&sid, Some(&workspace));
-        let paths = Arc::new(WorkspacePaths::new(&ws_path, Some(sid.clone())));
+        let paths = Arc::new(WorkspacePaths::new(&ws_path, Some(sid.clone())).workspace_only(appv3_core::runtime_settings::permissions::workspace_only()));
         let memory = crate::memory_note::stats_in(history.iter().map(|m| m.meta().extra.as_ref())).unwrap_or_default();
         let mut otel_hook = crate::hooks::otel::OtelHook::new(&name, effective_model.as_deref()).with_run_attrs(crate::hooks::otel::memory_run_attrs(&memory));
         if let Some(g) = &goal {
@@ -417,8 +455,8 @@ impl AgentSession {
             Arc::new(StreamPublisherHook::new(&sid, &name, true)),
             Arc::new(crate::session_frozen::PersistHook { pool: self.pool.clone(), done: Default::default() }),
             Arc::new(otel_hook),
-            Arc::new(crate::hooks::lsp::LspHook { enabled: agent_mode == "coding", paths: paths.clone() }),
-            Arc::new(RuntimeProtocolHook),
+            Arc::new(crate::hooks::lsp::LspHook { enabled: agent_mode == "coding" && appv3_tools::lsp::enabled(), paths: paths.clone() }),
+            Arc::new(SystemPromptHook),
         ];
         // Every session reads a steered message before its next step: the
         // user's, or its sender's follow-up to a delegated session.
@@ -444,11 +482,10 @@ impl AgentSession {
                 }),
             }),
         }));
-        if is_lead {
-            if let Some(t) = build_title_generation_hook(provider_for_hooks.clone(), self.pool.clone(), credential.as_deref()) {
-                hooks.push(Arc::new(t));
-            }
-        } else {
+        if let Some(t) = build_title_generation_hook(provider_for_hooks.clone(), self.pool.clone(), credential.as_deref()) {
+            hooks.push(Arc::new(t));
+        }
+        if !is_lead {
             hooks.push(Arc::new(crate::delegation::stall::StallHook::new(&sid, self.pool.clone())));
         }
         // The project's `AGENTS.md` is a note in the conversation
@@ -486,16 +523,7 @@ impl AgentSession {
         }
 
         let mut injected = self.injected_tools(&sid, &name, &workspace, agent_mode);
-        let agent = if read_only {
-            injected.retain(|t| !crate::tool_registry::READ_ONLY_WITHHELD.contains(&t.name()));
-            let mut a = (*agent).clone();
-            for n in crate::tool_registry::READ_ONLY_WITHHELD {
-                a.tools.remove(n);
-            }
-            Arc::new(a)
-        } else {
-            agent
-        };
+        crate::session_profile::retain_injected(&held, &mut injected);
 
         let mut meta = Map::new();
         meta.insert("session_id".into(), json!(sid));
@@ -524,7 +552,7 @@ impl AgentSession {
         use crate::agent::Unattended;
         let unattended = if opts.origin.is_unattended() {
             Some(Unattended::Scheduled)
-        } else if opts.origin.is_one_shot() || crate::agent::is_one_shot_run() {
+        } else if self.one_shot_run.load(std::sync::atomic::Ordering::Relaxed) || crate::agent::is_one_shot_run() {
             Some(Unattended::Run)
         } else if goal.is_some() && !appv3_core::runtime_settings::goal_settings().allow_questions {
             // Nobody watches a goal by default: questions and plan reviews refuse.
@@ -537,10 +565,6 @@ impl AgentSession {
         if let Some(u) = unattended {
             u.insert_into(&mut meta);
         }
-        if opts.origin.is_compaction() {
-            meta.insert("force_summarization".into(), json!(true));
-            meta.insert("stop_after_before_model".into(), json!(true));
-        }
         if !workspace.is_empty() {
             meta.insert("workspace".into(), json!(workspace));
         }
@@ -549,6 +573,8 @@ impl AgentSession {
                 history,
                 RunOptions {
                     session_id: Some(sid.clone()),
+                    run_id: Some(opts.run_id.clone()),
+                    mode: if opts.origin.is_compaction() { RunMode::Compaction } else { RunMode::Conversation },
                     metadata: meta,
                     hooks,
                     injected_tools: injected,
@@ -565,11 +591,7 @@ impl AgentSession {
         let cancelled_hard = matches!(result, Err(AgentError::Cancelled));
         match result {
             Ok(out) => {
-                let question = match out.metadata.get("question_suspended") {
-                    Some(Value::Object(q)) => Some(crate::pystr::py_str(q.get("question_id").unwrap_or(&Value::Null))),
-                    _ => None,
-                };
-                self.turn_suspension.lock().unwrap().record(question);
+                self.turn_suspension.lock().unwrap().record(out.question);
             }
             Err(AgentError::Cancelled) => {}
             Err(e) => return Err(e),
@@ -605,8 +627,11 @@ impl AgentSession {
     /// clients do not flag the session as having something new to read.
     /// `goal_id`: the turn worked on that goal, so its notification names
     /// what became of the goal.
-    async fn close_turn(&self, session_id: &str, outcome: TurnOutcome, notify: bool, idle_compaction: bool, goal_id: Option<&str>) {
+    async fn close_turn(&self, session_id: &str, outcome: TurnOutcome, notify: bool, idle_compaction: bool, goal_id: Option<&str>, run_id: &str) {
         let status = outcome.close_status();
+        // Claim this turn's plugin completion before the first await: a
+        // stop that arrives later must not report it a second time.
+        let pending = self.take_turn_completion(session_id, run_id);
         // Before `done`: a client that reloads on `done` reads the error from
         // the session, since the stream forgets the turn once it closes.
         let stopped_on = self.last_error().filter(|_| status == "error");
@@ -681,11 +706,47 @@ impl AgentSession {
         // `waiting`: the answer is in, but work the session started will run
         // it again; clients keep it running and draw no Done for this turn.
         // A stop the user asked for is announced by its interrupt instead.
-        if self.interrupt_announces_this_turn() {
-            return;
+        if !self.interrupt_announces_this_turn() {
+            let payload = crate::session_activity::with_activity(&self.pool, session_id, payload).await;
+            broadcaster::publish("session_turn_completed", payload);
         }
-        let payload = crate::session_activity::with_activity(&self.pool, session_id, payload).await;
-        broadcaster::publish("session_turn_completed", payload);
+        if let Some(pending) = pending {
+            let completed = match outcome {
+                TurnOutcome::Completed => crate::plugins::TurnCompletedStatus::Completed,
+                TurnOutcome::Failed => crate::plugins::TurnCompletedStatus::Error,
+                TurnOutcome::Stopped => crate::plugins::TurnCompletedStatus::Stopped,
+            };
+            self.emit_turn_completed(pending, completed).await;
+        }
+    }
+
+    /// Tell plugins that observe `turn.completed` about `pending`. Its
+    /// answer is the newest assistant row after the turn's baseline: a
+    /// member session has no `turn_floor`, so it needs its own. The caller
+    /// has already claimed the pending completion, so one close (or the
+    /// stop that stood in for it) reports a turn once.
+    pub(crate) async fn emit_turn_completed(&self, pending: super::PendingTurn, status: crate::plugins::TurnCompletedStatus) {
+        // A stopped or failed turn's partial text is not an answer.
+        let response = match (status, pending.answer_after) {
+            (crate::plugins::TurnCompletedStatus::Completed, Some(seq)) => db::turn_answer(&self.pool, &pending.session_id, seq)
+                .await
+                .unwrap_or_else(|e| {
+                    tracing::warn!("turn_completed_answer_failed session_id={} error={}", pending.session_id, e);
+                    None
+                })
+                .unwrap_or_default(),
+            _ => String::new(),
+        };
+        let ws = self.workspace();
+        crate::plugins::notify_turn_completed(&crate::plugins::TurnCompletedCtx {
+            session_id: (!pending.session_id.is_empty()).then_some(pending.session_id.as_str()),
+            run_id: &pending.run_id,
+            workspace: (!ws.is_empty()).then_some(ws.as_str()),
+            agent_name: &self.name(),
+            status,
+            response_text: &response,
+        })
+        .await;
     }
 
     /// A turn only agents worked in: every prompt that started or steered it

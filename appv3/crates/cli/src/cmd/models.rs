@@ -44,7 +44,6 @@ pub fn models(a: &ModelsArgs) -> Result<ExitCode> {
     appv3_core::env::init_env();
     appv3_core::env::load_config_env(&appv3_core::settings().config_dir);
     crate::logging::setup("ERROR", "DEBUG", true);
-    appv3_providers::credentials_migration::migrate_active();
     let entries: Vec<Value> = match a.provider.as_deref() {
         Some(id) => {
             let Some(entry) = prov::find(id) else {
@@ -52,7 +51,7 @@ pub fn models(a: &ModelsArgs) -> Result<ExitCode> {
                 return Err(hinted(format!("unknown provider {id:?}"), format!("known providers: {}", known.join(", "))));
             };
             if !prov::provider_is_configured(&entry) || rs::provider_is_disconnected(id) {
-                return Err(hinted(format!("{id} is not connected"), "connect it in the app (Settings → Models), or with `agentd auth` / `agentd credentials import`"));
+                return Err(hinted(format!("{id} is not connected"), "connect it in the app (Settings → Model providers), or with `agentd auth` / `agentd credentials import`"));
             }
             vec![entry]
         }
@@ -65,7 +64,7 @@ pub fn models(a: &ModelsArgs) -> Result<ExitCode> {
         return Ok(ExitCode::SUCCESS);
     }
     if listed.is_empty() {
-        println!("\n  {}\n", dim("No provider is connected. Connect one in the app (Settings → Models), or with `agentd auth` / `agentd credentials import`."));
+        println!("\n  {}\n", dim("No provider is connected. Connect one in the app (Settings → Model providers), or with `agentd auth` / `agentd credentials import`."));
         return Ok(ExitCode::SUCCESS);
     }
     for l in &listed {

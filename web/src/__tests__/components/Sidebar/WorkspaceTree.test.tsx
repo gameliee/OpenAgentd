@@ -4,6 +4,7 @@ import { useFakeTimers } from '../../fake-timers'
 import userEvent from '@testing-library/user-event'
 import { useSidebarViewStore } from '@/stores/useSidebarViewStore'
 import { TREE_INDENT_PX } from '@/components/Sidebar/tree-indent'
+import { hoverForTooltip } from '@/__tests__/helpers/tooltip'
 import {
   cleanupSidebarHarness,
   codingSession,
@@ -17,7 +18,7 @@ import {
   worktreeChip,
 } from './harness'
 
-describe('Sidebar workspace trust flow', () => {
+describe('Sidebar workspace tree', () => {
   beforeEach(resetSidebarHarness)
   afterEach(cleanupSidebarHarness)
 
@@ -178,8 +179,7 @@ describe('Sidebar workspace trust flow', () => {
     expect(mark.className).toContain('text-(--accent-orange-text)')
     expect(repoRow.querySelector('[data-slot="chip"]')).toBeNull()
     expect(within(repoRow).getByText('project').className).toContain('text-(--color-text-muted)')
-    await user.hover(repoRow)
-    expect((await screen.findByRole('tooltip')).textContent).toBe('Folder not found at /repo/project')
+    expect((await hoverForTooltip(() => user.hover(repoRow))).textContent).toBe('Folder not found at /repo/project')
     await user.unhover(repoRow)
     // Neither the subfolder nor the outside worktree is a repository row.
     expect(screen.queryByLabelText(/(Expand|Collapse) repository (web|project-fix)/)).toBeNull()
@@ -194,6 +194,55 @@ describe('Sidebar workspace trust flow', () => {
     const missingItem = within(menu).getByRole('menuitemradio', { name: /^project-fix/ })
     expect(missingItem.querySelector('[data-sidebar-missing]')).toBeTruthy()
     expect(missingItem.getAttribute('title')).toBe('Folder not found at /repo/project-fix')
+  })
+
+  it('folds missing folders into one row at the end, which unfolds to them', async () => {
+    const user = userEvent.setup()
+    seedSessions()
+    globalThis.fetch = mock(async (input: unknown) => {
+      const url = String(input)
+      if (url.includes('/api/agent/workspace/tree')) {
+        return new Response(JSON.stringify({
+          repositories: [
+            { path: '/repo/project', name: 'project', missing: false, worktrees: [] },
+            { path: '/repo/gone-a', name: 'gone-a', missing: true, worktrees: [] },
+            { path: '/repo/gone-b', name: 'gone-b', missing: true, worktrees: [] },
+          ],
+        }))
+      }
+      if (url.startsWith('/api/agent/workspace/worktrees')) return new Response(JSON.stringify([]))
+      return new Response(null, { status: 404 })
+    }) as typeof fetch
+
+    await renderSidebarWithProps({ workspace: '/repo/project' })
+
+    const fold = await waitFor(() => screen.getByRole('button', { name: '2 missing folders' }))
+    expect(fold.getAttribute('aria-expanded')).toBe('false')
+    expect(screen.queryByLabelText('Open workspace gone-a')).toBeNull()
+    // The fold sits after every folder that is there.
+    const present = screen.getByLabelText('Open workspace project')
+    expect(present.compareDocumentPosition(fold) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+
+    await user.click(fold)
+    expect(fold.getAttribute('aria-expanded')).toBe('true')
+    const gone = screen.getByLabelText('Open workspace gone-a')
+    // Inside, each keeps its ⚠ and its actions (Locate, Remove).
+    expect(gone.querySelector('[data-sidebar-missing]')).toBeTruthy()
+    expect(screen.getByLabelText('Actions for gone-b')).toBeTruthy()
+  })
+
+  it('marks a folded workspace whose session waits on you, and drops the mark when unfolded', async () => {
+    const user = userEvent.setup()
+    seedSessions(codingSession('session-q', 'Asks a question', { needs_input: true }, '2026-05-12T00:00:00Z'))
+
+    await renderSidebarForSessions(undefined)
+    const row = screen.getByLabelText('Open workspace project')
+    expect(row.querySelector('[data-workspace-status]')).toBeNull()
+
+    await user.click(screen.getByLabelText('Collapse workspace project'))
+    const mark = row.querySelector('[data-workspace-status]')
+    expect(mark).not.toBeNull()
+    expect(within(mark as HTMLElement).getByLabelText('1 waiting for you')).toBeTruthy()
   })
 
   it('keeps the source repository visible when the active session is a worktree', async () => {

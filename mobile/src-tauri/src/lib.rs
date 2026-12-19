@@ -9,10 +9,10 @@ use std::time::Duration;
 
 use anyhow::{Context, Result};
 use openagentd_shell_core::{
-    load_backend_config_from, load_computer_names_from, normalize_base_url, normalize_server_name,
-    remember_computer_name_at, remove_backend_server_at, resolve_download_bytes, safe_download_filename,
-    save_backend_config_to, unique_cache_path, AppBackendConfig, ComputerNames, DownloadSource, RelayInfo,
-    RelayRegistry, SavedAppServer, Via,
+    load_backend_config_from, load_computer_names_from, normalize_base_url, normalize_server_name, relay_client,
+    relay_upstream, remember_computer_name_at, remove_backend_server_at, resolve_download_bytes,
+    safe_download_filename, save_backend_config_to, unique_cache_path, AppBackendConfig, ComputerNames,
+    DownloadSource, RelayInfo, RelayRegistry, SavedAppServer,
 };
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Manager};
@@ -32,7 +32,6 @@ mod push_android;
 mod taps;
 mod theme;
 mod updater;
-mod widgets;
 
 /// Total budget for one workspace download. Mobile talks to a remote
 /// server over whatever network the phone has, so keep this shorter than
@@ -103,20 +102,6 @@ struct PreviewRelays(RelayRegistry);
 
 const RELAY_SCOPE: &str = "main";
 
-static RELAY_CLIENT: OnceLock<reqwest::Client> = OnceLock::new();
-
-/// HTTP/1.1 only (a WebSocket upgrade cannot happen on HTTP/2) and no total
-/// timeout: tunnels stay open for as long as the page uses them.
-fn relay_client() -> &'static reqwest::Client {
-    RELAY_CLIENT.get_or_init(|| {
-        reqwest::Client::builder()
-            .http1_only()
-            .connect_timeout(Duration::from_secs(10))
-            .build()
-            .unwrap_or_default()
-    })
-}
-
 /// The connected server a relay tunnels to.
 fn relay_base_url(
     runtime_base_url: Option<String>,
@@ -127,19 +112,6 @@ fn relay_base_url(
         return Err("No server is connected.".to_string());
     }
     normalize_base_url(&base).map_err(|e| format!("{e:#}"))
-}
-
-/// What the relay tunnels to, and the key for it: an account bridge's key
-/// (in memory, this app run only), else the server's saved access key.
-/// `Ok(None)` when the server has no saved key.
-fn relay_upstream(
-    bridge_key: Option<String>,
-    saved_key: impl FnOnce() -> Result<Option<String>, String>,
-) -> Result<Option<(Via, String)>, String> {
-    match bridge_key {
-        Some(key) => Ok(Some((Via::Account, key))),
-        None => Ok(saved_key()?.map(|key| (Via::Server, key))),
-    }
 }
 
 #[tauri::command]
@@ -286,17 +258,6 @@ fn save_last_account_device(app: &AppHandle, device_id: Option<&str>) {
         Some(id) => std::fs::write(path, id),
         None => std::fs::remove_file(path),
     };
-}
-
-/// Save what the home-screen widgets show (see `widgets.rs`).
-#[tauri::command]
-async fn widget_update_snapshot(
-    app: AppHandle,
-    snapshot: widgets::WidgetSnapshot,
-) -> Result<(), String> {
-    tauri::async_runtime::spawn_blocking(move || widgets::publish(&app, snapshot))
-        .await
-        .map_err(|e| format!("Widget update failed: {e}"))?
 }
 
 /// Android Back on the app's first screen: background the app like a root
@@ -807,7 +768,6 @@ pub fn run() {
             save_workspace_file,
             preview_relay_open,
             preview_relay_close,
-            widget_update_snapshot,
             app_move_to_background,
             theme::set_app_theme,
             cloud::cloud_status,
@@ -852,9 +812,8 @@ pub fn run() {
 #[cfg(test)]
 mod tests {
     use super::{
-        backend_status, cloud, ensure_backend_reachable, relay_base_url, relay_upstream, resolve_active_base_url,
+        backend_status, cloud, ensure_backend_reachable, relay_base_url, resolve_active_base_url,
     };
-    use openagentd_shell_core::Via;
     use openagentd_shell_core::{AppBackendConfig, SavedAppServer};
 
     #[test]
@@ -924,20 +883,6 @@ mod tests {
             "https://box.example/oad",
         );
         assert!(relay_base_url(None, None).is_err());
-    }
-
-    #[test]
-    fn an_account_bridge_uses_its_own_key_and_a_server_its_saved_one() {
-        assert_eq!(
-            relay_upstream(Some("bridge".into()), || panic!("a bridge has no saved key")).unwrap(),
-            Some((Via::Account, "bridge".to_string()))
-        );
-        assert_eq!(
-            relay_upstream(None, || Ok(Some("saved".to_string()))).unwrap(),
-            Some((Via::Server, "saved".to_string()))
-        );
-        assert_eq!(relay_upstream(None, || Ok(None)).unwrap(), None);
-        assert!(relay_upstream(None, || Err("locked".into())).is_err());
     }
 
     /// The webview loads the bundled UI (or devUrl, which Tauri counts as

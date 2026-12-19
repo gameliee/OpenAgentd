@@ -1,5 +1,6 @@
-//! Every built-in tool in one table: who gets it. The agent loader and
-//! sessions read it, so a tool is added here and nowhere else. A delegated session is a copy of
+//! Every built-in tool in one table, and who gets it: the table says who is
+//! offered a tool, [`Held`] which of them a session holds. The agent loader
+//! and sessions read it, so a tool is added here and nowhere else. A delegated session is a copy of
 //! its sender and gets the very same tools, so its tools block (the start
 //! of the cached prompt) matches its sender's; a tool that needs a person
 //! refuses at call time in a session nobody follows (`agent::UNATTENDED_META`).
@@ -12,6 +13,7 @@
 //! every session's context once.
 
 use crate::loader::ProviderFactory;
+use crate::profiles::ProfileCopy;
 use crate::session::AgentSession;
 use appv3_db::DbPool;
 use appv3_tools::{Tool, ToolRef, ToolSet};
@@ -62,14 +64,12 @@ pub static TOOLS: &[ToolEntry] = &[
     ToolEntry { name: "read", offer: Offer::Always(|| Arc::new(appv3_tools::read::ReadTool)) },
     // Its description ends with the OS and shell (`shell::environment_summary`).
     ToolEntry { name: "shell", offer: Offer::Always(|| Arc::new(appv3_tools::shell::ShellTool)) },
-    ToolEntry { name: "web_fetch", offer: Offer::Always(|| Arc::new(appv3_tools::web::WebFetchTool)) },
-    ToolEntry { name: "web_search", offer: Offer::Always(|| Arc::new(appv3_tools::web_search::WebSearchTool)) },
+    // Search (`query`) and fetch (`url`) in one tool; `web_search` and
+    // `web_fetch` calls from older sessions alias to it (`TOOL_ALIASES`).
+    ToolEntry { name: "web", offer: Offer::Always(|| Arc::new(appv3_tools::web::WebTool)) },
     // Fixed text: the skills themselves are in `<available_skills>` notes (`crate::skills_note`).
     ToolEntry { name: "skill", offer: Offer::Always(|| Arc::new(crate::skills::SkillTool)) },
-    ToolEntry {
-        name: "ask_human",
-        offer: Offer::Session(|s| some(crate::tools::ask_human::AskHumanTool { session_id: s.sid.to_string(), pool: s.pool.clone(), agent_name: s.agent_name.to_string() })),
-    },
+    ToolEntry { name: "ask_human", offer: Offer::Session(|s| some(crate::tools::ask_human::AskHumanTool { session_id: s.sid.to_string(), pool: s.pool.clone() })) },
     // A delegated session's own delegations count toward the hop limit
     // (`workspace_messages::MAX_HOPS`) and the working-agent limit.
     ToolEntry { name: "team", offer: Offer::Session(|s| some(crate::tools::team::TeamTool::new(s.sid.to_string(), s.pool.clone()))) },
@@ -81,11 +81,6 @@ pub static TOOLS: &[ToolEntry] = &[
     // Lists the user's MCP server names, frozen for the session.
     ToolEntry { name: "mcp", offer: Offer::Mcp },
 ];
-
-/// Tools a read-only agent's turns leave out: those that edit files, save
-/// memory, schedule work, or hold a plan or goal. `shell` stays, so it can
-/// run read-only commands; its prompt asks it not to change files there.
-pub const READ_ONLY_WITHHELD: &[&str] = &["patch", "memory", "schedule", "plan", "update_goal"];
 
 /// Every built-in tool the agent itself holds (all but MCP and the
 /// session-built ones), in entry order.
@@ -110,6 +105,47 @@ pub fn session_tools(ctx: &SessionCtx) -> Vec<ToolRef> {
             _ => None,
         })
         .collect()
+}
+
+/// Which of the tools it is offered a session holds: the one place that
+/// decides it. Every tool, less the ones `settings.yaml` removes
+/// (`tools.remove`), and `team` only for a profile the user can start
+/// (`ProfileCopy::user_invocable`). A tool a session does not hold is
+/// missing from its tools block, so a call to one is answered as a call to
+/// a tool that does not exist, and the text about it goes with it: the
+/// memory rules (`hooks::basic::SystemPromptHook`, from the run's tools)
+/// and the notes (`session::turn`): `memory` the memory note, `skill`
+/// the `<available_skills>` notes, `team` the `<agents>` notes.
+pub struct Held {
+    removed: Vec<String>,
+    team: bool,
+}
+
+impl Held {
+    /// What a session running `copy` holds with `settings.yaml` as it is
+    /// now (nothing removed when the file is unreadable).
+    pub fn of(copy: &ProfileCopy) -> Self {
+        let removed = appv3_core::runtime_settings::load_runtime_settings().map(|c| c.tools.remove).unwrap_or_default();
+        Self::with(copy, removed)
+    }
+
+    /// What a session running `copy` holds when `removed` is taken away.
+    pub fn with(copy: &ProfileCopy, removed: Vec<String>) -> Self {
+        Self { removed, team: copy.user_invocable }
+    }
+
+    pub fn has(&self, tool: &str) -> bool {
+        (self.team || tool != "team") && !self.removed.iter().any(|r| r == tool)
+    }
+
+    /// `tools` without the ones the session does not hold.
+    pub fn retain(&self, tools: &mut ToolSet) {
+        for name in tools.names() {
+            if !self.has(&name) {
+                tools.remove(&name);
+            }
+        }
+    }
 }
 
 /// Put a run's tools (the agent's own, the MCP hub, the session's) in
@@ -152,11 +188,8 @@ mod tests {
     #[test]
     fn tools_with_per_user_text_come_last() {
         let names: Vec<&str> = TOOLS.iter().map(|e| e.name).collect();
-        assert_eq!(
-            names,
-            ["schedule", "script", "memory", "patch", "read", "shell", "web_fetch", "web_search", "skill", "ask_human", "team", "plan", "update_goal", "preview", "mcp"]
-        );
-        assert_eq!(own_tool_names(), ["schedule", "script", "memory", "patch", "read", "shell", "web_fetch", "web_search", "skill"]);
+        assert_eq!(names, ["schedule", "script", "memory", "patch", "read", "shell", "web", "skill", "ask_human", "team", "plan", "update_goal", "preview", "mcp"]);
+        assert_eq!(own_tool_names(), ["schedule", "script", "memory", "patch", "read", "shell", "web", "skill"]);
     }
 
     #[test]
@@ -167,6 +200,24 @@ mod tests {
         }
         set.add(Arc::new(crate::tools::preview::PreviewTool));
         order_block(&mut set);
-        assert_eq!(set.names(), ["schedule", "script", "memory", "patch", "read", "shell", "web_fetch", "web_search", "skill", "preview"]);
+        assert_eq!(set.names(), ["schedule", "script", "memory", "patch", "read", "shell", "web", "skill", "preview"]);
+    }
+
+    #[test]
+    fn a_session_holds_every_tool_but_the_removed_ones_and_team_only_when_startable() {
+        let mut set = ToolSet::new();
+        for (_, t) in agent_tools() {
+            set.add(t);
+        }
+        let default = ProfileCopy::virtual_default();
+        Held::with(&default, vec![]).retain(&mut set);
+        assert_eq!(set.names().len(), own_tool_names().len());
+        Held::with(&default, vec!["memory".into(), "no_such_tool".into()]).retain(&mut set);
+        assert_eq!(set.names(), ["schedule", "script", "patch", "read", "shell", "web", "skill"]);
+        let held = Held::with(&default, vec![]);
+        assert!(held.has("team") && held.has("memory"));
+        let member = ProfileCopy { user_invocable: false, ..ProfileCopy::virtual_default() };
+        let held = Held::with(&member, vec!["skill".into()]);
+        assert!(!held.has("team") && !held.has("skill") && held.has("read"));
     }
 }

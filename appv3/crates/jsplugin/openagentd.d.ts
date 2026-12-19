@@ -1,14 +1,8 @@
-// Type declarations for OpenAgentd v3 plugins (`import … from "openagentd"`).
+// Type declarations for OpenAgentd plugins (`import … from "openagentd"`).
 //
-// A plugin is any `*.ts` / `*.js` file in a plugins directory
-// (`{OPENAGENTD_CONFIG_DIR}/plugins`, or `OPENAGENTD_PLUGINS_DIRS`). Files whose
-// name starts with `_` are helper modules: they are not loaded on their own but
-// can be imported with a relative path (`import { x } from "./_util.ts"`).
-//
-// What a file provides is decided by its exports:
-//   export const provider: ProviderPlugin      → an LLM provider (OAuth / API key)
-//   export async function plugin(): ToolHooks  → tool hooks (v2 functional contract)
-// A file that exports `provider` is only a provider plugin.
+// A plugin is a folder in a plugins directory (`{OPENAGENTD_CONFIG_DIR}/plugins`,
+// or `OPENAGENTD_PLUGINS_DIRS`), described below. Its code may import other files
+// in its folder with a relative path (`import { x } from "./lib/util.ts"`).
 //
 // Plugins run in QuickJS (ES2023). There is no Node.js / npm; use the APIs below.
 //
@@ -19,11 +13,16 @@
 // `extensions["dev.openagentd"].api` (this file describes API_VERSION, 2). A plugin that asks for a newer API
 // than the running OpenAgentd supports is refused with a message saying so.
 //
+// Versions: `api` picks the plugin API (this OpenAgentd loads the current one and the one before it).
+// `extensions["dev.openagentd"].engines.openagentd` (optional, e.g. ">=4.1.0 <5") names the app versions the
+// plugin works with; outside it the plugin is refused. A member marked "(API N)" arrived in API N; a member
+// on its way out is marked `@deprecated` with its replacement and stays until the API after next.
+//
 //   import { defineTool } from "openagentd";
 //   export default {
 //     tools: [defineTool({ name: "greet", description: "Say hello.", input: { type: "object", properties: {} }, run: () => "hello" })],
-//     hooks: { "tool.before"(input, output) { /* … */ } },   // optional: what `plugin()` returns in a single file
-//     provider: { /* … */ },                                  // optional: what `export const provider` is in a single file
+//     hooks: { "tool.before"(input, output) { /* … */ } },   // optional: run around every tool call
+//     provider: { /* … */ },                                  // optional: a model provider
 //     commands: { draftNotes(ctx) { ctx.composeMessage("…") } }, // optional: run by the palette commands plugin.json declares
 //   } satisfies Plugin;
 //
@@ -34,7 +33,6 @@
 //             plugin's own tools only. `csp: { connectDomains, resourceDomains }` lists the https origins it may use.
 //   settings  a JSON Schema object of string / number / integer / boolean properties, drawn as a form under
 //             Settings → Plugins. `"format": "secret"` marks a write-only value. Read them with `settings()`.
-// Single-file plugins cannot contribute UI; `agentd plugin migrate <file>` turns one into a folder plugin.
 //
 // A bundle's code is sandboxed. Without permissions it can read its own folder (`bundle.root`), read and write its
 // data folder (`bundle.dataDir`), import modules from its own folder, and use the pure helpers (`log`, `sleep`,
@@ -74,8 +72,7 @@
 //   secrets) are not available to bundles.
 // * native(): refused, except for the pure conversion helpers (`httpStatusMessage` and the message/tool converters).
 //
-// A call the permissions do not allow throws a `PermissionError` that names the plugin and what to add. A
-// single-file plugin (not a bundle) is not limited by any of this.
+// A call the permissions do not allow throws a `PermissionError` that names the plugin and what to add.
 
 declare module "openagentd" {
   // ── plugin shapes ───────────────────────────────────────────────────────
@@ -120,6 +117,15 @@ declare module "openagentd" {
     continue: boolean;
     message?: string;
   }
+  export interface TurnCompletedInput {
+    sessionId: string | null;
+    runId: string;
+    workspace: string | null;
+    agentName: string;
+    /** `completed`, `error` or `stopped`, as on `session_turn_completed`. */
+    status: "completed" | "error" | "stopped";
+    responseText: string;
+  }
   /** Returned by `plugin()`. Throwing in `tool.before` aborts the call (the error becomes the tool result). */
   export interface ToolHooks {
     /** Mutate `output.args`, or return a typed `ToolBeforeDecision` (`allow`, `deny`, `ask`, `modify`). */
@@ -130,7 +136,9 @@ declare module "openagentd" {
     "turn.context"?: (ctx: TurnContextInput) => string | null | undefined | Promise<string | null | undefined>;
     /** Inspect the end of a turn and optionally steer another step (capped at 3 continuations, API 2). */
     "turn.stopping"?: (ctx: TurnStoppingInput) => TurnStoppingDecision | void | Promise<TurnStoppingDecision | void>;
-    /** Limit the hooks to some agents (like v2, `role` is currently always "agent"). */
+    /** Observe a turn after it closed; its return is ignored (API 2). */
+    "turn.completed"?: (ctx: TurnCompletedInput) => void | Promise<void>;
+    /** Limit the hooks to some agents (`role` is currently always "agent"). */
     applies_to?: (agentName: string, role: string) => boolean;
   }
 
@@ -144,6 +152,16 @@ declare module "openagentd" {
     callId: string;
     /** The calling session's workspace (`permissions.workspace`). Paths are relative to it. */
     files: WorkspaceFiles;
+    /** Aborts when the user stops the session. Pass it to `fetch`, `sleep` and `subprocess.run` to end them at once. */
+    signal: CallSignal;
+  }
+  export interface CallSignal {
+    readonly aborted: boolean;
+    readonly reason: unknown;
+    addEventListener(type: "abort", listener: () => void): void;
+    removeEventListener(type: "abort", listener: () => void): void;
+    /** Throws an `AbortError` when aborted. */
+    throwIfAborted(): void;
   }
   export interface WorkspaceFiles {
     /** The file's text, or with `{ encoding: "base64" }` its bytes as base64 (at most 25 MB). */
@@ -289,6 +307,7 @@ declare module "openagentd" {
     modelRegistryAliases?: Record<string, string>;
     docsUrl?: string;
     oauthCommand?: string;
+    /** @deprecated Ignored: fast mode was removed. */
     supportsFastMode?: boolean;
     supportsPromptCacheKey?: boolean;
     /** Opt in only when instances, login, refresh and caches are isolated per account. */
@@ -448,7 +467,7 @@ declare module "openagentd" {
   /** Identity helper that type-checks a tool; it throws, naming the tool, when the definition breaks the rules. */
   export function defineTool<A = any>(t: ToolDef<A>): ToolDef<A>;
   /**
-   * The credential store of any provider (v2 `ProviderCredentialStore(id)`). A plugin bundle gets the store of its
+   * The credential store of any provider. A plugin bundle gets the store of its
    * own provider only, and only while OpenAgentd has accepted that provider; any other id throws a `PermissionError`.
    */
   export function credentialStore(providerId: string, overrides?: Record<string, string>): CredentialStore;
@@ -488,7 +507,7 @@ declare module "openagentd" {
 
   // ── runtime APIs ────────────────────────────────────────────────────────
   export const log: { debug(...a: any[]): void; info(...a: any[]): void; warn(...a: any[]): void; error(...a: any[]): void };
-  export function sleep(ms: number): Promise<void>;
+  export function sleep(ms: number, opts?: { signal?: CallSignal }): Promise<void>;
 
   export class Headers {
     constructor(init?: Record<string, string> | [string, string][] | Headers);
@@ -528,6 +547,8 @@ declare module "openagentd" {
     binary?: boolean;
     /** Whole-request timeout in ms. */
     timeout?: number;
+    /** Ends the request with an `AbortError` when it aborts (a tool's `ctx.signal`). */
+    signal?: CallSignal;
   }
   /** Buffered fetch. Transport failures throw `NetworkError` (`timeout` / `connect` flags set). */
   export function fetch(url: string, init?: FetchInit): Promise<Response>;
@@ -568,7 +589,7 @@ declare module "openagentd" {
   /** Bundles: the program's name must be in `permissions.subprocess`. */
   export const subprocess: {
     /** stdin is closed unless `input` is given. */
-    run(cmd: string, args?: string[], opts?: { timeoutMs?: number; input?: string; cwd?: string }): Promise<{ code: number | null; stdout: string; stderr: string; timedOut: boolean }>;
+    run(cmd: string, args?: string[], opts?: { timeoutMs?: number; input?: string; cwd?: string; signal?: CallSignal }): Promise<{ code: number | null; stdout: string; stderr: string; timedOut: boolean }>;
     which(name: string): string | null;
   };
   export interface IncomingRequest {
@@ -582,7 +603,7 @@ declare module "openagentd" {
   /** A minimal local HTTP server (OAuth redirect callbacks). Bind failures throw. */
   export function listen(opts?: { host?: string; port?: number }): Promise<{ port: number; accept(timeoutMs?: number): Promise<IncomingRequest | null>; close(): void }>;
 
-  /** Python `json.dumps` text (for values stored alongside v2). */
+  /** Python `json.dumps` text (the format older builds stored values in). */
   export function pyJsonDumps(value: any): string;
   export function pyRepr(s: string): string;
   /** Python `datetime.fromisoformat(...).timestamp()` in seconds, or null. */
@@ -630,9 +651,9 @@ declare module "openagentd" {
   export function native(name: string, arg?: any): any;
   export const platform: "macos" | "linux" | "windows" | string;
   export const version: string;
-  /** Where a plugin bundle runs; `null` in a single-file plugin. `dataDir` is the folder it may write. */
-  export const bundle: { name: string; root: string; dataDir: string } | null;
-  /** The plugin's saved settings, with the defaults its schema declares; `{}` in a single-file plugin. Read fresh on each call. */
+  /** Where the plugin runs. `dataDir` is the folder it may write. */
+  export const bundle: { name: string; root: string; dataDir: string };
+  /** The plugin's saved settings, with the defaults its schema declares. Read fresh on each call. */
   export function settings(): Record<string, Json>;
   /** Push live events to open panels and update contributed status chips (API 2). */
   export const ui: {

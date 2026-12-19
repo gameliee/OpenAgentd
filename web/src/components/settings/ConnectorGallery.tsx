@@ -1,7 +1,7 @@
 /**
  * Ready-made connectors on Settings → Connectors: the marketplace's list,
  * minus the ones already added, under "Add a connector". It follows the
- * Models & keys pattern (DESIGN.md → Panels and management surfaces): a
+ * Model providers pattern (DESIGN.md → Panels and management surfaces): a
  * filter, the first four, then "Show N more".
  *
  * Each row's one button says what adding takes: Add (free), Add and sign in
@@ -43,11 +43,11 @@ export const GALLERY_SHOWN = 4
  * to update. The one whose sign-in is under way stays too: it is added
  * before the sign-in, and its row is where the wait shows.
  */
-export function galleryToAdd(entries: GalleryEntry[], signingInId?: string): GalleryEntry[] {
+function galleryToAdd(entries: GalleryEntry[], signingInId?: string): GalleryEntry[] {
   return entries.filter((e) => !e.server || e.update_for || e.id === signingInId)
 }
 
-export function matchesGalleryQuery(e: GalleryEntry, query: string): boolean {
+function matchesGalleryQuery(e: GalleryEntry, query: string): boolean {
   const q = query.trim().toLowerCase()
   return !q || [e.name, e.description, e.example].some((f) => f?.toLowerCase().includes(q))
 }

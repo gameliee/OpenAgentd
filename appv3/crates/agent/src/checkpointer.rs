@@ -1,7 +1,6 @@
 //! `SQLiteCheckpointer` — persists a turn's messages to SQLite.
 //!
-//! v2 tracks persisted messages by Python object identity; here a message is
-//! persisted exactly when it carries a `db_id`.
+//! A message is persisted exactly when it carries a `db_id`.
 
 use crate::history::to_new_message;
 use crate::hooks::{AgentState, RunContext};
@@ -73,7 +72,7 @@ impl Checkpointer {
     pub fn seed_state(&self, state: &mut AgentState) {
         let t = *self.seeded_tokens.lock().unwrap();
         if t > 0 {
-            state.usage.last_prompt_tokens = t;
+            state.last_prompt_tokens = t;
         }
     }
 
@@ -124,7 +123,13 @@ impl Checkpointer {
                 })
                 .collect()
         };
-        let new_idx: Vec<usize> = (0..state.messages.len()).filter(|&i| state.messages[i].meta().db_id.is_none()).collect();
+        // Handoffs are reconstructed from delivered prompts on every load.
+        let new_idx: Vec<usize> = (0..state.messages.len())
+            .filter(|&i| {
+                let meta = state.messages[i].meta();
+                meta.db_id.is_none() && !meta.extra.as_ref().is_some_and(|e| e.contains_key("client_handoff"))
+            })
+            .collect();
         if !new_idx.is_empty() || !pin_updates.is_empty() {
             // One write transaction per sync: the batch lands whole or not at
             // all (unsaved messages keep no `db_id` and go again next sync).

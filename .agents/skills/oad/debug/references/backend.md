@@ -21,9 +21,9 @@ Log and telemetry analysis: `references/production.md`.
 appv3/crates/
   api/        axum routes (src/routes/), middleware (desktop token, Host/Origin guard, CORS), startup, SSE
   agent/      turn loop, hooks (summarization, otel, title), sessions, stream store, scheduler, snapshots
-  db/         SQLite pool, v2-compatible queries, migrations
+  db/         SQLite pool, queries, migrations
   providers/  provider adapters (openai, anthropic, google, bedrock, copilot, codex, …), plugin providers
-  tools/      shell, patch, read, web_fetch, web_search, and post-edit diagnostics (src/lsp/); tool_start/tool_error logging in src/lib.rs
+  tools/      shell, patch, read, web (search and fetch), and post-edit diagnostics (src/lsp/); tool_start/tool_error logging in src/lib.rs
               (ask_human, plan, preview, script, team, update_goal live in agent/src/tools/, schedule in agent/src/scheduler/tool.rs)
   core/       settings and XDG paths (src/settings.rs), auth policy (src/auth.rs), path safety
   plugins/ plugin-host/ jsplugin/ luauplugin/   plugin bundles, the shared host seam, QuickJS and Luau runtimes
@@ -49,8 +49,8 @@ appv3/crates/agent/data/sse_events.json   SSE event contract shared with web
 ## Verification
 
 ```bash
-cargo nextest run --manifest-path appv3/Cargo.toml -p appv3-api http_api::   # focused
-make verify-v3                                                              # fmt, clippy -D warnings, all tests
+make test-backend CRATE=appv3-api FILTER=http_api::                              # focused
+make verify-backend                                                              # fmt, clippy -D warnings, all tests
 ```
 
 A wire or on-disk format change also needs `make verify-web`, and its commit's Impact section names it.

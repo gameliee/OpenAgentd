@@ -29,7 +29,9 @@ impl AgentSession {
                         // beside the question reads it closed when it ends).
                         if db::codec::db_id(&sid) == db::codec::db_id(&self.session_id()) {
                             self.turn_suspension.lock().unwrap().clear_question();
-                            self.try_transition(Transition::DismissQuestion);
+                            if self.try_transition(Transition::DismissQuestion) {
+                                self.finish_paused_turn(crate::plugins::TurnCompletedStatus::Stopped).await;
+                            }
                         }
                     }
                     Ok(None) => {}
@@ -61,6 +63,7 @@ impl AgentSession {
     pub async fn resume_after_answer(&self, question_id: &str) {
         let _gate = self.question_gate.lock().await;
         let qid = db::codec::db_id(question_id);
+        self.cancel_question_expiry(&qid);
         let continued = self.question_track.lock().unwrap().resume_is_spent(&qid);
         if continued || self.owns_turn() {
             tracing::info!("question_answer_left_to_running_turn session_id={} question_id={}", self.session_id(), question_id);
@@ -100,6 +103,7 @@ impl AgentSession {
         // reads the closed question when it ends.
         if self.try_transition(Transition::DismissQuestion) {
             self.emit_status(None);
+            self.finish_paused_turn(crate::plugins::TurnCompletedStatus::Stopped).await;
         }
         Ok(())
     }
@@ -112,6 +116,9 @@ impl AgentSession {
         let plan = decision::is_plan_question(q);
         let content = plan.then(|| decision::close_text(q, why));
         let closed = crate::question::close_with(&self.pool, &q.id, why, content.as_deref()).await?;
+        if closed.is_some() {
+            self.cancel_question_expiry(&q.id);
+        }
         if plan && closed.is_some() {
             decision::withdraw_after(q);
             tracing::info!("plan_review_withdrawn session_id={} question_id={} why={:?}", q.session_id, q.id, why);
@@ -135,6 +142,19 @@ impl AgentSession {
         self.turn_suspension.lock().unwrap().clear_question();
         if self.try_transition(Transition::DismissQuestion) {
             self.emit_status(None);
+            self.finish_paused_turn(crate::plugins::TurnCompletedStatus::Stopped).await;
+        }
+    }
+
+    /// A question the turn paused on was dismissed or superseded: the turn
+    /// is over and no close will run, so its plugin completion is claimed
+    /// here. The turn may still own the session while it releases that
+    /// pause; the claim is one-shot, so its cleanup cannot report it again.
+    pub(super) async fn finish_paused_turn(&self, status: crate::plugins::TurnCompletedStatus) {
+        let sid = self.session_id();
+        let Some(run_id) = self.pending_turn_run_id(&sid) else { return };
+        if let Some(pending) = self.take_turn_completion(&sid, &run_id) {
+            self.emit_turn_completed(pending, status).await;
         }
     }
 
@@ -143,6 +163,12 @@ impl AgentSession {
     #[doc(hidden)]
     pub fn set_question_reply_window(&self, window: Duration) {
         *self.question_reply_window.lock().unwrap() = window;
+    }
+
+    fn cancel_question_expiry(&self, id: &str) {
+        if let Some((_, task)) = self.question_timer.lock().unwrap().take_if(|(owner, _)| owner == id) {
+            task.abort();
+        }
     }
 
     /// Expire `row` when the reply window since it was asked runs out, unless
@@ -155,13 +181,14 @@ impl AgentSession {
         let Some(left) = crate::question_expiry::time_left(row, window) else { return };
         let qid = row.id.clone();
         let me = self.me.clone();
+        let mut timer = self.question_timer.lock().unwrap();
         let h = tokio::spawn(async move {
             tokio::time::sleep(left).await;
             if let Some(s) = me.upgrade() {
                 s.expire_question(&qid, window).await;
             }
         });
-        if let Some(old) = self.question_timer.lock().unwrap().replace(h) {
+        if let Some((_, old)) = timer.replace((row.id.clone(), h)) {
             old.abort();
         }
     }
@@ -174,7 +201,9 @@ impl AgentSession {
         let _gate = self.question_gate.lock().await;
         // This task is the pending timer; drop its handle so the turn
         // started below does not abort it.
-        self.question_timer.lock().unwrap().take();
+        if self.question_timer.lock().unwrap().take_if(|(_, h)| h.id() == tokio::task::id()).is_none() {
+            return;
+        }
         let sid = self.session_id();
         if self.owns_turn() {
             tracing::info!("question_expiry_skipped session_id={} question_id={} reason=turn_running", sid, question_id);
@@ -198,6 +227,31 @@ impl AgentSession {
     }
 }
 
+#[tokio::test]
+async fn closing_a_plain_question_releases_its_timer() {
+    let dir = tempfile::tempdir().unwrap();
+    let pool = db::create_pool(dir.path().join("oad.db")).await.unwrap();
+    let provider: Arc<dyn appv3_providers::LlmProvider> = Arc::new(appv3_providers::mock::MockProvider::new(vec![]));
+    let agent = crate::Agent::new(provider.clone(), "code", "test", vec![], Some("mock:mock".into()));
+    let sid = db::create_session(&pool, db::NewSession { workspace: "/repo".into(), ..Default::default() }).await.unwrap().id;
+    let session = AgentSession::new(agent, Some(sid.clone()), None, pool.clone(), Arc::new(move |_, _| Ok(provider.clone())), None);
+    for n in 0..100 {
+        let q = db::create_pending_question(&pool, &sid, &format!("call-{n}"), &[]).await.unwrap();
+        session.arm_question_expiry(&q);
+        let timer = session.question_timer.lock().unwrap().as_ref().unwrap().1.abort_handle();
+        session.cancel_question_expiry("older-question");
+        assert!(!timer.is_finished());
+        if n % 2 == 0 {
+            session.handle_question_dismiss(&q.id, "dismissed").await.unwrap();
+        } else {
+            session.handle_question_answer(&db::codec::api_uuid(&q.id), &serde_json::json!([])).await.unwrap();
+        }
+        assert!(session.question_timer.lock().unwrap().is_none(), "timer retained after closing question {n}");
+        tokio::task::yield_now().await;
+        assert!(timer.is_finished());
+    }
+}
+
 /// What a running turn will pause on when it ends (`AgentSession::turn_suspension`).
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(super) enum Suspension {
@@ -208,8 +262,7 @@ pub(super) enum Suspension {
 }
 
 impl Suspension {
-    /// Record the question the run's metadata says it paused on; the
-    /// first is kept.
+    /// Record the question the run paused on; the first is kept.
     pub(super) fn record(&mut self, question: Option<String>) {
         if let (Suspension::None, Some(q)) = (&*self, question) {
             *self = Suspension::Question(q);

@@ -10,7 +10,7 @@
 
 use std::collections::HashMap;
 use std::sync::{Mutex, OnceLock};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use openagentd_cloud::api::{Cloud, DeviceInfo};
 use openagentd_cloud::endpoints::Endpoints;
@@ -85,20 +85,67 @@ pub struct ApprovalView {
     pub client: bool,
 }
 
-/// Begun approvals, by enrollment id. A few at most: each is one sheet.
-fn approvals() -> &'static Mutex<HashMap<String, Approval>> {
-    static APPROVALS: OnceLock<Mutex<HashMap<String, Approval>>> = OnceLock::new();
+/// Begun approvals, by enrollment id, with when each began. A few at most:
+/// each is one sheet.
+fn approvals() -> &'static Mutex<HashMap<String, (Instant, Approval)>> {
+    static APPROVALS: OnceLock<Mutex<HashMap<String, (Instant, Approval)>>> = OnceLock::new();
     APPROVALS.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
 const MAX_OPEN_APPROVALS: usize = 4;
 
+/// Makes room for `key` among `open` entries (each with when it began): when
+/// `max` are open and `key` is not one of them, the one open longest, a sheet
+/// that was left behind, is dropped.
+fn make_room<V>(open: &mut HashMap<String, (Instant, V)>, key: &str, max: usize) {
+    if open.len() < max || open.contains_key(key) {
+        return;
+    }
+    if let Some(oldest) = open.iter().min_by_key(|(_, (at, _))| *at).map(|(k, _)| k.clone()) {
+        open.remove(&oldest);
+    }
+}
+
+/// The client the signer routes share: the routes build a [`Member`] per
+/// call, and a new client per call threw away the nonce the last answer
+/// brought, so each call began with a nonce fetch. Each call now takes a
+/// client that shares the held nonce (single-use: calls at the same time take
+/// turns, and one that finds none fetches its own). Kept for the device and
+/// account it was made for, and dropped when no account is signed in.
+fn client() -> &'static Mutex<Option<Cloud>> {
+    static CLIENT: OnceLock<Mutex<Option<Cloud>>> = OnceLock::new();
+    CLIENT.get_or_init(|| Mutex::new(None))
+}
+
+/// A client for `keys` and `account` that shares the held nonce of the
+/// previous call's, when it was for the same device, account and cloud.
+fn shared_client(keys: keys::DeviceKeys, account: Option<String>) -> Cloud {
+    let endpoints = Endpoints::current();
+    let mut held = client().lock().expect("signer client");
+    if let Some(c) = held.as_ref().filter(|c| c.device_id() == keys.id() && c.account_id == account && c.endpoints == endpoints) {
+        return c.sharing_nonce();
+    }
+    let fresh = Cloud::new(super::http(), endpoints, keys, account);
+    let out = fresh.sharing_nonce();
+    *held = Some(fresh);
+    out
+}
+
 /// This host's account as a member with its full keys and verified roster.
 pub(super) fn member() -> Result<Member, SignerError> {
+    let member = signed_in_member();
+    if member.is_err() {
+        // Signed out: its nonce is not kept.
+        *client().lock().expect("signer client") = None;
+    }
+    member
+}
+
+fn signed_in_member() -> Result<Member, SignerError> {
     let id = idstore::load(&super::identity_store()).ok().flatten().filter(|i| i.account_id.is_some()).ok_or(SignerError::NotSignedIn)?;
     let keys = id.keys().map_err(|_| SignerError::NotSignedIn)?;
     let known = id.roster.as_deref().and_then(|b| roster::parse(b).ok()).ok_or(SignerError::NotSignedIn)?;
-    Ok(Member::new(Cloud::new(super::http(), Endpoints::current(), keys, id.account_id.clone()), Some(known)))
+    Ok(Member::new(shared_client(keys, id.account_id.clone()), Some(known)))
 }
 
 /// Notes which devices the cloud lists as departed, so a roster written
@@ -236,13 +283,8 @@ pub async fn approve_begin(enrollment_id: &str) -> Result<ApprovalView, SignerEr
     let pace = super::engine::paced(Pace { every: Duration::from_secs(1), timeout: Duration::from_secs(180) });
     let code = flows::await_reveal(&mut m, &mut approval, pace).await?;
     let mut open = approvals().lock().expect("approvals");
-    if open.len() >= MAX_OPEN_APPROVALS && !open.contains_key(enrollment_id) {
-        // Drop the oldest-looking entry: a sheet that was left open.
-        if let Some(k) = open.keys().next().cloned() {
-            open.remove(&k);
-        }
-    }
-    open.insert(enrollment_id.to_string(), approval);
+    make_room(&mut open, enrollment_id, MAX_OPEN_APPROVALS);
+    open.insert(enrollment_id.to_string(), (Instant::now(), approval));
     Ok(ApprovalView { code: code.code, fingerprint: code.fingerprint, kind: code.kind, server: code.roles.server, client: code.roles.client })
 }
 
@@ -251,13 +293,13 @@ pub async fn approve_begin(enrollment_id: &str) -> Result<ApprovalView, SignerEr
 pub async fn approve_confirm(enrollment_id: &str, grant: Grant) -> Result<(), SignerError> {
     let approval = {
         let mut open = approvals().lock().expect("approvals");
-        let asked = open.get(enrollment_id).ok_or(SignerError::NoApproval)?.requested();
+        let asked = open.get(enrollment_id).ok_or(SignerError::NoApproval)?.1.requested();
         // A role it did not ask for: refused, and the approval stays open
         // so the person can confirm with the right roles.
         if !grant.roles.is_valid() || !grant.roles.within(asked) {
             return Err(FlowError::Roles.into());
         }
-        open.remove(enrollment_id).expect("checked")
+        open.remove(enrollment_id).expect("checked").1
     };
     let mut m = member()?;
     note_departed(&mut m).await;
@@ -269,7 +311,7 @@ pub async fn approve_confirm(enrollment_id: &str, grant: Grant) -> Result<(), Si
 
 /// The codes differ, or the person said no: cancel the request.
 pub async fn approve_reject(enrollment_id: &str) -> Result<(), SignerError> {
-    let approval = approvals().lock().expect("approvals").remove(enrollment_id);
+    let approval = approvals().lock().expect("approvals").remove(enrollment_id).map(|(_, a)| a);
     let m = member()?;
     let result = match approval {
         Some(a) => flows::reject_approval(&m, a).await,
@@ -333,6 +375,20 @@ mod tests {
             proof: None,
             kind: Some("linux".into()),
         }
+    }
+
+    #[test]
+    fn a_full_set_drops_the_approval_open_longest() {
+        let start = Instant::now();
+        let mut open: HashMap<String, (Instant, u8)> = (0..4u8).map(|i| (format!("e{i}"), (start + Duration::from_secs(u64::from(i)), i))).collect();
+        // The third began first of all: it goes, wherever the map keeps it.
+        open.insert("e2".into(), (start - Duration::from_secs(60), 2));
+        make_room(&mut open, "new", 4);
+        assert_eq!(open.len(), 3);
+        assert!(!open.contains_key("e2"));
+        // One already open is replaced in place: nothing is dropped for it.
+        make_room(&mut open, "e0", 3);
+        assert_eq!(open.len(), 3);
     }
 
     #[test]

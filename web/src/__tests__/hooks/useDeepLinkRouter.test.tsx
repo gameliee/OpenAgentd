@@ -62,13 +62,13 @@ describe('parseDeepLinkUrl', () => {
     expect(parseDeepLinkUrl('openagentd://session/')).toEqual({ kind: 'navigate', path: '/' })
   })
 
-  // Home-screen widget links.
-  it('opens a session from a widget row', () => {
+  it('opens a session by its id', () => {
     expect(parseDeepLinkUrl('openagentd://session/01a17359-cd87')).toEqual({ kind: 'navigate', path: '/01a17359-cd87' })
   })
 
-  it('reads the server a session link names: a widget token, an account computer, or an address', () => {
-    expect(parseDeepLinkUrl('openagentd://session/s1?srv=k3x9a0b2c7d1')).toEqual({ kind: 'navigate', path: '/s1', server: { token: 'k3x9a0b2c7d1' } }) // gitleaks:allow (a fake widget token)
+  it('reads the server a session link names: an account computer or an address', () => {
+    // The phone widgets' server token is no longer read.
+    expect(parseDeepLinkUrl('openagentd://session/s1?srv=k3x9a0b2c7d1')).toEqual({ kind: 'navigate', path: '/s1' })
     expect(parseDeepLinkUrl('openagentd://session/s1?device=dev-mac&server=http%3A%2F%2F192.168.1.20%3A4082%2F')).toEqual({
       kind: 'navigate',
       path: '/s1',
@@ -77,7 +77,7 @@ describe('parseDeepLinkUrl', () => {
     // Only web addresses name a server; anything else is ignored.
     expect(parseDeepLinkUrl('openagentd://session/s1?server=javascript%3Aalert(1)')).toEqual({ kind: 'navigate', path: '/s1' })
     // A link with no session opens the app as before.
-    expect(parseDeepLinkUrl('openagentd://session?srv=k3x9a0b2c7d1')).toEqual({ kind: 'navigate', path: '/' })
+    expect(parseDeepLinkUrl('openagentd://session?device=dev-mac')).toEqual({ kind: 'navigate', path: '/' })
   })
 
   it('starts a new session draft, in the named folder when given', () => {
@@ -94,7 +94,7 @@ describe('parseDeepLinkUrl', () => {
     expect(parseDeepLinkUrl('openagentd://scheduler?task=task-1')).toEqual({ kind: 'open_scheduler', task: 'task-1' })
   })
 
-  it('rejects widget hosts with extra path segments', () => {
+  it('rejects the new and scheduler hosts with extra path segments', () => {
     expect(parseDeepLinkUrl('openagentd://new/extra')).toEqual({ kind: 'unknown' })
     expect(parseDeepLinkUrl('openagentd://scheduler/extra')).toEqual({ kind: 'unknown' })
   })
@@ -112,6 +112,15 @@ describe('parseDeepLinkUrl', () => {
     expect(parseDeepLinkUrl('openagentd://settings/')).toEqual({ kind: 'open_settings', section: null })
     expect(parseDeepLinkUrl('openagentd-dev://settings/models')).toEqual({ kind: 'open_settings', section: 'models' })
     expect(parseDeepLinkUrl('openagentd://settings/a/b')).toEqual({ kind: 'unknown' })
+  })
+
+  it('opens the install dialog of the marketplace plugin a link names, and nothing for anything else', () => {
+    expect(parseDeepLinkUrl('openagentd://plugin/release-notes')).toEqual({ kind: 'install_plugin', id: 'release-notes' })
+    expect(parseDeepLinkUrl('openagentd-dev://plugin/review-kit')).toEqual({ kind: 'install_plugin', id: 'review-kit' })
+    for (const url of ['openagentd://plugin', 'openagentd://plugin/', 'openagentd://plugin/a/b', 'openagentd://plugin/..%2Fx',
+      'openagentd://plugin/Review-Kit', 'openagentd://plugin/review kit', 'openagentd://plugin/1kit', `openagentd://plugin/${'a'.repeat(41)}`]) {
+      expect(parseDeepLinkUrl(url)).toEqual({ kind: 'unknown' })
+    }
   })
 
   it('opens telemetry on the range, trace or session a link names', () => {

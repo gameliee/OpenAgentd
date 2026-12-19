@@ -41,6 +41,7 @@ import {
 } from '@/components/ResizableAside'
 import { focusQuietly } from '@/lib/focus/quiet'
 import { usePlatform } from '@/hooks/use-platform'
+import { useShortcutLabel } from '@/lib/keyboard/hooks'
 import { stageCanvasGapClass, stagePanelClass } from '@/components/stage/StageLayout'
 import { useGitPanelStore } from '@/stores/useGitPanelStore'
 import { useLayoutStore } from '@/stores/useLayoutStore'
@@ -61,7 +62,7 @@ import { PhoneReviewBar } from './WorkspacePanel/PhoneReviewBar'
 import { PhoneBarSlot } from './WorkspacePanel/phone-bar-slot'
 import { usePlanBarStatus } from './PlanReview/plan-bar-status'
 import { useDockFrame } from './WorkspacePanel/useDockFrame'
-import { revealTab } from './WorkspacePanel/reveal-tab'
+import { revealTab } from '@/lib/reveal-tab'
 import { useDockOpenFocus } from './WorkspacePanel/useDockOpenFocus'
 import { useDockQueries } from './WorkspacePanel/useDockQueries'
 import { DockPreviewPages, usePreviewListeners } from './WorkspacePanel/DockPreviewPages'
@@ -165,7 +166,7 @@ export function WorkspacePanel({
   attachmentRequest?: AttachmentTabRequest | null
   /**
    * Grows when the user opens the panel (⌘D, the header button): if it opens
-   * empty, the launcher's first row takes focus.
+   * empty, its first choice takes focus (useDockOpenFocus.ts).
    */
   launcherFocusKey?: number
   /**
@@ -194,7 +195,7 @@ export function WorkspacePanel({
    * home-sized repo nor offers whole-home discard/revert actions.
    */
   chatWorkspace?: boolean
-  /** Closes the dock: ⌘W on the empty launcher. */
+  /** Closes the dock: ⌘W on the empty launcher or the last desktop shell exits. */
   onRequestClose?: () => void
   /**
    * The chat header's lead: while the canvas covers the chat, its strip is
@@ -209,6 +210,7 @@ export function WorkspacePanel({
   const prefersReducedMotion = useReducedMotion()
   const platform = usePlatform()
   const { os, isTauri } = platform
+  const shortcut = useShortcutLabel()
   // Windows: the window's caption buttons sit at the top right, over the
   // canvas's tab strip while it is a panel of its own (``hasWindowCaption``,
   // spelled out: many tests stand in for the platform module with fields only).
@@ -258,6 +260,7 @@ export function WorkspacePanel({
     workspace,
     sessionId,
     open,
+    phone: !!phone,
     noGit,
     hasPlan: plan !== null && plan !== undefined,
     hasResult: hasGoal,
@@ -354,7 +357,7 @@ export function WorkspacePanel({
   // open here everywhere.
   const openIds = new Set(visibleTabs.map((tab) => tab.id))
   const pluginDock = usePluginDockPanels(Boolean(workspace), openTab)
-  const openItems = dockOpenItems(os, {
+  const openItems = dockOpenItems(shortcut, {
     onOpenChanges: noGit ? undefined : () => openGitTab(),
     onOpenHistory: noGit ? undefined : () => openHistoryTab(),
     onOpenResult: openResult && hasGoal ? openResult : undefined,
@@ -523,10 +526,10 @@ export function WorkspacePanel({
   }
 
   // A phone's page: the bar says the plan's status and holds the open tab's
-  // own actions (``PhoneBarSlot``), and one tab needs no strip under it.
+  // own actions (``PhoneBarSlot``); the strip under it shows for any open tab.
   const [phoneBarSlot, setPhoneBarSlot] = useState<HTMLElement | null>(null)
   const planBarStatus = usePlanBarStatus(plan, sessionId, phone && activeTab?.type === 'plan')
-  const phoneStrip = visibleTabs.length > 1
+  const phoneStrip = visibleTabs.length > 0
 
   return (
     <ResizableAside
@@ -596,15 +599,14 @@ export function WorkspacePanel({
           items={phone ? openItems : []}
           stripShown={phoneStrip}
           chatTitle={chatTitle}
-          tabTitle={activeTab ? activeTab.title : null}
           tabStatus={planBarStatus}
           onActionsSlot={setPhoneBarSlot}
           onRequestClose={onRequestClose}
         />
         <div data-dock-canvas="" data-focus-region="dock" className="relative flex min-h-0 flex-1 flex-col">
           {/* A phone's "+" is in the page's navigation bar, which names the open
-              tab: an empty page or one tab has no strip, the tab starts right
-              under the bar. */}
+              tab: an empty page has no strip, the launcher starts right under
+              the bar. */}
           {!(phone && !phoneStrip) && (
             <DockTabBar
               tabs={visibleTabs}

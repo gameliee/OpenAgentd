@@ -1,4 +1,4 @@
-//! `agentd` (v3): the Rust backend binary and its command-line interface.
+//! `agentd`: the Rust backend binary and its command-line interface.
 //! `server serve` is the foreground server the desktop sidecar runs, and
 //! `server start` runs it as a background daemon.
 #![deny(unsafe_code)]
@@ -6,7 +6,6 @@
 mod cli;
 mod client;
 mod cmd;
-mod dotenv;
 mod logging;
 mod net;
 mod paths;

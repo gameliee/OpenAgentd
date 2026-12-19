@@ -64,6 +64,9 @@ sandbox is this script's, that each of the three ports is held by the process
 `up` started, that the backend is ready with every module running, that the
 running backend is not older than the binary on disk, and that the web UI
 serves. `run` calls it before driving. A `FAIL` line means: run `up` again.
+A `WARN` line names a process outside the run holding a connection to the
+drive's ports (a Preview tab, a browser left open): the backend counts it as
+a page loader, so the preview journey waits on it. Close it or pick other ports.
 
 ## Drive
 
@@ -72,6 +75,7 @@ serves. `run` calls it before driving. A `FAIL` line means: run `up` again.
 .agents/skills/oad/drive/scripts/drive.sh run review terminal # only these
 WIDTHS=phone .agents/skills/oad/drive/scripts/drive.sh run    # one width
 WIDTHS=tablet .agents/skills/oad/drive/scripts/drive.sh run message review # an iPad, upright
+COLOR_SCHEME=dark .agents/skills/oad/drive/scripts/drive.sh run review      # the dark theme
 ```
 
 A journey is one file in `scripts/journeys/`. It runs once per width in a
@@ -83,7 +87,7 @@ expects the desktop sidebar on screen (sidebar, settings, phone-nav,
 ui-states) or the chat beside the canvas (plan-review, links) fails there: at 820px the sidebar is a
 drawer and the canvas covers the chat. Read such a failure as a journey that
 does not know the tablet yet, not as an app bug, before fixing either.
-The whole set takes about 20 minutes (61 journeys at two widths), so check
+The whole set takes about 20 minutes (71 journeys at two widths), so check
 a change by naming the journeys that cover it, and keep the whole set for a
 release or a change that reaches every screen. The feature map in
 [`features/`](features/README.md) says what each journey covers and how a user

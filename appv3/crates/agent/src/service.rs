@@ -421,7 +421,6 @@ pub struct Dispatch {
     pub model_provided: bool,
     pub thinking_level: Option<String>,
     pub thinking_level_provided: bool,
-    pub service_tier: Option<String>,
     pub mentions: Option<Vec<String>>,
     pub origin: String,
     /// Extra keys stored on the user message row.
@@ -446,7 +445,6 @@ pub async fn dispatch_user_message(session: &AgentSession, d: Dispatch) -> Resul
             model: d.model,
             thinking_level_provided: d.thinking_level_provided || d.thinking_level.is_some(),
             thinking_level: d.thinking_level,
-            service_tier: d.service_tier,
             mentions: d.mentions,
             origin: if d.origin.is_empty() { "user".into() } else { d.origin },
             extra: d.extra,
@@ -477,6 +475,7 @@ pub async fn interrupt_agent_keeping_goal(session: &AgentSession, session_id: Op
 
 async fn interrupt_agent_with(session: &AgentSession, session_id: Option<&str>, keep_goal: bool) -> Vec<String> {
     let effective = session_id.map(String::from).or_else(|| Some(session.session_id())).filter(|s| !s.is_empty());
+    let run_id = effective.as_deref().and_then(|sid| session.pending_turn_run_id(sid));
     session.dismiss_pending_question("dismissed", effective.as_deref()).await;
     let mut names = vec![];
     // A session whose turn ended can still wait for a background command;
@@ -523,6 +522,11 @@ async fn interrupt_agent_with(session: &AgentSession, session_id: Option<&str>, 
         }
         let payload = crate::session_activity::with_activity(&session.pool, sid, payload).await;
         broadcaster::publish("session_turn_completed", payload);
+        if let Some(run_id) = run_id {
+            if let Some(pending) = session.take_turn_completion(sid, &run_id) {
+                session.emit_turn_completed(pending, crate::plugins::TurnCompletedStatus::Stopped).await;
+            }
+        }
     }
     tracing::info!("agent_interrupt session_id={:?} cancelled={:?}", session_id, names);
     names
@@ -534,7 +538,7 @@ async fn interrupt_agent_with(session: &AgentSession, session_id: Option<&str>, 
 pub async fn activate_queued_after_stop(session: Arc<AgentSession>, session_id: String) {
     session.wait_turn_finished().await;
     let _guard = session.user_message_lock.lock().await;
-    if !session.has_active_user_turn() {
+    if !session.is_busy() {
         session.activate_queued_user_messages(&session_id).await;
     }
 }

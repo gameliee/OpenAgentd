@@ -21,6 +21,8 @@ import { useReducedMotion } from '@/hooks/useReducedMotion'
 import { useNavigate } from '@tanstack/react-router'
 import { useFileRefOpener } from './useFileRefOpener'
 import { ModelSetupCard } from '../NewSession/ModelSetupCard'
+import { OnboardForm } from '../onboard/LazyOnboardForm'
+import { SkillForm } from '../onboard/LazySkillForm'
 import { useGettingStartedStore } from '@/stores/useGettingStartedStore'
 import { startNewSession } from '@/lib/new-session'
 import { Sidebar } from '../Sidebar'
@@ -61,9 +63,10 @@ import { workspaceLabel } from '@/utils/workspace'
 import type { ContentBlock } from '@/api/types'
 import { ConnectionBanner } from '@/components/ConnectionBanner'
 import { TranscriptFind } from '@/components/TranscriptFind'
-import { AgentChatHeader } from './AgentChatHeader'
+import { AgentChatHeader, ChatHeaderLead } from './AgentChatHeader'
 import { CanvasCoverLead } from './CanvasCoverLead'
 import { PluginStatusChips } from '../plugins/PluginStatusChips'
+import { useDashboardToggle } from '../Dashboard/useDashboardToggle'
 import { ChatFrame, type PhoneStackState } from './ChatFrame'
 import { ChatComposer } from './ChatComposer'
 import { useTitlePending } from './ChatPlaceholders'
@@ -90,6 +93,7 @@ const WorkspacePanel = lazySurface(() => import('../WorkspacePanel'), 'Workspace
 // Shown once, after first setup: kept out of the startup bundle.
 const GettingStartedCard = lazySurface(() => import('../NewSession/GettingStartedCard'), 'GettingStartedCard')
 const UsageProfileCard = lazySurface(() => import('../NewSession/UsageProfileCard'), 'UsageProfileCard')
+const DashboardView = lazySurface(() => import('../Dashboard/DashboardView'), 'DashboardView')
 
 const EMPTY_BLOCKS: ContentBlock[] = []
 
@@ -106,9 +110,11 @@ interface AgentChatViewProps {
    * (‹, the edge swipe, Android Back).
    */
   phoneStack?: PhoneStackState
+  /** /dashboard (desktop and tablet): the Dashboard takes the chat's place; the chat stays mounted under it. */
+  dashboard?: boolean
 }
 
-export function AgentChatView({ sessionId, workspace = null, sessionLoading = false, sessionNotFound = false, phoneStack }: AgentChatViewProps) {
+export function AgentChatView({ sessionId, workspace = null, sessionLoading = false, sessionNotFound = false, phoneStack, dashboard = false }: AgentChatViewProps) {
   const navigate = useNavigate()
   // Opened while the server is down, nothing loaded, so no workspace is known:
   // say so instead of asking for a workspace.
@@ -116,7 +122,7 @@ export function AgentChatView({ sessionId, workspace = null, sessionLoading = fa
   const openSettings = useSettingsStore((s) => s.openSettings)
   const isMobile = useIsMobile()
   const isPhone = useIsPhone()
-  const { isMacOverlay, os } = usePlatform()
+  const { isMacOverlay } = usePlatform()
   const storeWorkspace = useAgentStore((s) => s._workspace)
   const effectiveWorkspace = workspace || storeWorkspace
   // Chat sessions run on the same screen as project workspaces but the root is
@@ -333,6 +339,13 @@ export function AgentChatView({ sessionId, workspace = null, sessionLoading = fa
   const handleSelectDraftWorkspace = useCallback((path: string) => {
     startNewSession({ navigate, workspace: path, current: { sessionId, workspace }, replace: true })
   }, [navigate, sessionId, workspace])
+  // From outside the shell (a key, Settings → About): on a phone the Sessions
+  // screen covers the chat, so its draft changes nothing on screen; push a
+  // fresh one, as the screen's own New session does.
+  const handleNewSessionFromOutside = useCallback(() => {
+    if (phoneStack?.atSessions && workspace) startNewSession({ navigate, workspace })
+    else handleNewSession()
+  }, [handleNewSession, navigate, phoneStack?.atSessions, workspace])
 
   // ── Commands / shortcuts ───────────────────────────────────────────────────
 
@@ -367,6 +380,7 @@ export function AgentChatView({ sessionId, workspace = null, sessionLoading = fa
     handleSlashCommand,
     handleSnippetCommand,
     expandUserCommand,
+    openFormFor,
   } = useSlashCommands({
     agentWorkspace,
     inputRef,
@@ -398,7 +412,7 @@ export function AgentChatView({ sessionId, workspace = null, sessionLoading = fa
     quickOpenOpen,
     sessionIdState,
     workspacePanelOpen: workspacePanel !== null,
-    handleNewSession,
+    handleNewSession: handleNewSessionFromOutside,
     handleWorkspaceFiles,
     handleOpenGit: workspace && canOpenGit ? handleOpenGit : undefined,
     handleOpenHistory: workspace && canOpenGit ? handleOpenHistory : undefined,
@@ -433,7 +447,8 @@ export function AgentChatView({ sessionId, workspace = null, sessionLoading = fa
   // canvas is a page of its own, so the strip stays there.
   usePlanTabShown(!isMobile && dockViewsEnabled && workspacePanel !== null && dockActiveView === 'plan')
   // What the chat is called where the canvas stands in for it (its covering strip, a phone's canvas page).
-  const chatTitle = sessionTitle || (sessionIdState ? 'Untitled session' : 'New session')
+  // Over the Dashboard, "‹" goes back to the Dashboard.
+  const chatTitle = dashboard ? 'Dashboard' : sessionTitle || (sessionIdState ? 'Untitled session' : 'New session')
   // A desktop app always has a focused control: never leave focus on
   // <body>, and start in the composer once a session is on screen (with a
   // mouse or trackpad; a touch tablet waits for a tap, see useStartInComposer).
@@ -485,6 +500,7 @@ export function AgentChatView({ sessionId, workspace = null, sessionLoading = fa
       onSlashCommand={handleSlashCommand}
       onSnippetCommand={handleSnippetCommand}
       expandUserCommand={expandUserCommand}
+      openFormFor={openFormFor}
       historyPrompts={historyPrompts}
       onDesignFeedbackRemoved={handleDesignFeedbackRemoved}
       onPlanCommentsRemoved={handlePlanCommentsRemoved}
@@ -519,6 +535,9 @@ export function AgentChatView({ sessionId, workspace = null, sessionLoading = fa
   // as it slides back, in step with the chat panel's edge.
   const sidebarShown = stage && (sidebarDrawer ? sidebarDrawerOpen : !sidebarCollapsed)
   const needsYouCount = needsYouSessions(useActiveSessionsQuery().data).length
+  // Where ⌘E goes back to from the Dashboard: this session or its draft.
+  const switchChat = sessionIdState ? { sessionId: sessionIdState } : workspace ? { draft: workspace } : null
+  useDashboardToggle({ view: dashboard ? 'dashboard' : 'session', chat: switchChat, enabled: !isPhone })
   const chatHeader = (
     <AgentChatHeader
       dragHandlers={dragHandlers}
@@ -540,6 +559,7 @@ export function AgentChatView({ sessionId, workspace = null, sessionLoading = fa
       titlePending={titlePending}
       onSidebarToggle={handleSidebarToggle}
       onBack={phoneStack?.onBack}
+      backLabel={phoneStack?.backLabel}
       sessionId={sessionIdState}
       workspacePanel={workspacePanel}
       onWorkspaceFiles={handleWorkspaceFiles}
@@ -577,7 +597,7 @@ export function AgentChatView({ sessionId, workspace = null, sessionLoading = fa
         // Beside the chat on desktop. A narrow window's drawer is
         // position:fixed and takes no room; a phone's is the Sessions screen.
         sidebar={<Sidebar
-            currentSessionId={sessionIdState || undefined}
+            currentSessionId={dashboard ? undefined : sessionIdState || undefined}
             workspace={workspace}
             draftWorkspace={sessionId ? null : workspace}
             onNewSession={handleNewSession}
@@ -593,6 +613,7 @@ export function AgentChatView({ sessionId, workspace = null, sessionLoading = fa
             onOpenScheduler={handleToggleScheduler}
             onOpenServers={phoneStack?.onBackToServers}
             dragHandlers={dragHandlers}
+            dashboard={dashboard}
             onMobileClose={() => {
               setMobileSidebarOpen(false)
               setSidebarDrawerOpen(false)
@@ -602,9 +623,33 @@ export function AgentChatView({ sessionId, workspace = null, sessionLoading = fa
         {/* A crash in the chat or the canvas shows in their place. */}
         <ViewErrorBoundary resetKey={sessionIdState}>
         <div ref={centerRef} data-workbench-center="" className="relative flex min-w-0 flex-1 overflow-hidden">
+        {dashboard && (
+          <section id="main" aria-label="Dashboard" className={cn('relative flex min-w-0 flex-1 flex-col overflow-hidden bg-(--bg-page)', stage && stagePanelClass)} data-stage-panel={stage ? '' : undefined} inert={chatCoveredByDock}>
+            <DashboardView
+              dragHandlers={dragHandlers}
+              selectable={isMacOverlay}
+              chat={switchChat}
+              canvasReady={Boolean(workspace)}
+              canvasOpen={workspacePanel !== null}
+              onOpenCanvas={(view) => (view === 'plan' ? handleOpenPlan : handleOpenGit)()}
+              onCloseCanvas={() => setWorkspacePanel(null)}
+              lead={stage ? (
+                <ChatHeaderLead
+                  sidebarShown={sidebarShown}
+                  isMacOverlay={isMacOverlay}
+                  onSidebarToggle={handleSidebarToggle}
+                  onSearch={handleTogglePalette}
+                  onNewChat={handleNewSession}
+                  needsYouCount={needsYouCount}
+                  altKey={false}
+                />
+              ) : null}
+            />
+          </section>
+        )}
         <main
-          id="main"
-          className={cn('relative flex min-w-0 flex-1 flex-col overflow-hidden', stage && stagePanelClass)}
+          id={dashboard ? undefined : 'main'}
+          className={cn('relative flex min-w-0 flex-1 flex-col overflow-hidden', stage && stagePanelClass, dashboard && 'hidden')}
           data-stage-panel={stage ? '' : undefined}
           inert={chatCoveredByDock}
           aria-hidden={chatCoveredByDock || undefined}
@@ -695,7 +740,8 @@ export function AgentChatView({ sessionId, workspace = null, sessionLoading = fa
               launcherFocusKey={dockLauncherFocusKey}
               onRequestHandled={onDockRequestHandled}
               onSendPreviewComments={handleSendPreviewComments}
-              onSendPlanComments={handleSendPlanComments}
+              // Reply in chat from a plan beside the Dashboard opens its session first.
+              onSendPlanComments={dashboard && sessionIdState ? (handoff) => { void navigate({ to: '/$sessionId', params: { sessionId: sessionIdState } }).then(() => handleSendPlanComments(handoff)) } : handleSendPlanComments}
               onPostPlanComments={handlePostPlanComments}
               onActiveViewChange={setDockActiveView}
               sessionId={sessionIdState}
@@ -713,7 +759,6 @@ export function AgentChatView({ sessionId, workspace = null, sessionLoading = fa
                 <CanvasCoverLead
                   isMacOverlay={isMacOverlay}
                   sidebarShown={sidebarShown}
-                  os={os}
                   onSidebarToggle={handleSidebarToggle}
                   onSearch={handleTogglePalette}
                   onNewChat={handleNewSession}
@@ -746,6 +791,8 @@ export function AgentChatView({ sessionId, workspace = null, sessionLoading = fa
         onClosePalette={closePalette}
         onCloseQuickOpen={closeQuickOpen}
       />
+      <OnboardForm workspace={agentWorkspace ?? ''} />
+      <SkillForm workspace={agentWorkspace ?? ''} />
     </div>
   )
 }

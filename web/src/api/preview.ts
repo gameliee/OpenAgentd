@@ -1,5 +1,5 @@
 /**
- * Built-in web preview client (`/api/preview`, v3 only).
+ * Built-in web preview client (`/api/preview`).
  *
  * The backend starts a loopback listener per preview target and returns its
  * origin (`http://127.0.0.1:<port>`). The dock frames that origin, which is
@@ -151,7 +151,7 @@ export function lastPreviewUrl(workspace: string): string | null {
   return storage()?.getItem(`${LAST_URL_KEY}${workspace}`) ?? null
 }
 
-export function rememberPreviewUrl(workspace: string, url: string): void {
+function rememberPreviewUrl(workspace: string, url: string): void {
   storage()?.setItem(`${LAST_URL_KEY}${workspace}`, url)
   addRecentPreviewUrl(workspace, url)
 }

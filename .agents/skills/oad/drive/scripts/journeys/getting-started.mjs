@@ -1,15 +1,18 @@
 // First run: with no default model the new session offers the setup card; using
 // the detected local model replaces it with the question "How will you use
 // OpenAgentd?" and then the "You're set" card, which Done closes; Other work
-// starts the user on Ask first; on a desktop the palette's Getting started
-// brings the card back (without the question).
+// starts the user on Ask first; the question names the model with no toast over
+// it; on a phone Done stays above the message box; once the /onboard form was sent the row says
+// Saved; on a desktop the palette's Getting started
+// brings the question and the card back; on either width Settings → About →
+// Show again does too, with the current choice marked.
 // Feature notes: ../../features/getting-started.md
-export default async function gettingStarted({ page, expect, step, newSessionInDemo, api, phone }) {
+export default async function gettingStarted({ page, expect, step, newSessionInDemo, api, phone, run, setDefaultModel }) {
   const card = page.getByRole("region", { name: "You're set" })
   const question = page.getByRole("region", { name: "How will you use OpenAgentd?" })
 
   await step("with no default model the new session offers to connect one", async () => {
-    await api("PUT", "/agent/settings", { model: null, thinking_level: null })
+    setDefaultModel(null)
     await newSessionInDemo()
     await expect(page.getByRole("button", { name: /^Use / }).first()).toBeVisible()
   })
@@ -17,6 +20,10 @@ export default async function gettingStarted({ page, expect, step, newSessionInD
   await step("using the detected model asks how it will be used, and Skip changes nothing", async () => {
     await page.getByRole("button", { name: /^Use / }).first().click()
     await expect(question).toBeVisible()
+    // The card names the model; no toast covers its title.
+    const { model } = await api("GET", "/agent/settings")
+    await expect(question.getByText(`Replies use ${model}.`)).toBeVisible()
+    await expect(page.getByText(/ connected$/)).toHaveCount(0)
     await expect(question.getByText("Software engineer, data scientist, DevOps, student learning to code")).toBeVisible()
     await expect(question.getByText("Designer, analyst, marketer, researcher, writer, founder, operations")).toBeVisible()
     await question.getByRole("button", { name: "Skip" }).click()
@@ -26,7 +33,8 @@ export default async function gettingStarted({ page, expect, step, newSessionInD
 
   await step("then the You're set card shows its tips", async () => {
     await expect(card).toBeVisible()
-    await expect(card.getByText("Commands and skills")).toBeVisible()
+    await expect(card.getByText("Tell it about you")).toBeVisible()
+    await expect(card.getByRole("button", { name: "Start" })).toBeVisible()
     await expect(card.getByText("Ask for a plan first")).toBeVisible()
     await expect(card.getByText("Choose a workspace")).toBeVisible()
     await expect(card.getByText("You decide what runs")).toBeVisible()
@@ -34,7 +42,15 @@ export default async function gettingStarted({ page, expect, step, newSessionInD
     // Keys are named only where there is a keyboard.
     if (phone) await expect(card.locator("kbd")).toHaveCount(0)
     else await expect(card.locator("kbd").first()).toBeVisible()
-    await expect(card.getByRole("combobox", { name: "Read-only agents model" })).toBeVisible()
+  })
+
+  const done = card.getByRole("button", { name: "Done" })
+  await step("the card has no model pickers, and on a phone Done is above the message box", async () => {
+    await expect(card.getByRole("combobox")).toHaveCount(0)
+    if (!phone) return
+    const doneBox = await done.boundingBox()
+    const composerBox = await page.getByRole("textbox", { name: "Message input" }).boundingBox()
+    expect(doneBox.y + doneBox.height).toBeLessThanOrEqual(composerBox.y)
   })
 
   await step("Done closes the card", async () => {
@@ -50,12 +66,56 @@ export default async function gettingStarted({ page, expect, step, newSessionInD
     await expect(palette.getByRole("textbox", { name: /^Search commands/ })).toBeFocused()
     await page.keyboard.type("getting started")
     await palette.getByRole("button", { name: /^Getting started/ }).click()
+    await expect(question).toBeVisible()
+    await question.getByRole("button", { name: "Skip" }).click()
     await expect(card).toBeVisible()
+    await card.getByRole("button", { name: "Done" }).click()
+  })
+
+  const settings = page.getByRole("dialog", { name: "Settings" })
+  const openAbout = async () => {
+    // A phone's Settings button is on the Sessions screen.
+    if (phone) await page.getByRole("button", { name: "Back to Sessions" }).click()
+    await page.getByRole("button", { name: "Settings", exact: true }).click()
+    await settings.getByRole("button", { name: /^About(?![\w])/ }).first().click()
+  }
+
+  await step("Settings → About offers Getting started with a Show again button", async () => {
+    await openAbout()
+    await expect(settings.getByText("Getting started", { exact: true })).toBeVisible()
+    await expect(settings.getByText("Take the intro again")).toBeVisible()
+    await page.waitForTimeout(400) // the page fades in; the step's screenshot shows it settled
+  })
+
+  await step("Show again closes Settings and asks again, with the current choice marked", async () => {
+    await settings.getByRole("button", { name: "Show again" }).click()
+    await expect(settings).toHaveCount(0)
+    await expect(question).toBeVisible()
+    await expect(question.getByRole("button", { name: /^Writing software/ })).toHaveAttribute("aria-pressed", "true")
+    await expect(question.getByRole("button", { name: /^Other work/ })).toHaveAttribute("aria-pressed", "false")
+  })
+
+  await step("choosing Other work saves Ask first and the tips follow", async () => {
+    await question.getByRole("button", { name: /^Other work/ }).click()
+    await expect(card).toBeVisible()
+    await expect(card.getByText(/Currently asks before running a command\./)).toBeVisible()
+    expect((await api("GET", "/settings/permissions")).preset).toBe("ask_first")
+    await card.getByRole("button", { name: "Done" }).click()
+  })
+
+  await step("asking again marks Other work, and Writing software saves Developer", async () => {
+    await openAbout()
+    await settings.getByRole("button", { name: "Show again" }).click()
+    await expect(question.getByRole("button", { name: /^Other work/ })).toHaveAttribute("aria-pressed", "true")
+    await question.getByRole("button", { name: /^Writing software/ }).click()
+    await expect(card).toBeVisible()
+    expect((await api("GET", "/settings/permissions")).preset).toBe("developer")
+    await card.getByRole("button", { name: "Done" }).click()
   })
 
   try {
     await step("Other work starts the user on Ask first, and the tips follow", async () => {
-      await api("PUT", "/agent/settings", { model: null, thinking_level: null })
+      setDefaultModel(null)
       await newSessionInDemo()
       await page.getByRole("button", { name: /^Use / }).first().click()
       await question.getByRole("button", { name: /^Other work/ }).click()
@@ -63,9 +123,33 @@ export default async function gettingStarted({ page, expect, step, newSessionInD
       await expect(card).toBeVisible()
       expect((await api("GET", "/settings/permissions")).preset).toBe("ask_first")
     })
+
+    await step("Start opens the form and Send saves it", async () => {
+      await openAbout()
+      await settings.getByRole("button", { name: "Show again" }).click()
+      await question.getByRole("button", { name: "Skip" }).click()
+      await card.getByRole("button", { name: "Start" }).click()
+      await page.getByLabel("What should I call you?").fill(`Alex ${run}`)
+      await page.getByRole("button", { name: "Send", exact: true }).click()
+      await expect(page.getByLabel("Transcript").getByText(`Call me: Alex ${run}`)).toBeVisible()
+    })
+
+    await step("the tips offered again say Saved in place of Start", async () => {
+      await openAbout()
+      await settings.getByRole("button", { name: "Show again" }).click()
+      await expect(question).toBeVisible()
+      await question.getByRole("button", { name: "Skip" }).click()
+      await expect(card.getByRole("status")).toHaveText("Saved")
+      await expect(card.getByRole("button", { name: "Start" })).toHaveCount(0)
+    })
+
+    await step("Done closes the tips again", async () => {
+      await card.getByRole("button", { name: "Done" }).click()
+      await expect(card).toHaveCount(0)
+    })
   } finally {
     // For the journeys after this one: the stub model, and Developer.
     await api("PUT", "/settings/permissions", { preset: "developer" }).catch(() => {})
-    await api("PUT", "/agent/settings", { model: "local:stub", thinking_level: null }).catch(() => {})
+    setDefaultModel("local:stub")
   }
 }

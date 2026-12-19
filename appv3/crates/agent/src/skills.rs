@@ -1,6 +1,8 @@
 //! Skill discovery + the `skill` tool.
 
 pub mod actions;
+pub mod commands;
+pub mod form;
 pub mod frontmatter;
 pub mod invocation;
 
@@ -18,9 +20,9 @@ use std::sync::{Arc, OnceLock};
 /// from `data/builtin_skills` and written under
 /// [`appv3_tools::paths::builtin_skills_root`], where the agent reads them.
 const BUNDLED: &[(&str, &str)] = &[
+    ("onboard/SKILL.md", include_str!("../data/builtin_skills/onboard/SKILL.md")),
     ("self-healing/SKILL.md", include_str!("../data/builtin_skills/self-healing/SKILL.md")),
-    ("self-healing/references/agent-settings.md", include_str!("../data/builtin_skills/self-healing/references/agent-settings.md")),
-    ("self-healing/references/commands.md", include_str!("../data/builtin_skills/self-healing/references/commands.md")),
+    ("self-healing/references/agent-profiles.md", include_str!("../data/builtin_skills/self-healing/references/agent-profiles.md")),
     ("self-healing/references/mcp.md", include_str!("../data/builtin_skills/self-healing/references/mcp.md")),
     ("self-healing/references/plugins.md", include_str!("../data/builtin_skills/self-healing/references/plugins.md")),
     ("self-healing/references/skills.md", include_str!("../data/builtin_skills/self-healing/references/skills.md")),
@@ -252,17 +254,21 @@ pub struct SkillInfo {
     pub dir: PathBuf,
     /// The plugin that provides it; its `name` is then `<plugin>/<folder>`.
     pub plugin: Option<String>,
-    /// False when the frontmatter sets `disable-model-invocation: true`: the
-    /// skill is left out of the model's list, and the user runs it as a slash
-    /// command.
+    /// False when the frontmatter sets `disable-model-invocation: true`, at
+    /// the top level or under `metadata` ([`flag`]): the skill is left out of
+    /// the model's list, the `skill` tool refuses it, and the user runs it as
+    /// a slash command.
     pub model_invocable: bool,
-    /// False when the frontmatter sets `user-invocable: false`: only the
-    /// model loads it, and `/name` does not run it.
+    /// False when the frontmatter sets `user-invocable: false` ([`flag`]):
+    /// only the model loads it, and `/name` does not run it. With
+    /// `model_invocable` also false the skill is off.
     pub user_invocable: bool,
     /// `argument-hint`, shown after the name in the composer's `/` menu.
     pub argument_hint: Option<String>,
     /// What `/name ` offers next, from the skill's "Commands" table ([`actions`]).
     pub actions: Vec<actions::SkillAction>,
+    /// The form `/name` opens ([`form`]), when it declares a valid one.
+    pub form: Option<form::SkillForm>,
 }
 
 impl SkillInfo {
@@ -274,26 +280,32 @@ impl SkillInfo {
 fn meta_str(meta: &Map<String, Value>, key: &str) -> Option<String> {
     meta.get(key).map(|v| match v {
         Value::String(s) => s.clone(),
-        other => crate::pystr::py_str(other),
+        other => appv3_core::pyjson::py_str(other),
     })
 }
 
-/// `disable-model-invocation: true`, also as the string the lenient parse yields.
-fn disables_model_invocation(meta: &Map<String, Value>) -> bool {
-    match meta.get("disable-model-invocation") {
-        Some(Value::Bool(b)) => *b,
-        Some(Value::String(s)) => s.eq_ignore_ascii_case("true"),
-        _ => false,
+/// The value of the flag `key`: the top-level key, else the same key under
+/// `metadata`, where the Agent Skills spec puts fields it does not define
+/// (its validator rejects other top-level keys). `true`/`false` as a bool or
+/// as a string, which `metadata` values and the lenient parse are.
+fn flag(meta: &Map<String, Value>, key: &str) -> Option<bool> {
+    let value = meta.get(key).or_else(|| meta.get("metadata").and_then(Value::as_object).and_then(|m| m.get(key)))?;
+    match value {
+        Value::Bool(b) => Some(*b),
+        Value::String(s) if s.trim().eq_ignore_ascii_case("true") => Some(true),
+        Value::String(s) if s.trim().eq_ignore_ascii_case("false") => Some(false),
+        _ => None,
     }
 }
 
-/// `user-invocable: false` (Claude Code): `/name` does not run the skill.
+/// `disable-model-invocation: true`.
+fn disables_model_invocation(meta: &Map<String, Value>) -> bool {
+    flag(meta, "disable-model-invocation").unwrap_or(false)
+}
+
+/// `user-invocable: false`: `/name` does not run the skill.
 fn user_invocable(meta: &Map<String, Value>) -> bool {
-    match meta.get("user-invocable") {
-        Some(Value::Bool(b)) => *b,
-        Some(Value::String(s)) => !s.eq_ignore_ascii_case("false"),
-        _ => true,
-    }
+    flag(meta, "user-invocable").unwrap_or(true)
 }
 
 fn argument_hint(meta: &Map<String, Value>) -> Option<String> {
@@ -315,7 +327,14 @@ fn discover_in(roots: &[PathBuf], plugins: &[Arc<PluginSkills>], workspace: Opti
     let mut seen = std::collections::HashSet::new();
     for c in candidates(roots, plugins) {
         let path = &c.path;
-        let (name, description, model_invocable, user_invocable, argument_hint, actions) = match std::fs::read_to_string(path) {
+        // A skill root only becomes a candidate when its `SKILL.md` exists; a
+        // plugin's folder may have been renamed or deleted since it registered,
+        // so skip one whose file is gone rather than listing it or warning each
+        // turn. The plugin's own loader already reported the folder.
+        if !path.is_file() {
+            continue;
+        }
+        let (name, description, model_invocable, user_invocable, argument_hint, actions, form) = match std::fs::read_to_string(path) {
             Ok(text) => match try_parse_frontmatter_at(&text, path) {
                 Ok((meta, body)) => (
                     c.name(&meta),
@@ -324,15 +343,16 @@ fn discover_in(roots: &[PathBuf], plugins: &[Arc<PluginSkills>], workspace: Opti
                     self::user_invocable(&meta),
                     self::argument_hint(&meta),
                     actions::parse_actions(&body),
+                    form::parse_form(&meta).and_then(Result::ok),
                 ),
                 Err(e) => {
                     warn_skipped(path, &e);
-                    (c.stem.clone(), String::new(), true, true, None, vec![])
+                    (c.stem.clone(), String::new(), true, true, None, vec![], None)
                 }
             },
             Err(e) => {
                 warn_skipped(path, &e);
-                (c.stem.clone(), String::new(), true, true, None, vec![])
+                (c.stem.clone(), String::new(), true, true, None, vec![], None)
             }
         };
         if !seen.insert(name.clone()) {
@@ -348,6 +368,7 @@ fn discover_in(roots: &[PathBuf], plugins: &[Arc<PluginSkills>], workspace: Opti
             user_invocable,
             argument_hint,
             actions,
+            form,
         });
     }
     skills
@@ -388,6 +409,8 @@ struct Found {
     name: String,
     /// The skill's body, prefixed with its directory.
     text: String,
+    /// [`SkillInfo::model_invocable`].
+    model_invocable: bool,
 }
 
 /// The skill called `skill_name` (by frontmatter name or folder name; a
@@ -434,8 +457,20 @@ async fn load_candidate_with_meta(
     tracing::info!("skill_loaded name={} file={}", name, path.strip_prefix(&c.root).unwrap_or(path).display());
     let rendered = c.render(&body, workspace);
     let dir_value = render_tokens("{SKILL_DIR}", path.parent(), workspace);
-    let found = Found { name, text: format!("Skill directory: {dir_value}\n\n{rendered}") };
+    let found = Found { name, text: format!("Skill directory: {dir_value}\n\n{rendered}"), model_invocable: !disables_model_invocation(&meta) };
     Ok(Some((meta, found)))
+}
+
+/// The text the `skill` tool returns for `skill_name`. A skill turned off for
+/// agents refuses, rather than falling through to another skill of that
+/// name: it is the one discovery lists under it.
+async fn load_for_agent(roots: &[PathBuf], plugins: &[Arc<PluginSkills>], skill_name: &str, workspace: Option<&Path>) -> Result<Option<String>, appv3_tools::ToolError> {
+    match find_skill(roots, plugins, skill_name, workspace).await? {
+        Some(found) if !found.model_invocable => {
+            Err(appv3_tools::ToolError::Execution(format!("Skill '{}' is turned off for agents in its SKILL.md (disable-model-invocation), so it cannot be loaded.", found.name)))
+        }
+        found => Ok(found.map(|f| f.text)),
+    }
 }
 
 pub struct SkillTool;
@@ -449,6 +484,9 @@ impl Tool for SkillTool {
     fn name(&self) -> &str {
         "skill"
     }
+    fn effect(&self) -> appv3_tools::ToolEffect {
+        appv3_tools::ToolEffect::Reads
+    }
     async fn run(&self, ctx: &ToolContext, args: Value) -> ToolResult {
         let obj = args.as_object().cloned().unwrap_or_default();
         let raw = obj.get("skill_name").or_else(|| obj.get("name")).or_else(|| obj.get("skill"));
@@ -460,7 +498,7 @@ impl Tool for SkillTool {
         let workspace = ctx_workspace(ctx);
         let roots: Vec<PathBuf> = skill_roots(Some(&workspace)).into_iter().filter(|r| r.is_dir()).collect();
         let plugins = plugin_skills();
-        if let Some(Found { text, .. }) = find_skill(&roots, &plugins, &skill_name, Some(&workspace)).await? {
+        if let Some(text) = load_for_agent(&roots, &plugins, &skill_name, Some(&workspace)).await? {
             return Ok(ToolOutput::text(text));
         }
         // Gone from disk: a skill removed since it was listed (or loaded)
@@ -555,6 +593,20 @@ mod tests {
         assert_eq!(hit.name, "changelog-tools/release-notes");
     }
 
+    /// A plugin skill whose folder was renamed or deleted is not a skill: the
+    /// per-turn discovery skips it without listing it or warning, the way a
+    /// skill root with no `SKILL.md` is skipped. The plugin's own loader has
+    /// already reported the folder; this scan runs every turn.
+    #[test]
+    fn a_plugin_skill_folder_that_is_gone_is_not_listed() {
+        let d = tempfile::tempdir().unwrap();
+        let broken = plugin_with_missing_skill(&d.path().join("moved"));
+        let good = plugin_with_skill(&d.path().join("plugin"));
+        let skills = discover_in(&[], &[broken, good], None);
+        let names: Vec<&str> = skills.iter().map(|s| s.name.as_str()).collect();
+        assert_eq!(names, ["changelog-tools/release-notes"], "the missing folder is not listed: {names:?}");
+    }
+
     #[tokio::test]
     async fn loading_a_skill_that_cannot_be_read_names_its_file() {
         let d = tempfile::tempdir().unwrap();
@@ -574,22 +626,38 @@ mod tests {
         assert!(first_report(Path::new("/nowhere/other/SKILL.md")));
     }
 
-    /// `disable-model-invocation: true` (Agent Skills, Claude Code, Cursor):
-    /// the user runs the skill as a slash command; the model is not offered it.
+    /// `disable-model-invocation: true`: the user runs the skill as a slash
+    /// command; the model is not offered it and the `skill` tool refuses it.
     #[tokio::test]
-    async fn a_skill_that_disables_model_invocation_is_not_listed_for_the_model_but_still_loads() {
+    async fn a_skill_that_disables_model_invocation_is_not_listed_for_the_model_and_does_not_load() {
         let d = tempfile::tempdir().unwrap();
         let root = d.path().to_path_buf();
-        for (name, extra) in [("shown", ""), ("hidden", "disable-model-invocation: true\n"), ("broken-yaml", "disable-model-invocation: true\nnote: a: b\n")] {
+        let cases = [
+            ("shown", ""),
+            ("hidden", "disable-model-invocation: true\n"),
+            ("broken-yaml", "disable-model-invocation: true\nnote: a: b\n"),
+            ("in-metadata", "metadata:\n  author: me\n  disable-model-invocation: \"TRUE\"\n"),
+            ("top-level-wins", "disable-model-invocation: false\nmetadata:\n  disable-model-invocation: \"true\"\n"),
+            ("not-a-flag", "disable-model-invocation: maybe\n"),
+        ];
+        for (name, extra) in cases {
             std::fs::create_dir_all(root.join(name)).unwrap();
             std::fs::write(root.join(name).join("SKILL.md"), format!("---\nname: {name}\ndescription: The {name} skill\n{extra}---\nbody\n")).unwrap();
         }
         let skills = discover_in(std::slice::from_ref(&root), &[], None);
         let invocable: Vec<(&str, bool)> = skills.iter().map(|s| (s.name.as_str(), s.model_invocable)).collect();
-        assert_eq!(invocable, [("broken-yaml", false), ("hidden", false), ("shown", true)], "the lenient fallback reads the flag too");
+        assert_eq!(
+            invocable,
+            [("broken-yaml", false), ("hidden", false), ("in-metadata", false), ("not-a-flag", true), ("shown", true), ("top-level-wins", true)],
+            "the lenient fallback reads the flag too"
+        );
         let list = listed(skills);
-        assert_eq!(list.keys().collect::<Vec<_>>(), ["shown"], "{list:?}");
-        assert!(find_skill(std::slice::from_ref(&root), &[], "hidden", None).await.unwrap().is_some());
+        assert_eq!(list.keys().collect::<Vec<_>>(), ["not-a-flag", "shown", "top-level-wins"], "{list:?}");
+        for hidden in ["hidden", "in-metadata"] {
+            let err = load_for_agent(std::slice::from_ref(&root), &[], hidden, None).await.expect_err("a skill turned off for agents must not load");
+            assert!(err.to_string().contains("turned off for agents"), "{err}");
+        }
+        assert!(load_for_agent(std::slice::from_ref(&root), &[], "shown", None).await.unwrap().is_some_and(|t| t.ends_with("body")));
     }
 
     #[test]

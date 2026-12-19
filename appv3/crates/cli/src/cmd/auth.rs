@@ -8,21 +8,7 @@ use appv3_core::credentials as store;
 use appv3_providers::oauth::{TokenSlot, PROVIDERS};
 use std::process::ExitCode;
 
-/// Move legacy `.env` keys and OAuth files into `credentials.yaml` before
-/// anything writes it (the migration only runs while the file is absent).
-pub fn migrate_first() {
-    if let Some(r) = appv3_providers::credentials_migration::migrate_active() {
-        let mut moved: Vec<String> = r.providers.iter().map(|(p, _)| p.clone()).collect();
-        moved.extend(r.oauth.iter().map(|p| format!("{p} (OAuth)")));
-        if !r.secrets.is_empty() {
-            moved.push(format!("{} named secret(s)", r.secrets.len()));
-        }
-        println!("  {}  Moved saved credentials into {}: {}", green("✓"), tilde(&store::path()), moved.join(", "));
-    }
-}
-
 pub fn auth(args: &AuthArgs) -> Result<ExitCode> {
-    migrate_first();
     store::load().map_err(|e| anyhow!("{e}"))?;
     match (&args.action, &args.provider) {
         (Some(AuthCmd::Logout { provider, account }), _) => logout(provider, account.as_deref()).map(|_| ExitCode::SUCCESS),
@@ -117,7 +103,6 @@ fn logout(provider: &str, account: Option<&str>) -> Result<()> {
 }
 
 pub fn credentials(cmd: &CredentialsCmd) -> Result<ExitCode> {
-    migrate_first();
     match cmd {
         CredentialsCmd::List => {
             let f = store::load().map_err(|e| anyhow!("{e}"))?;
@@ -125,7 +110,7 @@ pub fn credentials(cmd: &CredentialsCmd) -> Result<ExitCode> {
             println!("  {}  {}", bold("Credentials"), dim(&tilde(&store::path())));
             println!();
             if f.providers.is_empty() && f.secrets.is_empty() {
-                println!("  {}", dim("None stored. Add keys in Settings → Models or run `agentd credentials import <file>`."));
+                println!("  {}", dim("None stored. Add keys in Settings → Model providers or run `agentd credentials import <file>`."));
             }
             for (pid, list) in &f.providers {
                 println!("  {}", bold(pid));

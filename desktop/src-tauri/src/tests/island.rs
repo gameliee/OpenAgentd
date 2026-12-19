@@ -875,12 +875,12 @@ fn the_snapshot_changes_when_only_the_unreachable_servers_do() {
 }
 
 #[test]
-fn the_island_opens_on_a_click_by_default_and_hover_is_an_option() {
-    assert!(!IslandSettings::default().expand_on_hover);
-    let hover: IslandSettingsPatch = serde_json::from_str(r#"{"expandOnHover": true}"#).unwrap();
-    assert!(IslandSettings::default().with(hover).expand_on_hover);
+fn the_island_opens_on_hover_by_default_and_click_is_always_an_option() {
+    assert!(IslandSettings::default().expand_on_hover);
+    let off: IslandSettingsPatch = serde_json::from_str(r#"{"expandOnHover": false}"#).unwrap();
+    assert!(!IslandSettings::default().with(off).expand_on_hover);
     let saved: IslandSettings = serde_json::from_str(r#"{"enabled": true}"#).unwrap();
-    assert!(!saved.expand_on_hover, "settings saved before it existed open on a click");
+    assert!(saved.expand_on_hover, "a file saved before the key existed takes the default");
 }
 
 #[test]
@@ -892,6 +892,32 @@ fn a_session_path_names_the_session_to_open() {
     for other in ["", "/", "/settings", "/new", "/../x", "/abc"] {
         assert_eq!(session_id_from_path(other), None, "{other}");
     }
+}
+
+/// A window shows the session in its address; its page's report only
+/// counts where the address names none (the Dashboard keeps a chat under it).
+/// Two windows on A and B, the report of the one on A lost or trailing:
+/// opening A from the notch still finds that window.
+#[test]
+fn a_window_shows_the_session_in_its_address_before_its_report() {
+    let a = "5f0c1d2e-3a4b-4c5d-8e6f-7a8b9c0d1e2f";
+    let b = "6a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d";
+    let c = "7b2c3d4e-5f6a-4b7c-8d9e-0f1a2b3c4d5e";
+    let viewing: HashMap<String, String> =
+        [("main", id_key(b)), ("main-2", id_key(b)), ("main-3", id_key(c))].into_iter().map(|(l, k)| (l.to_string(), k)).collect();
+    let paths = vec![
+        ("main".to_string(), Some(format!("/{a}"))),
+        ("main-2".to_string(), Some(format!("/{b}"))),
+        ("main-3".to_string(), Some("/dashboard".to_string())),
+        ("main-4".to_string(), Some("/".to_string())),
+    ];
+    let shown = shown_sessions(&viewing, &paths);
+    assert_eq!(shown.get("main"), Some(&id_key(a)), "the address wins over a trailing report");
+    assert_eq!(shown.get("main-3"), Some(&id_key(c)), "no session in the address: the report");
+    assert_eq!(shown.get("main-4"), None);
+    let windows: Vec<String> = paths.iter().map(|(l, _)| l.clone()).collect();
+    let showing = crate::servers::window_showing_session(&id_key(a), &shown, Some("main-2"), &windows);
+    assert_eq!(showing.as_deref(), Some("main"), "the focused window on B is not taken over");
 }
 
 /// A widget's open (the island) asks the page to leave focus
@@ -1035,28 +1061,29 @@ fn requested_sizes_are_clamped() {
 }
 
 #[test]
-fn the_island_shows_only_when_on_wanted_and_the_app_is_in_the_background() {
+fn the_island_shows_while_on_wanted_and_hides_only_when_turned_off() {
     let on = IslandSettings::default();
     assert!(should_show(&on, false, true));
+    assert!(should_show(&on, true, true), "shown while in front by default");
     assert!(!should_show(&IslandSettings { enabled: false, ..on }, false, true));
-    assert!(!should_show(&on, true, true), "hidden while OpenAgentd is in front");
     assert!(!should_show(&on, false, false), "nothing to show");
 }
 
 #[test]
-fn opting_in_keeps_the_island_up_while_the_app_is_in_front() {
-    let opted_in = IslandSettings { show_when_frontmost: true, ..IslandSettings::default() };
-    assert!(should_show(&opted_in, true, true));
-    assert!(!should_show(&IslandSettings { enabled: false, ..opted_in }, true, true));
+fn turning_show_when_frontmost_off_hides_the_island_while_in_front() {
+    let off = IslandSettings { show_when_frontmost: false, ..IslandSettings::default() };
+    assert!(!should_show(&off, true, true), "hidden while in front when turned off");
+    assert!(should_show(&off, false, true), "still shown in the background");
+    assert!(!should_show(&IslandSettings { enabled: false, ..off }, true, true));
 }
 
 #[test]
 fn a_settings_patch_changes_only_what_it_names() {
-    let patch: IslandSettingsPatch = serde_json::from_str(r#"{"showWhenFrontmost": true}"#).unwrap();
+    let patch: IslandSettingsPatch = serde_json::from_str(r#"{"showWhenFrontmost": false}"#).unwrap();
     let next = IslandSettings::default().with(patch);
-    assert_eq!(next, IslandSettings { show_when_frontmost: true, ..IslandSettings::default() });
+    assert_eq!(next, IslandSettings { show_when_frontmost: false, ..IslandSettings::default() });
     let json = serde_json::to_value(next).unwrap();
-    assert_eq!(json["showWhenFrontmost"], true, "the web reads camelCase: {json}");
+    assert_eq!(json["showWhenFrontmost"], false, "the web reads camelCase: {json}");
 }
 
 // The setting was removed; a file saved with it still loads.

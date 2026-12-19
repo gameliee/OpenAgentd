@@ -31,7 +31,7 @@ Missing tests for non-trivial behavior is a required finding; point at `oad/test
 
 **Correctness** — Does it do what was asked? Empty, null, boundary, and error
 paths? State that can drift between the web stores, SSE stream, and DB? Data as it
-really arrives (CRLF from multipart forms, rows written by v2 installs)?
+really arrives (CRLF from multipart forms, rows written by older releases)?
 
 **Readability** — Names and patterns match the nearest `AGENTS.md`? Dead code,
 leftover shims, unused imports, comments that restate the code?
@@ -69,7 +69,7 @@ Lead with correctness and security, then architecture, then the rest.
 
 ## 5. Check the verification story
 
-- Which gates ran: `make verify-v3`, `make verify-web`, `make verify-docs`, native targets (`oad/testing`)?
+- Which gates ran: `make verify-backend`, `make verify-web`, `make verify-docs`, native targets (`oad/testing`)?
 - UI changes: driven at a phone width and a desktop width with `oad/drive` (which journeys, and the evidence folder), and read against the chapter of `design/` that `DESIGN.md` names?
 - User-visible change: does the commit's Impact section say it in a user's words?
 

@@ -40,6 +40,7 @@ import { WORKSPACE_TREE_STALE_MS, workspaceFileListQueryOptions } from '@/querie
 import { DEVICE_PRESETS, type DevicePreset, agentDevicePreset, agentRotated, deviceLabel, devicePreset, fitScale, frameCaption, frameSize } from './devices'
 import { PreviewAddress } from './PreviewAddress'
 import { chatMentionedPages } from './preview-mentions'
+import { RECOVERY_IDLE, isCurrentRecovery, previewRecoveryMachine } from './preview-recovery-state'
 import { type ComposerAnchor, PreviewCommentComposer, PreviewCommentList } from './PreviewComments'
 import { PreviewConsole } from './PreviewConsole'
 import { IconButton } from '@/components/ui/icon-button'
@@ -79,6 +80,8 @@ const READY_GRACE_MS = 800
 const RECOVER_GRACE_MS = 2500
 /** The server may not be reachable the instant the app returns; one more try before saying so. */
 const RECOVER_RETRY_MS = 1500
+/** A coming back that has not settled by then is given up, so the next one can try. */
+const RECOVER_DEADLINE_MS = 20_000
 /** How long the toolbar shows the agent's activity after its last command. */
 const AGENT_ACTIVITY_MS = 4000
 /** The loading bar gives up after this: a link that turned into a download never loads. */
@@ -240,7 +243,8 @@ export function PreviewTabView({ workspace, tabId, target, navKey, onPreviewId, 
   pathRef.current = path
   const frameKeyRef = useRef(frameKey)
   frameKeyRef.current = frameKey
-  const recoveringRef = useRef(false)
+  // One coming back at a time (preview-recovery-state), given up at its deadline.
+  const previewRecovery = useRef(RECOVERY_IDLE)
   const mountedRef = useRef(true)
   useEffect(() => {
     mountedRef.current = true
@@ -407,8 +411,14 @@ export function PreviewTabView({ workspace, tabId, target, navKey, onPreviewId, 
   // (hot reload, the agent's poll) reconnect through the listener. Only a
   // frame on a stale address, or one that no longer answers, loads afresh.
   const recover = useCallback(async () => {
-    if (recoveringRef.current || frameOriginRef.current === null) return
-    recoveringRef.current = true
+    if (frameOriginRef.current === null || !previewRecoveryMachine.can(previewRecovery.current, { type: 'begin' })) return
+    previewRecovery.current = previewRecoveryMachine.transition(previewRecovery.current, { type: 'begin' })
+    const attempt = previewRecovery.current.kind === 'recovering' ? previewRecovery.current.attempt : 0
+    const deadline = window.setTimeout(() => {
+      previewRecovery.current = previewRecoveryMachine.transition(previewRecovery.current, { type: 'expired', attempt })
+    }, RECOVER_DEADLINE_MS)
+    /** Still mounted, and this try was not given up meanwhile. */
+    const live = () => mountedRef.current && isCurrentRecovery(previewRecovery.current, attempt)
     const wait = (ms: number) => new Promise<void>((resolve) => window.setTimeout(resolve, ms))
     const loadAfresh = (origin: string) => {
       frameOriginRef.current = origin
@@ -420,10 +430,10 @@ export function PreviewTabView({ workspace, tabId, target, navKey, onPreviewId, 
         next = await ensureListener()
       } catch {
         await wait(RECOVER_RETRY_MS)
-        if (!mountedRef.current) return
+        if (!live()) return
         next = await ensureListener()
       }
-      if (!mountedRef.current || !next) return
+      if (!live() || !next) return
       setInfo(next)
       onPreviewIdRef.current?.(tabId, next.id)
       setError(null)
@@ -438,12 +448,13 @@ export function PreviewTabView({ workspace, tabId, target, navKey, onPreviewId, 
       frameRef.current?.contentWindow?.postMessage(commandMessage({ type: 'hello' }), next.origin)
       await wait(RECOVER_GRACE_MS)
       // Not when the person reloaded or navigated the frame meanwhile.
-      if (!mountedRef.current || frameKeyRef.current !== shown || frameOriginRef.current !== next.origin) return
+      if (!live() || frameKeyRef.current !== shown || frameOriginRef.current !== next.origin) return
       if (!answeredSince(framePage.current, askedAt)) loadAfresh(next.origin)
     } catch (err) {
-      if (mountedRef.current) setError(err instanceof Error ? err.message : String(err))
+      if (live()) setError(err instanceof Error ? err.message : String(err))
     } finally {
-      recoveringRef.current = false
+      window.clearTimeout(deadline)
+      previewRecovery.current = previewRecoveryMachine.transition(previewRecovery.current, { type: 'finished', attempt })
     }
   }, [ensureListener, tabId, newFrame])
 
@@ -724,7 +735,7 @@ export function PreviewTabView({ workspace, tabId, target, navKey, onPreviewId, 
   const phoneTool = phone ? PHONE_TOOL_CLASS : undefined
 
   return (
-    <div ref={rootRef} className="flex h-full min-h-0 flex-col">
+    <div ref={rootRef} className="flex h-full min-h-0 flex-col overflow-clip">
       {/* A phone's bar is last on screen (order-last); the line sits just above it. */}
       {phone && commentingLine}
       {/* 40px (44px on touch): the address field is 32px (36px on touch), taller than the 28px tool buttons. */}
@@ -881,12 +892,15 @@ export function PreviewTabView({ workspace, tabId, target, navKey, onPreviewId, 
           )}
         </div>
       )}
-      <div ref={stageRef} className="relative min-h-0 flex-1 overflow-hidden bg-(--bg-sidebar)">
-        <div className={cn('flex h-full w-full overflow-hidden', size ? 'flex-col items-center justify-start p-2' : 'justify-center')}>
+      {/* overflow-clip, not hidden: the page's scrollIntoView and a focus
+          inside the frame cannot scroll these boxes, so the frame never
+          drifts off the screen. */}
+      <div ref={stageRef} className="relative min-h-0 flex-1 overflow-clip bg-(--bg-sidebar)">
+        <div className={cn('flex h-full w-full overflow-clip', size ? 'flex-col items-center justify-start p-2' : 'justify-center')}>
           <div
             ref={frameBoxRef}
             // White, a browser's default page, behind pages that set no background.
-            className={cn('relative shrink-0 overflow-hidden bg-white', size ? 'rounded-control border border-(--color-border-subtle) shadow-sm' : 'h-full w-full')}
+            className={cn('relative shrink-0 overflow-clip bg-white', size ? 'rounded-control border border-(--color-border-subtle) shadow-sm' : 'h-full w-full')}
             style={size ? { width: size.width * scale, height: size.height * scale } : undefined}
           >
             {src && (

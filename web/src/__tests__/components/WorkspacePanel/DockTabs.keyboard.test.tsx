@@ -51,8 +51,9 @@ afterEach(cleanup)
 async function renderDock({ open = true, exited = false, terminals = 3, git = true, onRequestClose = undefined as (() => void) | undefined } = {}) {
   for (let i = 0; i < terminals; i++) useTerminalStore.getState().open({ workspace: WORKSPACE }, WORKSPACE)
   if (exited) {
+    // A lost shell keeps its tab without requiring confirmation to close it.
     useTerminalStore.setState((state) => ({
-      sessions: Object.fromEntries(Object.entries(state.sessions).map(([id, meta]) => [id, { ...meta, shellState: { kind: 'exited' as const, reason: 'exit' as const } }])),
+      sessions: Object.fromEntries(Object.entries(state.sessions).map(([id, meta]) => [id, { ...meta, shellState: { kind: 'exited' as const, reason: 'lost' as const } }])),
     }))
   }
   const { WorkspacePanel } = await import('@/components/WorkspacePanel')
@@ -230,14 +231,14 @@ describe('dock tab menu', () => {
     expect(isActive('Terminal 1')).toBe(true)
   })
 
-  it('Close All empties the strip and shows the launcher', async () => {
+  it('Close All empties the strip and says no tab is open', async () => {
     await renderDock({ exited: true })
     await pick('Terminal 3')
     fireEvent.contextMenu(tab('Terminal 3'))
     expect(screen.queryByRole('menuitem', { name: 'Close to the left' })).toBeNull()
     await act(async () => { screen.getByRole('menuitem', { name: 'Close all' }).click() })
     for (const name of ['Changes', 'Terminal 1', 'Terminal 2', 'Terminal 3']) expect(screen.queryByRole('button', { name })).toBeNull()
-    expect(screen.getByRole('button', { name: /^Changes \(/ })).toBeTruthy()
+    expect(screen.getByText('No tab open')).toBeTruthy()
   })
 
   it('Ctrl+Alt+arrows do nothing: there are no panes to send a tab to', async () => {
@@ -270,12 +271,12 @@ describe('closing tabs', () => {
     expect(isActive('Terminal 3')).toBe(true)
   })
 
-  it('shows the launcher once the last tab closes, and Ctrl+W there closes the dock', async () => {
+  it('says no tab is open once the last tab closes, and Ctrl+W there closes the dock', async () => {
     const onRequestClose = mock(() => {})
     await renderDock({ terminals: 0, onRequestClose })
     await press('w')
     expect(screen.queryByRole('button', { name: 'Changes' })).toBeNull()
-    expect(screen.getByRole('button', { name: /^Changes \(/ })).toBeTruthy()
+    expect(screen.getByText('No tab open')).toBeTruthy()
     expect(onRequestClose).not.toHaveBeenCalled()
 
     await press('w')

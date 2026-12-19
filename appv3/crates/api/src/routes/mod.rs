@@ -1,10 +1,12 @@
 //! Router assembly.
 
 pub mod agent;
+pub mod agent_profiles;
 pub mod agents;
 pub mod desktop;
 pub mod events;
 pub mod health;
+pub mod keybindings;
 pub mod library;
 pub mod mcp;
 pub mod mcp_gallery;
@@ -32,11 +34,13 @@ pub fn router() -> Router<AppState> {
         .nest("/api/events", events::router())
         .nest("/api/agent", agent::router())
         .nest("/api/agents", agents::router())
+        .nest("/api/agent-profiles", agent_profiles::router())
         .nest("/api/skills", library::skills_router())
         .nest("/api/commands", library::commands_router())
         .nest("/api/snippets", library::snippets_router())
         .nest("/api/scheduler", scheduler::router())
         .nest("/api/settings", settings::router())
+        .nest("/api/settings/keybindings", keybindings::router())
         .nest("/api/settings/web-search", web_search::router())
         .nest("/api/mcp", mcp::router())
         .nest("/api/plugins", plugins::router())

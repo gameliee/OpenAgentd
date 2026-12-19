@@ -11,7 +11,7 @@
 //!
 //! Context propagation mirrors Python `contextvars`: a task-local "current
 //! span" that [`scope`] establishes for a future and [`attach`] mutates in
-//! place (v2's `otel_context.attach`). [`spawn`] carries the current span
+//! place. [`spawn`] carries the current span
 //! into a new task, like `asyncio.create_task` copying the context.
 
 use chrono::{DateTime, Utc};
@@ -269,7 +269,7 @@ impl Span {
         g.events.push(json!({"name": name, "timestamp": now_ns(), "attributes": m}));
     }
 
-    /// `span.record_exception` (no Python traceback in v3).
+    /// `span.record_exception` (there is no Python traceback).
     pub fn record_exception(&self, qualified_type: &str, message: &str) {
         self.add_event("exception", vec![("exception.type", json!(qualified_type)), ("exception.message", json!(message))]);
     }
@@ -370,7 +370,7 @@ pub fn setup(service_name: &str, otel_dir: Option<&Path>) {
     let dir = otel_dir.map(Path::to_path_buf).unwrap_or_else(|| crate::settings().state_dir.join("otel"));
     let spans = match std::env::var("OTEL_EXPORTER_OTLP_ENDPOINT").ok().filter(|e| !e.is_empty()) {
         Some(_) => {
-            // v2 without the optional gRPC exporter: warn and drop spans.
+            // No OTLP exporter is built in: warn and drop spans.
             tracing::warn!("otel_otlp_exporter_unavailable install opentelemetry-exporter-otlp-proto-grpc");
             None
         }

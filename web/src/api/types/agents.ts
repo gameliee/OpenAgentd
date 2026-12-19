@@ -1,19 +1,19 @@
 // The agent, delegated sessions, status and the registry catalogue.
 
 // API Response Types
-export interface AgentToolInfo {
+interface AgentToolInfo {
   name: string
   description: string
 }
 
-export interface AgentInputCapabilities {
+interface AgentInputCapabilities {
   vision: boolean
   document_text: boolean
   audio: boolean
   video: boolean
 }
 
-export interface AgentOutputCapabilities {
+interface AgentOutputCapabilities {
   text: boolean
   image: boolean
   audio: boolean
@@ -24,11 +24,11 @@ export interface AgentCapabilities {
   output: AgentOutputCapabilities
 }
 
-export interface AgentInfo {
+interface AgentInfo {
   name: string
   description: string
   model: string | null
-  /** The agent file's thinking level; v2 backends omit it. */
+  /** The agent file's thinking level; null when it sets none. */
   thinking_level?: string | null
   summary_trigger_tokens?: number
   tools: AgentToolInfo[]
@@ -44,7 +44,7 @@ export interface AgentRegistryResponse {
   workspace?: string | null
 }
 
-export interface AgentStatusAgent {
+interface AgentStatusAgent {
   name: string
   model: string
   state: string
@@ -57,7 +57,7 @@ export interface AgentStatusAgent {
  * `stalled` will report back; `notified` failed and its sender was told;
  * `answered` reported; `stopped` was stopped; `handed_off` owes no report.
  */
-export type TeamStatus = 'working' | 'stalled' | 'notified' | 'answered' | 'stopped' | 'handed_off'
+type TeamStatus = 'working' | 'stalled' | 'notified' | 'answered' | 'stopped' | 'handed_off'
 
 /** One session this session handed work to (`GET /agent/sessions/{id}/team`). */
 export interface TeamMember {
@@ -176,13 +176,10 @@ export interface AgentUsage {
   turnTotalTokens?: number
   turnCachedTokens?: number
 }
-/** The agent's default model and thinking level (`settings.yaml` → `agent:`). */
+/** The agent's default model and thinking level (`openagentd.md`; `model` is null until one is set). */
 export interface AgentSettings {
   model: string | null
   thinking_level: string | null
-  /** The model agents started read-only run on; `null`: the default model. */
-  read_only_model?: string | null
-  read_only_thinking_level?: string | null
 }
 
 /** A built-in tool: every one is always on (Settings → Tools lists them). */
@@ -194,7 +191,7 @@ export interface ToolCatalogEntry {
   details?: string
 }
 
-export interface SkillCatalogEntry {
+interface SkillCatalogEntry {
   name: string
   description: string
 }
@@ -208,7 +205,6 @@ export interface ModelCatalogEntry {
   output_video: boolean
   thinking_levels: string[]
   summary_trigger_tokens: number
-  fast_mode: boolean
 }
 
 export interface RegistryResponse {

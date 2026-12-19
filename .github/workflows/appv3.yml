@@ -84,12 +84,12 @@ jobs:
         run: cargo clippy --locked --workspace --all-targets -- -D warnings
 
       - name: Install cargo-nextest
-        uses: taiki-e/install-action@b1bff72f9b577aab3eca17ec2d85fb5926c2c457 # v2.90.19
+        uses: taiki-e/install-action@062d82859d20a0f57c83c675991076a8024f2d02 # v2.91.1
         with:
           tool: nextest
 
       # One process per test, tests of every binary in parallel: the same
-      # runner `make verify-v3` uses.
+      # runner `make verify-backend` uses.
       - name: Cargo test
         run: cargo nextest run --locked --workspace --no-fail-fast
 

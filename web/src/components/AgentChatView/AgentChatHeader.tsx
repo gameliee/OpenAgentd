@@ -12,10 +12,9 @@ import { PhoneNavBar } from '@/components/phone/PhoneNavBar'
 import { Button } from '@/components/ui/button'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
 import { Skeleton } from '@/components/ui/skeleton'
-import { hasWindowCaption, usePlatform, type OS } from '@/hooks/use-platform'
+import { hasWindowCaption, usePlatform } from '@/hooks/use-platform'
 import { useToggleTween } from '@/hooks/useToggleTween'
 import { PANEL_SLIDE_MS } from '@/components/ResizableAside'
-import { APP_SHORTCUTS, shortcutLabel } from '@/lib/app-shortcuts'
 import { createAltTapDetector, hasAppMenuButton, showAppMenu } from '@/lib/native-menu'
 import { MobileHeaderAction } from './MobileHeaderAction'
 import { SidebarButtons } from '@/components/Sidebar/SidebarStageHeader'
@@ -66,6 +65,8 @@ interface AgentChatHeaderProps {
    * the bar takes iOS's layout (see PhoneNavBar).
    */
   onBack?: () => void
+  /** Where ‹ goes: "Sessions" (default) or "Dashboard". */
+  backLabel?: string
   sessionId: string | null
   workspacePanel: null | 'changed' | 'files'
   onWorkspaceFiles: () => void
@@ -99,7 +100,7 @@ function changedFilesLabel(count: number): string {
  * While it is hidden and the workspace has uncommitted changes, a count on
  * it says so (the Changes tab's count), and the tip and description name it.
  */
-function CanvasToggle({ dockOpen, onClick, os, changeCount }: { dockOpen: boolean; onClick: () => void; os: OS; changeCount: number | null }) {
+function CanvasToggle({ dockOpen, onClick, changeCount }: { dockOpen: boolean; onClick: () => void; changeCount: number | null }) {
   const count = !dockOpen && changeCount ? changeCount : 0
   const changed = count > 0 ? changedFilesLabel(count) : undefined
   return (
@@ -107,7 +108,9 @@ function CanvasToggle({ dockOpen, onClick, os, changeCount }: { dockOpen: boolea
       <IconButton
         label="Canvas"
         aria-description={changed}
-        tooltip={`${dockOpen ? 'Hide' : 'Show'} canvas (${shortcutLabel(APP_SHORTCUTS.workspaceFiles, os)})${changed ? ` · ${changed}` : ''}`}
+        tooltip={`${dockOpen ? 'Hide' : 'Show'} canvas`}
+        shortcut="workspaceFiles"
+        tooltipNote={changed}
         size="md"
         pressed={dockOpen}
         onClick={onClick}
@@ -136,7 +139,6 @@ function CanvasToggle({ dockOpen, onClick, os, changeCount }: { dockOpen: boolea
 export function ChatHeaderLead({
   sidebarShown,
   isMacOverlay,
-  os,
   onSidebarToggle,
   onSearch,
   onNewChat,
@@ -145,7 +147,6 @@ export function ChatHeaderLead({
 }: {
   sidebarShown: boolean
   isMacOverlay: boolean
-  os: OS
   onSidebarToggle: () => void
   onSearch?: () => void
   onNewChat?: () => void
@@ -184,7 +185,6 @@ export function ChatHeaderLead({
           >
             {hasAppMenuButton() && <AppMenuButton hidden={false} altKey={altKey} />}
             <SidebarButtons
-              os={os}
               hideLabel="Show sidebar"
               onToggleSidebar={onSidebarToggle}
               onSearch={onSearch}
@@ -278,13 +278,13 @@ export const AgentChatHeader = memo(function AgentChatHeader({
   titlePending = false,
   onSidebarToggle,
   onBack,
+  backLabel = 'Sessions',
   sessionId,
   workspacePanel,
   onWorkspaceFiles,
   pluginStatus,
 }: AgentChatHeaderProps) {
   const platform = usePlatform()
-  const { os } = platform
   // Windows: this header is the title bar, and the page's caption buttons
   // (WindowCaptionButtons, fixed at the top right) take its last 3 × 46px.
   const captionInset = hasWindowCaption(platform)
@@ -298,7 +298,6 @@ export const AgentChatHeader = memo(function AgentChatHeader({
   // but never the home path for chat, whose label is already unambiguous.
   const workspaceTooltip = isChatWorkspace ? workspaceName : workspace
   const dockOpen = workspacePanel !== null
-  const sidebarShortcut = shortcutLabel(APP_SHORTCUTS.sidebar, os)
   // The Changes tab's count, on the canvas button while the canvas is hidden.
   const changeCount = useWorkspaceChangeCount(workspace, isChatWorkspace)
 
@@ -306,30 +305,17 @@ export const AgentChatHeader = memo(function AgentChatHeader({
     <>
       {hasAppMenuButton() && <AppMenuButton hidden={isMobile} />}
       {/* Toggles the desktop sidebar, or the drawer on mobile. */}
-      <Tooltip>
-        <TooltipTrigger
-          render={
-            <Button
-              type="button"
-              variant="quiet"
-              size="icon-sm"
-              onClick={() => {
-                onSidebarToggle()
-              }}
-              aria-label="Toggle sidebar"
-              className={HEADER_LEAD_FOCUS}
-            >
-              {/* Phones open a drawer (menu); desktop folds a rail (panel). */}
-              {isMobile ? (
-                <Menu size={14} aria-hidden="true" />
-              ) : (
-                <PanelLeft size={14} aria-hidden="true" />
-              )}
-            </Button>
-          }
-        />
-        <TooltipContent>{`Toggle sidebar (${sidebarShortcut})`}</TooltipContent>
-      </Tooltip>
+      <IconButton
+        label="Toggle sidebar"
+        shortcut="sidebar"
+        size="md"
+        tooltipSide="top"
+        onClick={() => { onSidebarToggle() }}
+        className={HEADER_LEAD_FOCUS}
+      >
+        {/* Phones open a drawer (menu); desktop folds a rail (panel). */}
+        {isMobile ? <Menu aria-hidden="true" /> : <PanelLeft aria-hidden="true" />}
+      </IconButton>
     </>
   )
 
@@ -348,7 +334,6 @@ export const AgentChatHeader = memo(function AgentChatHeader({
         <ChatHeaderLead
           sidebarShown={sidebarShown}
           isMacOverlay={isMacOverlay}
-          os={os}
           onSidebarToggle={onSidebarToggle}
           onSearch={onSearch}
           onNewChat={onNewChat}
@@ -384,7 +369,7 @@ export const AgentChatHeader = memo(function AgentChatHeader({
             className={cn('flex shrink-0 items-center justify-end gap-0.5 pl-1', captionInset && !dockOpen ? 'pr-34.5' : 'pr-1')}
           >
             {pluginStatus}
-            {workspace && <CanvasToggle dockOpen={dockOpen} onClick={onWorkspaceFiles} os={os} changeCount={changeCount} />}
+            {workspace && <CanvasToggle dockOpen={dockOpen} onClick={onWorkspaceFiles} changeCount={changeCount} />}
           </div>
         </div>
       </header>
@@ -408,6 +393,7 @@ export const AgentChatHeader = memo(function AgentChatHeader({
     return (
       <PhoneChatNavBar
         onBack={onBack}
+        backLabel={backLabel}
         workspace={workspace}
         workspaceName={workspaceName}
         sessionId={sessionId}
@@ -446,8 +432,10 @@ export const AgentChatHeader = memo(function AgentChatHeader({
                 <span className="truncate text-sm font-semibold text-(--color-text)">Choose a workspace</span>
               ) : (
                 <>
-                  <span className="truncate text-sm font-semibold text-(--color-text)">
-                    {sessionTitle ? <AnimatedTitle text={sessionTitle} sessionId={sessionId} /> : sessionId ? 'Untitled session' : 'New session'}
+                  <span className="flex min-w-0 items-baseline gap-1.5">
+                    <span className="truncate text-sm font-semibold text-(--color-text)">
+                      {sessionTitle ? <AnimatedTitle text={sessionTitle} sessionId={sessionId} /> : sessionId ? 'Untitled session' : 'New session'}
+                    </span>
                   </span>
                   <span className="truncate text-meta text-(--color-text-muted)">{workspaceName}</span>
                 </>
@@ -478,8 +466,9 @@ function TitlePlaceholder() {
  * opens the session's info, with its branch), then its actions as direct
  * buttons.
  */
-function PhoneChatNavBar({ onBack, workspace, workspaceName, sessionId, sessionTitle, titlePending = false, actions }: {
+function PhoneChatNavBar({ onBack, backLabel, workspace, workspaceName, sessionId, sessionTitle, titlePending = false, actions }: {
   onBack: () => void
+  backLabel: string
   workspace: string | null
   workspaceName: string
   sessionId: string | null | undefined
@@ -504,8 +493,9 @@ function PhoneChatNavBar({ onBack, workspace, workspaceName, sessionId, sessionT
       <PhoneNavBar
         separator="scrolled"
         titleAlign="start"
-        back={{ label: 'Sessions', onBack }}
+        back={{ label: backLabel, onBack }}
         title={sessionId ? (
+          <span className="flex min-w-0 items-baseline gap-1.5">
           <Button
             type="button"
             variant="quiet"
@@ -524,8 +514,10 @@ function PhoneChatNavBar({ onBack, workspace, workspaceName, sessionId, sessionT
           >
             {titleText}
           </Button>
+          </span>
         ) : titleText}
-        subtitle={workspace ? workspaceName : undefined}
+        // A draft names its workspace on the chip below; the bar says it once there.
+        subtitle={workspace && sessionId ? workspaceName : undefined}
         trailing={(
           <div data-header-cluster="end" className="flex items-center">
             {actions}

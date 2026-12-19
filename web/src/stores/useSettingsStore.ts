@@ -18,17 +18,19 @@ import { useUIStore, _registerCloseSettings } from './useUIStore'
  * Every page Settings can show, each a row of the sidebar (`sections.ts`).
  * `-new` / `-edit` are the drill-down editors of a list.
  */
-export const SETTINGS_SECTION_IDS = [
+const SETTINGS_SECTION_IDS = [
   // General: Appearance, Chat, and the desktop app's own page.
   'appearance',
+  'keyboard',
   'chat',
   'desktop',
   // Remote control: Local servers, Account devices.
   'local_servers',
   'account_devices',
   'about',
-  // Agent: Models & keys, then what the agent uses and remembers.
+  // Agent: Model providers, then what the agent uses and remembers.
   'models',
+  'agents',
   'tools',
   'web_search',
   'permissions',
@@ -48,15 +50,15 @@ export const SETTINGS_SECTION_IDS = [
 export type SettingsSection = (typeof SETTINGS_SECTION_IDS)[number]
 
 /** Whether `value` names a section (a saved or linked id may be stale). */
-export function isSettingsSection(value: unknown): value is SettingsSection {
+function isSettingsSection(value: unknown): value is SettingsSection {
   return (SETTINGS_SECTION_IDS as readonly unknown[]).includes(value)
 }
 
 /**
  * Pages that joined or split into others, by their old id, for a saved
- * section and a `/settings/<page>` link: Secrets (Models & keys); General,
+ * section and a `/settings/<page>` link: Secrets (Model providers); General,
  * Devices, Extensions and Agent split into their pages, each opening on its
- * first (Appearance, Local servers, Skills, Models & keys), and the old
+ * first (Appearance, Local servers, Skills, Model providers), and the old
  * Remote control page is Account devices; Blocked files is gone, so Tools
  * opens.
  */
@@ -93,7 +95,7 @@ interface SettingsStore {
   setDraftDirty: (id: string, dirty: boolean) => void
   resolvePendingNavigation: (discard: boolean) => void
   section: SettingsSection
-  /** Name param for editor views (skills-edit, mcp-edit). */
+  /** Name param for editor views (skills-edit, connectors-edit). */
   selectedName: string | null
   /**
    * Phones show either the grouped section list (`index`) or one section
@@ -108,6 +110,13 @@ interface SettingsStore {
    * section list; passing it opens that section directly.
    */
   openSettings: (section?: SettingsSection, name?: string | null) => void
+  /**
+   * A marketplace plugin a link asked to install (`openagentd://plugin/<id>`,
+   * `/settings/plugins?install=<id>`). The marketplace opens its install
+   * dialog once and clears it; the link itself installs nothing. Not persisted.
+   */
+  pluginToInstall: string | null
+  setPluginToInstall: (id: string | null) => void
   setSection: (section: SettingsSection, name?: string | null) => void
   /** Phones: back to the section list, guarded by the unsaved-changes prompt. */
   showIndex: () => void
@@ -145,6 +154,8 @@ export const useSettingsStore = create<SettingsStore>()(
         section: 'appearance',
         selectedName: null,
         mobileView: 'index',
+        pluginToInstall: null,
+        setPluginToInstall: (id) => set((state) => { state.pluginToInstall = id }),
         openSettings: (section, name = null) => {
           if (get().open && section !== undefined && Object.keys(get().dirtyDrafts).length) {
             get().setSection(section, name)

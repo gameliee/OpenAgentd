@@ -1,3 +1,4 @@
+use super::threshold::cached_custom_threshold;
 use super::*;
 use appv3_providers::mock::MockProvider;
 
@@ -55,6 +56,7 @@ fn hook_with(provider: Arc<MockProvider>, keep_last: usize) -> SummarizationHook
         on_summary: None,
         keep_brief: false,
         guard: None,
+        failed_at: Mutex::new(None),
     }
 }
 
@@ -142,7 +144,7 @@ async fn forced_compaction_marks_its_summary() {
     assert_eq!(forced_of(&auto), None);
 
     let mut state = AgentState::new(history(), String::new());
-    state.meta_set("force_summarization", json!(true));
+    state.mode = RunMode::Compaction;
     assert!(hook(0).summarise(&ctx(), &mut state, "sys").await, "compaction did not run");
     assert_eq!(forced_of(&state), Some(json!(true)));
 }
@@ -225,9 +227,10 @@ const MEMORY: &str = "<openagentd_memory>\n  <global_preferences>\nUse Bun.\n  <
 const GLOBAL: &str = "<global_instructions>\nWrite plain prose.\n</global_instructions>";
 const DAY1: &str = "<current_date>2031-03-10 (UTC)</current_date>";
 const DAY2: &str = "<current_date>2031-03-11 (UTC)</current_date>";
+const ATTRIBUTION: &str = "<attribution>Commit and pull request instructions.</attribution>";
 
-/// The workspace root, the project's and the global `AGENTS.md`, memory and the date are
-/// said once, so a summary must not take them away: all stay where they
+/// The workspace root, instructions, memory, date and attribution are said
+/// once, so a summary must not take them away: all stay where they
 /// were, pinned, before the summary, through every compaction.
 #[tokio::test]
 async fn workspace_and_project_instructions_stay_through_compaction() {
@@ -241,6 +244,7 @@ async fn workspace_and_project_instructions_stay_through_compaction() {
             workspace_note(appv3_db::GLOBAL_INSTRUCTIONS_KEY, GLOBAL),
             workspace_note(appv3_db::MEMORY_NOTE_KEY, MEMORY),
             workspace_note(appv3_db::DATE_NOTE_KEY, DAY1),
+            workspace_note(appv3_db::ATTRIBUTION_NOTE_KEY, ATTRIBUTION),
             ChatMessage::user("Fix it."),
             ChatMessage::assistant("Fixed."),
         ],
@@ -254,8 +258,8 @@ async fn workspace_and_project_instructions_stay_through_compaction() {
     assert_extends_main_turn(&summariser_request(&provider, 1), &main);
     let llm = state.messages_for_llm();
     let texts: Vec<&str> = llm.iter().filter_map(|m| m.content()).collect();
-    assert_eq!(&texts[..5], [WS, RULES, GLOBAL, MEMORY, DAY1], "the conversation still opens with the notes: {texts:?}");
-    for text in [WS, RULES, GLOBAL, MEMORY, DAY1] {
+    assert_eq!(&texts[..6], [WS, RULES, GLOBAL, MEMORY, DAY1, ATTRIBUTION], "the conversation still opens with the notes: {texts:?}");
+    for text in [WS, RULES, GLOBAL, MEMORY, DAY1, ATTRIBUTION] {
         let (i, kept) = find(&state, text);
         assert!(kept.meta().pinned && i < summary_index(&state), "{text}");
     }
@@ -326,6 +330,41 @@ async fn compaction_keeps_a_full_skill_list() {
     let (i, note) = find(&state, &restated);
     assert!(visible(&state, &restated) && note.meta().pinned && i + 1 == summary_index(&state), "a full list right before the summary");
     assert!(crate::skills_note::Record::of(note.meta().extra.as_ref()).is_some_and(|r| r.full));
+}
+
+/// An agents note as `agents_note::ensure` saves it.
+fn agents_note(text: &str, full: bool, agents: &[(&str, &str)]) -> ChatMessage {
+    let record = crate::agents_note::Record { full, agents: agents.iter().map(|(n, d)| (n.to_string(), d.to_string())).collect() };
+    let mut m = workspace_note(appv3_db::AGENTS_NOTE_KEY, text);
+    m.meta_mut().extra.as_mut().unwrap().insert(appv3_db::AGENTS_NOTE_KEY.into(), serde_json::to_value(&record).unwrap());
+    m
+}
+
+/// The agents list is kept like the skills list: a full note stays, a change
+/// note is replaced by a full list before the summary.
+#[tokio::test]
+async fn compaction_keeps_a_full_agent_list() {
+    let (full, delta) = ("<agents>\nFULL media\n</agents>", "<agents>\nADDED writer\n</agents>");
+    let kept = compact(0, vec![agents_note(full, true, &[("media", "Edits video.")]), ChatMessage::user("Fix it."), ChatMessage::assistant("Fixed.")]).await;
+    let (i, note) = find(&kept, full);
+    assert!(visible(&kept, full) && note.meta().pinned && i < summary_index(&kept));
+
+    let state = compact(
+        0,
+        vec![
+            agents_note(full, true, &[("media", "Edits video.")]),
+            ChatMessage::user("Fix it."),
+            ChatMessage::assistant("Fixed."),
+            agents_note(delta, false, &[("media", "Edits video."), ("writer", "Writes docs.")]),
+            ChatMessage::user("Port it."),
+            ChatMessage::assistant("Ported."),
+        ],
+    )
+    .await;
+    assert!(!visible(&state, full) && !visible(&state, delta), "both folded away");
+    let restated = crate::agents_note::full_text(&[("media".to_string(), "Edits video.".to_string()), ("writer".into(), "Writes docs.".into())].into_iter().collect());
+    let (i, note) = find(&state, &restated);
+    assert!(visible(&state, &restated) && note.meta().pinned && i + 1 == summary_index(&state), "a full list right before the summary");
 }
 
 /// The summary records what the agent said it started; only the runtime
@@ -773,4 +812,159 @@ async fn on_summary_runs_only_after_a_successful_summary() {
     let mut state = AgentState::new(history(), String::new());
     assert!(!hook.summarise(&ctx, &mut state, "sys").await);
     assert_eq!(seen.lock().unwrap().len(), 1);
+}
+
+/// A summary the model gave nothing for is not asked for again on every
+/// model step of the turn, each one a full request of the whole history.
+#[tokio::test]
+async fn a_failed_compaction_is_not_retried_on_the_next_model_step() {
+    let provider = Arc::new(MockProvider::new(vec![MockProvider::text(""), MockProvider::text("Summary.")]));
+    let hook = hook_with(provider.clone(), 1);
+    let mut state =
+        AgentState::new(vec![ChatMessage::user("Fix it."), ChatMessage::assistant("Fixed."), ChatMessage::user("More."), ChatMessage::assistant("Done.")], String::new());
+    state.last_prompt_tokens = 100;
+    let req = ModelRequest { messages: vec![], system_prompt: String::new() };
+    for _ in 0..3 {
+        hook.before_model(&ctx(), &mut state, &req).await;
+        assert!(!hook.before_model_call(&ctx(), &mut state, "sys").await);
+    }
+    assert_eq!(provider.calls.lock().unwrap().len(), 1, "the summary was asked for again after it failed");
+}
+
+fn tool_turn(id: &str, name: &str, args: Value, out: &str) -> [ChatMessage; 2] {
+    let call = appv3_providers::ToolCall {
+        id: id.into(),
+        kind: "function".into(),
+        function: appv3_providers::FunctionCall { name: name.into(), arguments: args.to_string(), thought: None, thought_signature: None },
+    };
+    [ChatMessage::Assistant(appv3_providers::AssistantMessage { tool_calls: Some(vec![call]), ..Default::default() }), ChatMessage::tool(id, Some(name.into()), out)]
+}
+
+fn edit(id: &str, path: &str) -> [ChatMessage; 2] {
+    tool_turn(id, "patch", json!({"patch_text": format!("*** Begin Patch\n*** Update File: {path}\n@@\n-a\n+b\n*** End Patch")}), "Patch applied successfully.")
+}
+
+fn log_notes(state: &AgentState) -> Vec<(usize, &ChatMessage)> {
+    state.messages.iter().enumerate().filter(|(_, m)| !m.meta().exclude_from_context && m.meta().extra.as_ref().is_some_and(|e| e.contains_key(ledger::KEY))).collect()
+}
+
+/// The runtime, not the summary model, records which commands still fail and
+/// which files changed, in a pinned note read just before the summary.
+#[tokio::test]
+async fn compaction_puts_the_session_log_just_before_the_summary() {
+    let mut history = vec![ChatMessage::user("Fix the build.")];
+    history.extend(tool_turn("c1", "shell", json!({"command": "cargo build"}), "[Failed — exit code 101]\n\nerror[E0425]"));
+    history.extend(edit("c2", "src/main.rs"));
+    history.push(ChatMessage::assistant("Still failing."));
+
+    let state = compact(0, history).await;
+
+    let notes = log_notes(&state);
+    assert_eq!(notes.len(), 1, "one session log in context");
+    let (i, note) = notes[0];
+    assert_eq!(i + 1, summary_index(&state), "the log sits just before the summary");
+    assert!(note.meta().pinned);
+    let text = note.content().unwrap();
+    assert!(text.starts_with("<session_log>\n") && text.len() <= ledger::BUDGET, "{text}");
+    assert!(text.contains("Failing\n- shell: cargo build\n"), "{text}");
+    assert!(text.contains("Changed files\n- src/main.rs (1 edit)\n"), "{text}");
+}
+
+/// The log is rebuilt from the earlier log's record plus what happened
+/// since, so what came before the first compaction survives the second.
+#[tokio::test]
+async fn a_second_compaction_keeps_what_the_first_log_recorded() {
+    let provider = Arc::new(MockProvider::new(vec![MockProvider::text("Summary one."), MockProvider::text("Summary two.")]));
+    let hook = hook_with(provider, 0);
+    let mut first = vec![ChatMessage::user("Fix it.")];
+    first.extend(edit("c1", "src/a.rs"));
+    first.extend(tool_turn("c2", "shell", json!({"command": "make test"}), "[Failed — exit code 2]"));
+    first.push(ChatMessage::assistant("Edited a."));
+    let mut state = compact_with(&hook, first).await;
+    state.messages.push(ChatMessage::user("Go on."));
+    state.messages.extend(edit("c3", "src/b.rs"));
+    state.messages.extend(edit("c4", "src/a.rs"));
+    state.messages.extend(tool_turn("c5", "shell", json!({"command": "make test"}), "[Succeeded]"));
+    state.messages.push(ChatMessage::assistant("Edited b."));
+
+    assert!(hook.summarise(&ctx(), &mut state, "sys").await);
+
+    let notes = log_notes(&state);
+    assert_eq!(notes.len(), 1, "the earlier log was folded into the new one");
+    let text = notes[0].1.content().unwrap();
+    assert!(text.contains("- src/a.rs (2 edits)\n- src/b.rs (1 edit)\n"), "{text}");
+    assert!(!text.contains("Failing"), "make test passed since: {text}");
+}
+
+#[tokio::test]
+async fn a_session_without_tool_calls_gets_no_session_log() {
+    let state = compact(0, vec![ChatMessage::user("Hi."), ChatMessage::assistant("Hello.")]).await;
+    assert!(log_notes(&state).is_empty());
+}
+
+/// The summary model is told the log follows it, so it explains instead of
+/// repeating the lists.
+#[test]
+fn summary_prompts_know_the_session_log_keeps_the_lists() {
+    for key in ["summary_coding", "summary_chat"] {
+        assert!(prompts::s(key).contains("a session log the runtime writes"), "{key}");
+    }
+    assert!(prompts::s("summary_coding").contains("The session log keeps the lists"));
+    // The log lists only changed files, so the summary still names files the agent only read.
+    assert!(prompts::s("summary_coding").contains("why it matters: read only, or edited"));
+}
+
+/// A provider that refuses the summary request over one media file it
+/// cannot decode (a video read mid-render) gets it once more without media;
+/// a refusal with no media in the request is not retried.
+#[tokio::test]
+async fn a_summary_refused_over_media_is_asked_again_without_it() {
+    use appv3_providers::mock::MockTurn;
+    let refused = || MockTurn::Error(appv3_providers::ProviderError::http(400, "https://provider.test/v1", "media data is malformed".into(), vec![]));
+    let video = || ChatMessage::Tool {
+        content: Some("[Video: clip.mp4]".into()),
+        tool_call_id: "t1".into(),
+        name: Some("read".into()),
+        parts: Some(vec![ContentBlock::text("[Video: clip.mp4]"), ContentBlock::MediaFile { path: "/w/clip.mp4".into(), media_type: "video/mp4".into() }]),
+        meta: Default::default(),
+    };
+    let watch = || {
+        let [call, _] = tool_turn("t1", "read", json!({"path": "clip.mp4"}), "");
+        vec![ChatMessage::user("Review the clip."), call, video(), ChatMessage::assistant("Text is cut off at 0:03.")]
+    };
+
+    let provider = Arc::new(MockProvider::new(vec![refused(), MockProvider::text("Summary.")]));
+    let state = compact_with(&hook_with(provider.clone(), 0), watch()).await;
+    summary_index(&state);
+    assert_eq!(provider.calls.lock().unwrap().len(), 2);
+    let parts: Vec<ContentBlock> = summariser_request(&provider, 1)
+        .iter()
+        .filter_map(|m| match m {
+            ChatMessage::Tool { parts: Some(p), .. } => Some(p.clone()),
+            _ => None,
+        })
+        .flatten()
+        .collect();
+    assert_eq!(parts, vec![ContentBlock::text("[Video: clip.mp4]"), ContentBlock::text("[/w/clip.mp4: left out of the summary request]")]);
+
+    let provider = Arc::new(MockProvider::new(vec![refused(), MockProvider::text("Summary.")]));
+    let mut state = AgentState::new(vec![ChatMessage::user("Fix it."), ChatMessage::assistant("Fixed.")], String::new());
+    assert!(!hook_with(provider.clone(), 0).summarise(&ctx(), &mut state, "sys").await);
+    assert_eq!(provider.calls.lock().unwrap().len(), 1, "no media: the refusal stands");
+}
+
+/// A provider may let a summary request call a tool (Gemini keeps the
+/// declarations for the cache and does not enforce `tool_choice: none`); the
+/// summary is then asked again with no tools at all.
+#[tokio::test]
+async fn a_summary_that_calls_a_tool_is_asked_again_without_tools() {
+    let provider = Arc::new(MockProvider::new(vec![MockProvider::tool_call("c1", "read", "{}"), MockProvider::text("Summary.")]));
+    let mut state = AgentState::new(vec![ChatMessage::user("Fix it."), ChatMessage::assistant("Fixed.")], String::new());
+    state.tool_defs = vec![json!({"type": "function", "function": {"name": "read", "parameters": {"type": "object"}}})];
+    assert!(hook_with(provider.clone(), 0).summarise(&ctx(), &mut state, "sys").await, "compaction did not run");
+    summary_index(&state);
+    let calls = provider.calls.lock().unwrap();
+    assert_eq!(calls.len(), 2);
+    assert!(calls[0].1.is_some(), "the first request keeps the tools for the cache");
+    assert!(calls[1].1.is_none(), "the retry has no tools to call");
 }

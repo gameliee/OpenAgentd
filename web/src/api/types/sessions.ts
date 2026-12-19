@@ -55,7 +55,7 @@ export interface ScriptRunSummary {
   stopped?: boolean
 }
 
-export interface ToolCall {
+interface ToolCall {
   id: string
   type: string
   function: {
@@ -67,12 +67,19 @@ export interface ToolCall {
 }
 
 /**
- * What a session is doing, as every list shows it (v3). The server derives
+ * What a session is doing, as every list shows it. The server derives
  * it once (``appv3/crates/agent/src/session_activity.rs``); the values are
  * ``activity`` in ``appv3/crates/agent/data/session_states.json``.
  * ``waiting``: its own turn ended, but work it started (a background command
  * it waits for, a delegate, another workspace's reply) will run it again.
  */
+export interface SessionNow {
+  kind: 'tool' | 'question' | 'waiting'
+  label: string
+  tail?: string
+  edits?: boolean
+}
+
 export const SESSION_ACTIVITIES = ['working', 'needs_input', 'waiting', 'idle'] as const
 export type SessionActivity = (typeof SESSION_ACTIVITIES)[number]
 
@@ -85,7 +92,7 @@ export interface SessionResponse {
   created_at: string | null
   updated_at: string | null
   /**
-   * Newest message (v3; creation for an empty session). What activity sort
+   * Newest message (creation for an empty session). What activity sort
    * and the sidebar's age follow: ``updated_at`` also moves on renames and
    * model switches. Read it through ``sessionActivityTime``.
    */
@@ -96,15 +103,27 @@ export interface SessionResponse {
   workspace_hidden?: boolean
   model?: string | null
   thinking_level?: string | null
-  /** The stored credential (key or account) the session is pinned to; absent on Auto (v3). */
+  /** The stored credential (key or account) the session is pinned to; absent on Auto. */
   credential_id?: string | null
   running?: boolean
   /**
-   * What the session is doing (v3; see ``SessionActivity``). Read it through
+   * The agents this session started with `team` (list rows only; absent
+   * without any): how many, and whether one works or waits on the user.
+   */
+  agents?: { count: number; running?: boolean; needs_you?: boolean }
+  /**
+   * What the session is doing (see ``SessionActivity``). Read it through
    * ``sessionActivity``, which falls back to the flags on older servers.
    */
   activity?: SessionActivity
-  subagents?: SessionResponse[]
+  /**
+   * What an active session does right now (the active list and the
+   * ``session_activity`` event only; ``appv3/crates/agent/src/session_now.rs``):
+   * the running call (``tool``), the question it asks (``question``) or what
+   * it waits on (``waiting``). ``tail``: the running call's last output
+   * lines; ``edits``: this turn changed files.
+   */
+  now?: SessionNow | null
   /**
    * Full-session usage totals — every user-visible message, compaction
    * summaries included (the summariser is a billed model call). Populated on
@@ -123,35 +142,30 @@ export interface SessionResponse {
    */
   needs_input?: boolean
   /**
-   * The session's own turn ended, but subagents (or another workspace) still
-   * work for it, and their reports will run it again (v3). Set on session
+   * The session's own turn ended, but delegated agents (or another workspace) still
+   * work for it, and their reports will run it again. Set on session
    * list rows, which `active=true` then includes; absent when false.
    */
   background_work?: boolean
-  /** An agent started read-only: no tools that edit files (v3); absent when false. */
+  /** An agent started read-only: no tools that edit files; absent when false. */
   read_only?: boolean
   /** The session's plan was submitted and waits for the user's decision (omitted when false). */
   plan_review?: boolean
-  /** When the session was pinned in the sidebar (v3); absent when unpinned. */
+  /** When the session was pinned in the sidebar; absent when unpinned. */
   pinned_at?: string | null
-  /** The session's live goal (v3); absent without one. */
+  /** The session's live goal; absent without one. */
   goal_status?: 'active' | 'paused' | null
   /**
    * The session in another workspace whose ``workspace`` send started this
-   * one (v3); absent for every other session.
+   * one; absent for every other session.
    */
   sent_from?: SessionSentFrom | null
   /**
-   * The error the session's last turn stopped on (v3); absent when it ended
+   * The error the session's last turn stopped on; absent when it ended
    * well or a turn runs now. The stream forgets a closed turn, so this is
    * how a chat opened later still shows it.
    */
   last_error?: string | null
-  /**
-   * Sessions in other workspaces this one's sends started, directly or down
-   * a chain, oldest first (v3, list rows); absent when none.
-   */
-  linked_sessions?: SessionResponse[]
 }
 
 /** Who started a session from another workspace (``SessionResponse.sent_from``). */
@@ -165,7 +179,7 @@ export interface SessionDetailResponse extends SessionResponse {
   messages: MessageResponse[]
 }
 
-/** Session list order: newest created (v2) or most recently touched (v3). */
+/** Session list order: newest created or most recently touched. */
 export type SessionSort = 'created' | 'activity'
 
 export interface SessionResolveResponse extends SessionResponse {
@@ -177,7 +191,7 @@ export interface SessionPageResponse {
   /** ISO 8601 created_at of the last item; pass as `before` to fetch next page. */
   next_cursor: string | null
   has_more: boolean
-  /** Sessions past this page (v3; only on a page with more to show). */
+  /** Sessions past this page (only on a page with more to show). */
   remaining?: number
 }
 
@@ -280,7 +294,7 @@ export interface ContentBlock {
   attachments?: MessageAttachment[]
 }
 
-/** The session plan the lead writes with the ``plan`` tool; v3 only. */
+/** The session plan the lead writes with the ``plan`` tool. */
 export interface SessionPlan {
   content: string
   updated_at: string
@@ -302,7 +316,7 @@ export interface SessionPlan {
  * ``in_review``: submitted, waiting for the user's decision. ``revision`` is
  * the revision the state concerns (``null`` while drafting).
  */
-export interface SessionPlanReview {
+interface SessionPlanReview {
   state: 'drafting' | 'in_review' | 'approved' | 'changes_requested'
   revision: number | null
 }
@@ -327,7 +341,7 @@ export interface SessionPlanRevisionsResponse {
   revisions: SessionPlanRevision[]
 }
 
-export type SessionGoalStatus = 'active' | 'paused' | 'achieved' | 'cleared'
+type SessionGoalStatus = 'active' | 'paused' | 'achieved' | 'cleared'
 
 /** Why a goal is paused (`session_goals.pause_reason`). */
 export type GoalPauseReason =
@@ -343,7 +357,7 @@ export type GoalPauseReason =
   | 'error'
   | 'restart'
 
-/** A goal: an objective the session keeps taking turns toward (v3). */
+/** A goal: an objective the session keeps taking turns toward. */
 export interface SessionGoal {
   id: string
   session_id: string

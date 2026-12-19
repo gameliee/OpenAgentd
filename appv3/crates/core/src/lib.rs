@@ -3,14 +3,17 @@
 
 pub mod auth;
 pub mod credentials;
+pub mod digest;
 pub mod env;
 pub mod error;
 pub mod home;
+pub mod keybindings;
 pub mod machine;
 pub mod mimetypes;
 pub mod otel;
 pub mod path_locks;
 pub mod platform;
+pub mod plugin_installs;
 pub mod proctree;
 pub mod pyjson;
 pub mod pymath;
@@ -18,14 +21,16 @@ pub mod pystr;
 pub mod pyyaml;
 pub mod release;
 pub mod runtime_settings;
+pub mod schema_version;
 pub mod secret_files;
 pub mod server_yaml;
 pub mod settings;
 pub mod slug;
+pub mod theme;
 pub mod update_run;
 pub mod which;
 
-pub use error::{panic_message, AppError, AppResult};
+pub use error::panic_message;
 pub use path_locks::{acquire_all_locks, path_lock, PathLockManager};
 pub use settings::{settings, Settings};
 

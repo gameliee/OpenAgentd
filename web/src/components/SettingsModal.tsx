@@ -54,6 +54,7 @@ import { SettingsSearchField, SettingsSearchResults, useSettingsSearch } from '@
 import { revealSetting, type SettingsHit } from '@/components/settings/settings-index'
 import { AboutSettingsPage } from '@/components/settings/pages/settings.about'
 import { AppearanceSettingsPage, ChatSettingsPage } from '@/components/settings/pages/settings.general'
+import { KeyboardSettingsPage } from '@/components/settings/pages/settings.keyboard'
 import { DesktopSettingsPage } from '@/components/settings/pages/settings.desktop'
 import { AccountDevicesSettingsPage } from '@/components/settings/pages/settings.account_devices'
 import { LocalServersSettingsPage } from '@/components/settings/pages/settings.local_servers'
@@ -63,6 +64,7 @@ import { SkillEditorPage } from '@/components/settings/pages/settings.skills.$na
 import { NewConnectorPage } from '@/components/settings/pages/settings.connectors.new'
 import { ConnectorDetailPage } from '@/components/settings/pages/settings.connectors.$name'
 import { MemorySettingsPage } from '@/components/settings/pages/settings.memory'
+import { AgentsSettingsPage } from '@/components/settings/pages/settings.agents'
 import { ModelsSettingsPage } from '@/components/settings/pages/settings.models'
 import { WebSearchSettingsPage } from '@/components/settings/pages/settings.web_search'
 import { PermissionsSettingsPage } from '@/components/settings/pages/settings.permissions'
@@ -273,6 +275,8 @@ function SectionContent({
   switch (section) {
     case 'appearance':
       return <AppearanceSettingsPage />
+    case 'keyboard':
+      return <KeyboardSettingsPage />
     case 'chat':
       return <ChatSettingsPage />
     case 'desktop':
@@ -311,6 +315,7 @@ function SectionContent({
         <ConnectorDetailPage name={selectedName} onBack={() => setSection('connectors')} />
       ) : null
     case 'memory':       return <MemorySettingsPage />
+    case 'agents':       return <AgentsSettingsPage />
     case 'plugins':      return <PluginsSettingsPage />
     case 'models':        return <ModelsSettingsPage />
     case 'web_search': return <WebSearchSettingsPage />

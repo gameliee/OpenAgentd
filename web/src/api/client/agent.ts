@@ -2,6 +2,7 @@
  * OpenAgentd API client — agent sessions, workspace, and files.
  */
 
+import { getClientPlatform } from '@/utils/client-platform'
 import { apiBaseUrl, apiUrl } from '../base-url'
 import { apiAuthHeaders, withTokenParam } from '../auth'
 import { readSSE } from '../sse'
@@ -54,16 +55,20 @@ export async function postAgentChat(
   files?: File[],
   model?: string | null,
   thinkingLevel?: string | null,
-  fastMode = false,
   mentions?: string[],
   /** With ``interrupt``: leave the session's active goal active (Stop & send). */
   keepGoal = false,
-  /** The account a new session's draft was pinned to (v3); ignored when null. */
+  /** The account a new session's draft was pinned to; ignored when null. */
   credentialId: string | null = null,
-  /** "Queue until done": a message that queues waits for the running turn to end (v3). */
+  /** "Queue until done": a message that queues waits for the running turn to end. */
   holdUntilTurnEnd = false,
 ): Promise<AgentChatResponse> {
   const formData = new FormData()
+  const { os, isTauri } = getClientPlatform()
+  if (os !== 'unknown') {
+    const device = os === 'ios' || os === 'android' ? 'mobile' : 'desktop'
+    formData.append('client_surface', `${device}_${isTauri ? 'app' : 'browser'}`)
+  }
   if (message) {
     formData.append('message', message)
   }
@@ -82,9 +87,6 @@ export async function postAgentChat(
   }
   if (thinkingLevel !== undefined) {
     formData.append('thinking_level', thinkingLevel ?? '')
-  }
-  if (fastMode) {
-    formData.append('fast_mode', 'true')
   }
   if (mentions && mentions.length > 0) {
     formData.append('mentions', JSON.stringify(mentions))
@@ -469,14 +471,18 @@ export async function listSessions(
   limit = 20,
   filters?: {
     workspace?: string | null
-    /** Sessions in any of these paths (a v3 addition; v2 ignores it). */
+    /** Sessions in any of these paths. */
     workspaces?: readonly string[]
     active?: boolean
     query?: string
-    /** `activity` orders by last touch (v3); v2 ignores it and returns created order. */
+    /** `activity` orders by last touch; the default is created order. */
     sort?: SessionSort
-    /** Only pinned (`true`) or only unpinned (`false`) sessions (v3; v2 ignores it). */
+    /** Only pinned (`true`) or only unpinned (`false`) sessions. */
     pinned?: boolean
+    /** Leave out agent sessions; they fold under their lead (ignored with `query`). */
+    topLevel?: boolean
+    /** The agents this session started, oldest first, in one page. */
+    parent?: string
   },
   signal?: AbortSignal,
 ): Promise<SessionPageResponse> {
@@ -489,6 +495,8 @@ export async function listSessions(
   if (filters?.query) params.set('q', filters.query)
   if (filters?.sort && filters.sort !== 'created') params.set('sort', filters.sort)
   if (filters?.pinned !== undefined) params.set('pinned', filters.pinned ? 'true' : 'false')
+  if (filters?.topLevel) params.set('top_level', 'true')
+  if (filters?.parent) params.set('parent', filters.parent)
   const res = await fetch(`${apiBaseUrl()}/agent/sessions?${params}`, { signal })
   if (!res.ok) await parseDetailOrThrow(res, 'listSessions')
   return res.json()
@@ -560,7 +568,7 @@ export async function updateSessionTitle(id: string, title: string): Promise<Ses
 }
 
 /**
- * Save how the session's next message runs (v3): a present key sets it,
+ * Save how the session's next message runs: a present key sets it,
  * ``null`` clears it (the agent's model or level, or Auto for the account).
  */
 export async function updateSessionRunSettings(
@@ -589,7 +597,7 @@ export async function deleteSession(id: string, options?: { removeWorktree?: boo
   return res.json()
 }
 
-/** Pin or unpin a session in the sidebar (v3). Pinning keeps its `updated_at`. */
+/** Pin or unpin a session in the sidebar. Pinning keeps its `updated_at`. */
 export async function setSessionPinned(id: string, pinned: boolean): Promise<SessionResponse> {
   const res = await fetch(`${apiBaseUrl()}/agent/sessions/${id}`, {
     method: 'PATCH',
@@ -722,10 +730,9 @@ export async function approvePlan(
   return res.json()
 }
 
-/** The session's saved plan. A v2 backend has no such route: 404 is "no plan". */
+/** The session's saved plan, or `plan: null` when it has none. */
 export async function getSessionPlan(sessionId: string): Promise<SessionPlanResponse> {
   const res = await fetch(`${apiBaseUrl()}/agent/sessions/${encodeURIComponent(sessionId)}/plan`)
-  if (res.status === 404) return { plan: null }
   if (!res.ok) await parseDetailOrThrow(res, 'getSessionPlan')
   return res.json()
 }
@@ -736,8 +743,7 @@ function goalUrl(sessionId: string, action?: 'pause' | 'resume'): string {
 
 /**
  * The session's newest goal. The route answers 404 only for a session that
- * is gone or is a member's (which never has a goal), and a v2 backend has no
- * such route: each means "no goal".
+ * is gone or is a member's (which never has a goal): both mean "no goal".
  */
 export async function getSessionGoal(sessionId: string): Promise<SessionGoalResponse> {
   const res = await fetch(goalUrl(sessionId))
