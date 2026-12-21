@@ -17,13 +17,12 @@ export interface VimFindTarget {
   open: () => void
 }
 
-const targets: Array<{ id: string; target: VimFindTarget }> = []
+const targets: VimFindTarget[] = []
 
-export function registerVimFindTarget(id: string, target: VimFindTarget): () => void {
-  const entry = { id, target }
-  targets.push(entry)
+export function registerVimFindTarget(target: VimFindTarget): () => void {
+  targets.push(target)
   return () => {
-    const index = targets.indexOf(entry)
+    const index = targets.indexOf(target)
     if (index >= 0) targets.splice(index, 1)
   }
 }
@@ -34,14 +33,14 @@ export function useVimFindTarget(id: string, region: VimFindRegion, open: () => 
   latest.current = open
   useEffect(() => {
     if (!enabled) return undefined
-    return registerVimFindTarget(id, { region, open: () => latest.current() })
+    return registerVimFindTarget({ region, open: () => latest.current() })
   }, [id, region, enabled])
 }
 
 /** The find target registered for ``region``; a later registration in front wins. */
 export function vimFindTargetFor(region: string): VimFindTarget | null {
   for (let index = targets.length - 1; index >= 0; index--) {
-    if (targets[index].target.region === region) return targets[index].target
+    if (targets[index].region === region) return targets[index]
   }
   return null
 }

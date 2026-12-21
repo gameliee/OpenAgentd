@@ -21,6 +21,10 @@ import { isPrimaryModifierOS } from '@/lib/keyboard-shortcut'
 
 import type { KeyChord } from './chord'
 
+// The key table already loads this chunk; re-exporting the mobile availability
+// rule keeps viewer scroll keys on the same predicate without a new eager preload.
+export { isVimModeAvailable } from './vim-availability'
+
 export const FRAME_KEYS_NS = 'openagentd-keys'
 
 interface ForwardedChord {

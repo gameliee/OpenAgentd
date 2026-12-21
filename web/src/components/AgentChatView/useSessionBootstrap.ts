@@ -384,7 +384,7 @@ export function useSessionBootstrap({
     const handler = (e: KeyboardEvent) => {
       // Vim mode's key gate owns every bare key while one is registered;
       // mobile installs no gate, so normal typing keeps its draft focus path.
-      if (bareKeyGate !== null) return
+      if (bareKeyGate) return
       if (e.defaultPrevented || e.ctrlKey || e.metaKey || e.altKey) return
       if (e.key.length !== 1 || e.key.trim().length === 0) return
       if (isEditableTarget(e.target)) return
