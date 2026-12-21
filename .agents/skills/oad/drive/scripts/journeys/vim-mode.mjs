@@ -729,7 +729,11 @@ export default async function vimMode({ page, expect, step, open, phone, sandbox
     await expect(palette).toHaveCount(0)
     const panel = page.getByRole("complementary", { name: "Canvas" })
     const terminalInput = panel.getByRole("textbox", { name: "Terminal input" })
-    await expect(terminalInput).toBeVisible()
+    // A restored shell can replay its scrollback before xterm sizes its hidden
+    // helper textarea, so check the visible terminal and that the input is
+    // attached before focusing it.
+    await expect(panel.locator(".xterm")).toBeVisible()
+    await expect(terminalInput).toBeAttached()
     await terminalInput.focus()
     await expect(terminalInput).toBeFocused()
     await page.keyboard.press("Control+u")
