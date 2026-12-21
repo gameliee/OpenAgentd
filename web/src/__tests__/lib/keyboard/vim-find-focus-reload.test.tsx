@@ -447,7 +447,7 @@ describe('Vim mode — overlay keys', () => {
 describe('Vim mode — reload keys', () => {
   it('r reloads the preview target, and stays typing in fields or with the mode off', () => {
     let previewReloads = 0
-    setVimPreviewTarget({ scrollByLines: () => {}, reload: () => { previewReloads += 1 } })
+    setVimPreviewTarget({ scrollByLines: () => {}, scrollToEdge: () => {}, reload: () => { previewReloads += 1 } })
     render(
       <>
         <TranscriptArea />
