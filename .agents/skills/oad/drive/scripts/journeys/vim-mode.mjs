@@ -172,10 +172,18 @@ export default async function vimMode({ page, expect, step, open, phone, sandbox
   })
 
   await step("gg goes to the top and G to the bottom of the transcript", async () => {
-    // The transcript draws a window of turns, and Home draws earlier ones as it
-    // reaches the edge; the second gg reaches the very first turn, as Home does.
-    await goFirst()
+    // The transcript draws a window of turns, and Home loads the older page as
+    // it reaches the edge. Wait for those turns to land before the second gg:
+    // the view hold keeps the old top while they come in, so a second gg sent
+    // before they land would be moved back down when the page arrives.
+    const pageHeight = await transcript.evaluate((el) => el.scrollHeight)
+    await page.keyboard.press("g")
+    await page.keyboard.press("g")
     await expect.poll(fromEnd).toBeGreaterThan(1000)
+    await expect.poll(() => transcript.evaluate((el) => el.scrollHeight)).toBeGreaterThan(pageHeight)
+    await page.keyboard.press("g")
+    await page.keyboard.press("g")
+    await expect.poll(scrollTop).toBe(0)
     await page.keyboard.press("Shift+G")
     await expect.poll(fromEnd).toBeLessThanOrEqual(1)
   })
