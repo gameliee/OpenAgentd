@@ -65,6 +65,28 @@ export default async function vimMode({ page, expect, step, open, phone, sandbox
     await openKeyboardSettings()
     if (phone) {
       await expect(vimSwitch).toHaveCount(0)
+      // A stored switch from before the phone rule must not turn Vim mode on.
+      await page.evaluate(() => {
+        const raw = JSON.parse(localStorage.getItem("oa.display.v1") ?? '{"state":{},"version":0}')
+        raw.state = { ...raw.state, vimMode: true }
+        localStorage.setItem("oa.display.v1", JSON.stringify(raw))
+      })
+      await open(`/${id}`)
+      const finalTurn = transcript.getByText(`Final turn ${run}`)
+      await expect(finalTurn).toBeVisible()
+      await finalTurn.click()
+      await page.keyboard.press("x")
+      await page.keyboard.press("Space")
+      await page.keyboard.press("g")
+      await expect(hint).toHaveCount(0)
+      await expect(nextKeys).toHaveCount(0)
+      await input.click()
+      await page.keyboard.type("phone typing")
+      await expect(input).toHaveValue("phone typing")
+      await input.fill("")
+      await openKeyboardSettings()
+      await expect(vimSwitch).toHaveCount(0)
+      await shot("phone-stored-vim-off")
       return
     }
     await expect(vimSwitch).toBeVisible()
@@ -404,32 +426,33 @@ export default async function vimMode({ page, expect, step, open, phone, sandbox
     await expect.poll(() => page.evaluate(() => window.__vimMarker ?? null)).toBeNull()
   })
 
-  await step("the next-keys strip fits a phone width while Vim mode is on", async () => {
+  await step("stored Vim mode switches off and unmounts its bindings at phone width", async () => {
+    await page.evaluate(() => {
+      const raw = JSON.parse(localStorage.getItem("oa.display.v1") ?? '{"state":{},"version":0}')
+      raw.state = { ...raw.state, vimMode: true }
+      localStorage.setItem("oa.display.v1", JSON.stringify(raw))
+    })
     await page.setViewportSize({ width: 402, height: 874 })
     await transcript.getByText(`Final turn ${run}`).click()
+    await page.keyboard.press("x")
     await page.keyboard.press("Space")
-    await expect(nextKeys).toBeVisible()
-    const box = await nextKeys.boundingBox()
-    expect(box).not.toBeNull()
-    expect(box.x).toBeGreaterThanOrEqual(0)
-    expect(box.x + box.width).toBeLessThanOrEqual(402)
-    expect(box.y + box.height).toBeLessThanOrEqual(874)
-    await shot("leader-strip-phone-width")
-    await page.keyboard.press("Escape")
+    await page.keyboard.press("g")
+    await expect(hint).toHaveCount(0)
     await expect(nextKeys).toHaveCount(0)
-    // w's three area keys fit the same width.
-    await page.keyboard.press("w")
-    await expect(nextKeys).toBeVisible()
-    await expect.poll(stripRows).toEqual(["h", "l", "w"])
-    const areaBox = await nextKeys.boundingBox()
-    expect(areaBox).not.toBeNull()
-    expect(areaBox.x).toBeGreaterThanOrEqual(0)
-    expect(areaBox.x + areaBox.width).toBeLessThanOrEqual(402)
-    expect(areaBox.y + areaBox.height).toBeLessThanOrEqual(874)
-    await shot("area-strip-phone-width")
-    await page.keyboard.press("Escape")
-    await expect(nextKeys).toHaveCount(0)
+    await input.click()
+    await page.keyboard.type("phone width")
+    await expect(input).toHaveValue("phone width")
+    await input.fill("")
+    await shot("phone-width-vim-off")
+    // Back at desktop width, the stored switch runs Vim mode again.
     await page.setViewportSize({ width: 1440, height: 900 })
+    await transcript.getByText(`Final turn ${run}`).click()
+    await page.keyboard.press("x")
+    await expect(hint).toBeVisible()
+    await page.keyboard.press("i")
+    await expect(input).toBeFocused()
+    await expect(hint).toHaveCount(0)
+    await transcript.getByText(`Final turn ${run}`).click()
   })
 
   // Reach the other areas with the same table. These run only on a desktop:
