@@ -25,6 +25,7 @@ import { cycleRegion } from '@/lib/focus-regions'
 import { useUIStore } from '@/stores/useUIStore'
 
 import type { KeyChord } from './chord'
+import { isFrameForwardedKey } from './frames'
 import { openVimFind, stepVimFind } from './vim-find'
 import { showVimWriteHint, hideVimWriteHint } from './vim-hint'
 import { vimCanvasTabActions } from './vim-canvas-tabs'
@@ -122,6 +123,12 @@ function reloadPreview(): void {
   vimPreviewTarget()?.reload()
 }
 
+/** A preview page must not reload the window and wipe a live turn, so a replayed page R is ignored. */
+function reloadWindowFromKey(event: KeyboardEvent): void {
+  if (isFrameForwardedKey(event)) return
+  reloadWindow()
+}
+
 function findInFront(): void {
   openVimFind()
 }
@@ -179,7 +186,7 @@ export const VIM_KEY_TABLE: readonly VimKeyEntry[] = [
   { id: 'find-next', label: 'Next match', group: 'Reading', keys: ['n'], handler: findNext },
   { id: 'find-previous', label: 'Previous match', group: 'Reading', keys: ['N'], handler: findPrevious },
   { id: 'reload-preview', label: 'Reload the preview page', group: 'Reading', keys: ['r'], handler: reloadPreview },
-  { id: 'reload-window', label: 'Reload the window', group: 'Reading', keys: ['R'], handler: reloadWindow },
+  { id: 'reload-window', label: 'Reload the window', group: 'Reading', keys: ['R'], handler: reloadWindowFromKey },
   { id: 'command-palette', label: 'Command palette', group: 'App', keys: [':'], handler: openCommandPalette },
   { id: 'shortcuts', label: 'Keyboard shortcuts', group: 'App', keys: ['?'], handler: openShortcutsSheet },
   { id: 'write', label: 'Write a message', group: 'Writing', keys: ['i'], handler: focusComposer },

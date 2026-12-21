@@ -13,7 +13,7 @@ import '@testing-library/jest-dom'
 import { afterEach, beforeEach, describe, expect, it, mock } from 'bun:test'
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
-import type { ComponentProps } from 'react'
+import type { ComponentProps, RefObject } from 'react'
 import { useState } from 'react'
 
 import { mockPlatform } from '@/__tests__/helpers/comp-am/platform'
@@ -30,6 +30,7 @@ const { TranscriptFind } = await import('@/components/TranscriptFind')
 const { ViewerFind } = await import('@/components/viewers/ViewerFind')
 const { reloadWindowCommand } = await import('@/components/AgentChatView/useAgentCommands')
 const { _resetKeyboardForTests } = await import('@/lib/keyboard/dispatcher')
+const { FRAME_KEYS_NS, useFrameKeys } = await import('@/lib/keyboard/frames')
 const { pushLayer, removeLayer } = await import('@/lib/keyboard/layers')
 const { useVimFindTarget } = await import('@/lib/keyboard/vim-find-target')
 const { installVimModeBindings } = await import('@/lib/keyboard/vim-bindings')
@@ -510,6 +511,35 @@ describe('Vim mode — reload keys', () => {
     transcript.focus()
     actPress(transcript, 'R', { shiftKey: true })
     expect(reloads).toBe(3)
+  })
+
+  it('ignores R replayed from a focused preview page while R from the host still reloads', async () => {
+    function PreviewFrame({ frameRef }: { frameRef: RefObject<HTMLIFrameElement | null> }) {
+      useFrameKeys(frameRef)
+      return <iframe ref={frameRef} title="Preview page" />
+    }
+    const frameRef: RefObject<HTMLIFrameElement | null> = { current: null }
+    render(
+      <>
+        <TranscriptArea />
+        <div data-focus-region="dock"><PreviewFrame frameRef={frameRef} /></div>
+      </>,
+    )
+    const frame = frameRef.current!
+    renderMode()
+    frame.focus()
+    expect(document.activeElement).toBe(frame)
+    await act(async () => {
+      window.dispatchEvent(new MessageEvent('message', {
+        data: { ns: FRAME_KEYS_NS, v: 1, type: 'key', key: 'R', shiftKey: true },
+        source: frame.contentWindow,
+      }))
+    })
+    expect(reloads).toBe(0)
+    // Once focus is back in the app, R reloads the window as usual.
+    transcriptRegion().focus()
+    actPress(transcriptRegion(), 'R', { shiftKey: true })
+    expect(reloads).toBe(1)
   })
 })
 

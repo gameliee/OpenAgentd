@@ -99,7 +99,9 @@ shortcuts; a phone never shows the switch.
   turn keep going. It brings back a reload key the desktop app dropped on
   purpose so a stray press could not wipe a live turn's UI state, so it exists
   only behind the switch; Cmd or Ctrl+R stay the browser's own reload and are
-  never swallowed.
+  never swallowed. A key replayed from a preview page is ignored for R, so a
+  page shown in a preview tab cannot reload the window while focus is inside
+  it; R still reloads from the rest of the app.
 - **Prefixes without a timeout:** g, w and the leader open a pending
   wait held by a state machine. No timer ends it: Esc ends it, a matching
   second key runs its entry, and any other key ends it and acts as itself.
