@@ -300,12 +300,13 @@ export function TextPreview({
   const highlightedLines = asyncLines && asyncLines.content === source ? asyncLines.lines : syncLines
   // Find searches the plain text of every line, drawn or not.
   const findTexts = useMemo(() => (source === null ? [] : source.split('\n')), [source])
-  useVimFindTarget('viewer', 'dock', () => setFindOpen(true))
-
   const resolveMediaSrc = useMemo(() => workspaceMediaResolver(workspace, file.path), [workspace, file.path])
   // Leading YAML frontmatter renders as a key/value table above the body,
   // not as markdown (a stray rule and heading). The Source view keeps it.
   const markdown = useMemo(() => (rendered && content !== null ? parseFrontmatter(content) : null), [rendered, content])
+  // A bar only renders in the source branch; register `/` only when one can open.
+  const findable = !deleted && !tooLarge && content !== null && markdown === null
+  useVimFindTarget('viewer', 'dock', () => setFindOpen(true), findable)
 
   // A clicked ``path:line`` or ``path:start-end`` selects those lines and
   // centres them, once loaded. A rendered markdown file leaves the request

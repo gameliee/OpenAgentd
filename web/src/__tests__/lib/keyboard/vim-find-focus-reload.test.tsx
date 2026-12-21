@@ -11,7 +11,7 @@
  */
 import '@testing-library/jest-dom'
 import { afterEach, beforeEach, describe, expect, it, mock } from 'bun:test'
-import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import type { ComponentProps } from 'react'
 import { useState } from 'react'
@@ -19,12 +19,13 @@ import { useState } from 'react'
 import { mockPlatform } from '@/__tests__/helpers/comp-am/platform'
 import type { TerminalSearch } from '@/components/Terminal/terminal-search'
 
-mock.module('@/hooks/use-mobile', () => ({ useIsMobile: () => false }))
+mock.module('@/hooks/use-mobile', () => ({ useIsMobile: () => false, MOBILE_QUERY: '(max-width: 767px)' }))
 mockPlatform(() => ({ isTauri: false, os: 'macos', isMacOverlay: false }))
 
 const { InputComposer } = await import('@/components/InputComposer')
 const { KeyboardShortcutsSheet } = await import('@/components/KeyboardShortcutsSheet')
 const { TerminalFindBar } = await import('@/components/Terminal/TerminalFindBar')
+const { TextPreview } = await import('@/components/viewers/TextPreview')
 const { TranscriptFind } = await import('@/components/TranscriptFind')
 const { ViewerFind } = await import('@/components/viewers/ViewerFind')
 const { reloadWindowCommand } = await import('@/components/AgentChatView/useAgentCommands')
@@ -180,6 +181,14 @@ function transcriptRegion(): HTMLElement {
   return screen.getByLabelText('Transcript')
 }
 
+function nextFrame() {
+  return act(async () => {
+    await new Promise<void>((resolve) => {
+      requestAnimationFrame(() => resolve())
+    })
+  })
+}
+
 beforeEach(() => {
   _resetKeyboardForTests()
   useDisplayPrefsStore.setState({ vimMode: false })
@@ -332,7 +341,7 @@ describe('Vim mode — n and N step the open find bar', () => {
 })
 
 describe('Vim mode — i and gi put the cursor in the composer', () => {
-  it('i moves focus into the real composer field and restores a maximized dock', () => {
+  it('i restores a maximized dock first and focuses the composer on the next frame', async () => {
     render(<ComposerArea />)
     const focus = focusComposerListener()
     try {
@@ -342,15 +351,33 @@ describe('Vim mode — i and gi put the cursor in the composer', () => {
       transcript.focus()
       actPress(transcript, 'i')
       const input = screen.getByLabelText('Message input')
+      expect(useLayoutStore.getState().dockMaximized).toBe(false)
+      // The chat column is still inert until React commits the restored dock.
+      expect(focus.calls()).toBe(0)
+      expect(document.activeElement).not.toBe(input)
+      await nextFrame()
       expect(document.activeElement).toBe(input)
       expect(focus.calls()).toBe(1)
-      expect(useLayoutStore.getState().dockMaximized).toBe(false)
     } finally {
       focus.dispose()
     }
   })
 
-  it('gi completes the g level and moves focus into the real composer field', () => {
+  it('i focuses the composer immediately when the dock is not maximized', () => {
+    render(<ComposerArea />)
+    const focus = focusComposerListener()
+    try {
+      renderMode()
+      transcriptRegion().focus()
+      actPress(transcriptRegion(), 'i')
+      expect(document.activeElement).toBe(screen.getByLabelText('Message input'))
+      expect(focus.calls()).toBe(1)
+    } finally {
+      focus.dispose()
+    }
+  })
+
+  it('gi completes the g level and focuses the composer on the next frame from a maximized dock', async () => {
     render(<ComposerArea />)
     const focus = focusComposerListener()
     try {
@@ -362,10 +389,12 @@ describe('Vim mode — i and gi put the cursor in the composer', () => {
       expect(screen.getByRole('status', { name: 'Next keys' })).toBeInTheDocument()
       expect(document.activeElement).not.toBe(screen.getByLabelText('Message input'))
       actPress(transcript, 'i')
+      expect(useLayoutStore.getState().dockMaximized).toBe(false)
+      expect(focus.calls()).toBe(0)
+      await nextFrame()
       const input = screen.getByLabelText('Message input')
       expect(document.activeElement).toBe(input)
       expect(focus.calls()).toBe(1)
-      expect(useLayoutStore.getState().dockMaximized).toBe(false)
       expect(screen.queryByRole('status', { name: 'Next keys' })).toBeNull()
     } finally {
       focus.dispose()
@@ -484,6 +513,104 @@ describe('Vim mode — reload keys', () => {
   })
 })
 
+
+describe('Vim mode — the real file viewer registers / only when its find bar can show', () => {
+  const realFetch = globalThis.fetch
+  afterEach(() => {
+    globalThis.fetch = realFetch
+  })
+
+  it('does not open find for rendered markdown and opens it in the source view', async () => {
+    globalThis.fetch = mock(async () => new Response('# Heading\n\nNeedle in the source\n')) as typeof fetch
+    const markdown = { path: 'README.md', name: 'README.md', size: 32, mtime: 1, mime: 'text/markdown' }
+    const view = render(
+      <div data-focus-region="dock" tabIndex={-1}>
+        <TextPreview workspace="demo" file={markdown} markdownView="rendered" />
+      </div>,
+    )
+    const dock = view.container.querySelector<HTMLElement>('[data-focus-region="dock"]')!
+    await waitFor(() => expect(screen.getByRole('heading', { name: 'Heading' })).toBeInTheDocument())
+    renderMode()
+    dock.focus()
+    actPress(dock, '/')
+    expect(screen.queryByRole('searchbox', { name: 'Find in file' })).toBeNull()
+
+    view.rerender(
+      <div data-focus-region="dock" tabIndex={-1}>
+        <TextPreview workspace="demo" file={markdown} markdownView="source" />
+      </div>,
+    )
+    await waitFor(() => expect(view.container.querySelector('[data-scroll-capture="true"]')).not.toBeNull())
+    // `/` in the rendered view must not leave find open for the source view.
+    expect(screen.queryByRole('searchbox', { name: 'Find in file' })).toBeNull()
+    dock.focus()
+    actPress(dock, '/')
+    expect(screen.getByRole('searchbox', { name: 'Find in file' })).toBeInTheDocument()
+  })
+
+  it('does not arm find while content loads or the file is deleted or too large', async () => {
+    let release = () => {}
+    let firstFetch = true
+    globalThis.fetch = mock(() => {
+      if (!firstFetch) return Promise.resolve(new Response('const loaded = true\n'))
+      firstFetch = false
+      return new Promise<Response>((resolve) => {
+        release = () => resolve(new Response('const loaded = true\n'))
+      })
+    }) as typeof fetch
+    const base = { path: 'big.ts', name: 'big.ts', mtime: 1, mime: 'text/plain' }
+    const view = render(
+      <div data-focus-region="dock" tabIndex={-1}>
+        <TextPreview workspace="demo" file={{ ...base, size: 10 }} />
+      </div>,
+    )
+    const dock = view.container.querySelector<HTMLElement>('[data-focus-region="dock"]')!
+    renderMode()
+    dock.focus()
+    actPress(dock, '/')
+    expect(screen.queryByRole('searchbox', { name: 'Find in file' })).toBeNull()
+    release()
+    await waitFor(() => expect(view.container.querySelector('[data-scroll-capture="true"]')).not.toBeNull())
+    expect(screen.queryByRole('searchbox', { name: 'Find in file' })).toBeNull()
+
+    view.rerender(
+      <div data-focus-region="dock" tabIndex={-1}>
+        <TextPreview workspace="demo" file={{ ...base, size: 9_000_000 }} />
+      </div>,
+    )
+    dock.focus()
+    actPress(dock, '/')
+    expect(screen.queryByRole('searchbox', { name: 'Find in file' })).toBeNull()
+    view.rerender(
+      <div data-focus-region="dock" tabIndex={-1}>
+        <TextPreview workspace="demo" file={{ ...base, size: 10 }} />
+      </div>,
+    )
+    await waitFor(() => expect(view.container.querySelector('[data-scroll-capture="true"]')).not.toBeNull())
+    expect(screen.queryByRole('searchbox', { name: 'Find in file' })).toBeNull()
+
+    view.rerender(
+      <div data-focus-region="dock" tabIndex={-1}>
+        <TextPreview workspace="demo" file={{ ...base, size: 10, deleted: true }} />
+      </div>,
+    )
+    dock.focus()
+    actPress(dock, '/')
+    expect(screen.queryByRole('searchbox', { name: 'Find in file' })).toBeNull()
+    view.rerender(
+      <div data-focus-region="dock" tabIndex={-1}>
+        <TextPreview workspace="demo" file={{ ...base, size: 10 }} />
+      </div>,
+    )
+    await waitFor(() => expect(view.container.querySelector('[data-scroll-capture="true"]')).not.toBeNull())
+    expect(screen.queryByRole('searchbox', { name: 'Find in file' })).toBeNull()
+
+    dock.focus()
+    actPress(dock, '/')
+    expect(screen.getByRole('searchbox', { name: 'Find in file' })).toBeInTheDocument()
+  })
+})
+
 describe('Vim mode — Esc leaves the composer only after its earlier jobs', () => {
   it('closes an open suggestion menu first and keeps focus and the draft', async () => {
     const user = userEvent.setup()
@@ -550,6 +677,63 @@ describe('Vim mode — Esc leaves the composer only after its earlier jobs', () 
     const event = actPress(input, 'Escape')
     expect(event.defaultPrevented).toBe(true)
     expect(document.activeElement).toBe(transcriptRegion())
+    expect(input.value).toBe('keep this draft')
+  })
+
+  it('enters another visible area when no transcript is shown, keeping the draft', () => {
+    render(
+      <>
+        <aside data-focus-region="sidebar"><button>Search</button></aside>
+        <main id="main">
+          <div data-focus-region="composer"><InputComposer onSubmit={() => {}} /></div>
+        </main>
+      </>,
+    )
+    renderMode()
+    const input = screen.getByLabelText('Message input') as HTMLTextAreaElement
+    fireEvent.change(input, { target: { value: 'keep this draft' } })
+    input.focus()
+    const event = actPress(input, 'Escape')
+    expect(event.defaultPrevented).toBe(true)
+    expect(document.activeElement?.textContent).toBe('Search')
+    expect(input.value).toBe('keep this draft')
+  })
+
+  it('skips an inert transcript and enters the dock, keeping the draft', () => {
+    render(
+      <>
+        <main id="main" inert aria-hidden="true">
+          <div data-focus-region="transcript" data-region-self="" tabIndex={-1} aria-label="Transcript">
+            Hidden transcript
+          </div>
+        </main>
+        <div data-focus-region="dock"><button>Open tab</button></div>
+        <div data-focus-region="composer"><InputComposer onSubmit={() => {}} /></div>
+      </>,
+    )
+    renderMode()
+    const input = screen.getByLabelText('Message input') as HTMLTextAreaElement
+    fireEvent.change(input, { target: { value: 'keep this draft' } })
+    input.focus()
+    const event = actPress(input, 'Escape')
+    expect(event.defaultPrevented).toBe(true)
+    expect(document.activeElement?.textContent).toBe('Open tab')
+    expect(input.value).toBe('keep this draft')
+  })
+
+  it('leaves focus in the composer on Esc when there is no other visible area', () => {
+    render(
+      <main id="main">
+        <div data-focus-region="composer"><InputComposer onSubmit={() => {}} /></div>
+      </main>,
+    )
+    renderMode()
+    const input = screen.getByLabelText('Message input') as HTMLTextAreaElement
+    fireEvent.change(input, { target: { value: 'keep this draft' } })
+    input.focus()
+    const event = actPress(input, 'Escape')
+    expect(event.defaultPrevented).toBe(false)
+    expect(document.activeElement).toBe(input)
     expect(input.value).toBe('keep this draft')
   })
 

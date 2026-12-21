@@ -30,13 +30,16 @@ shortcuts; a phone never shows the switch.
   inputs keep every key.
 - **Writing with i and g i:** i moves focus into the composer and dismisses
   the strip; g i does the same from the g level. Both restore a maximized
-  canvas, as the Focus the message input chord does, and a real field then
-  types as usual.
+  canvas, as the Focus the message input chord does, and focus moves into the
+  composer after the restored chat is no longer inert. A real field then types
+  as usual.
 - **Finding with /, n and N:** / opens the find bar of the area in front: the
   transcript's find bar, the viewer find for a file or diff in the dock, or
   the terminal's find bar when focus is in the terminal's dock area outside
-  the shell input (the terminal shell keeps every key). An area with no find,
-  such as the sidebar or a preview tab, opens nothing. n and N step the open
+  the shell input (the terminal shell keeps every key). The viewer find opens
+  only when its bar can show: in source view, with the file loaded and neither
+  deleted nor too large, not on rendered markdown. An area with no find, such
+  as the sidebar or a preview tab, opens nothing. n and N step the open
   find bar of the area in front to the next and previous match by pressing the
   same Next match and Previous match buttons as Enter and Shift+Enter; a
   focused find field keeps typing, so move focus out of the field to step.
@@ -48,8 +51,10 @@ shortcuts; a phone never shows the switch.
   suggestion menu closes first, a running turn arms and stops on the double
   press, and the top layer closes, keeping focus and the draft in the
   composer. Only when none of those took the Escape does it move focus out of
-  the composer to the transcript, with the draft text still in the field. With
-  Vim mode off, Esc behaves exactly as before.
+  the composer, to the transcript when it is visible or otherwise to another
+  visible area such as the sidebar or dock, with the draft text still in the
+  field; with no other visible area focus stays in the composer. With Vim mode
+  off, Esc behaves exactly as before.
 - **Moving with j k h l gg G:** each motion key presses the matching arrow,
   Home or End key into the focused `data-focus-region` (else the transcript).
   In the sidebar j and k walk visible rows, h climbs from a session to its
@@ -176,8 +181,9 @@ shortcuts; a phone never shows the switch.
 - Terminal: the textbox "Terminal input"; F6 leaves the dock area for the next area (the sidebar) and Shift+F6 returns to the terminal.
 - The swallowed-key strip is the text “Press i to write”.
 - The composer is the textbox "Message input". With it focused, typing a
-  draft and pressing Escape moves focus to the transcript while the field
-  keeps the draft.
+  draft and pressing Escape moves focus to the transcript, or to another
+  visible area when no transcript is shown, while the field keeps the draft.
+  From a maximized canvas, `i` restores the canvas and focuses the composer.
 - Find bars: `find in session` is the searchbox "Find in session", the viewer's
   is "Find in file" or "Find in diff", and the terminal's is "Find in
   terminal"; their `role="status"` count reads "1 of 3". The terminal find bar

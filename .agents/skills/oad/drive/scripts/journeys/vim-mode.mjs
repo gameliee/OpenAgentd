@@ -778,4 +778,19 @@ export default async function vimMode({ page, expect, step, open, phone, sandbox
     await expect(page.getByRole("searchbox", { name: "Find in terminal" })).toHaveCount(0)
     await page.keyboard.press("Control+u")
   })
+
+  await step("i leaves a maximized canvas and puts focus in the composer", async () => {
+    const panel = page.getByRole("complementary", { name: "Canvas" })
+    await panel.getByRole("button", { name: /^Maximize canvas/ }).click()
+    await expect(page.locator("[data-dock-maximized]")).toHaveCount(1)
+    await expect(page.locator("#main")).toHaveAttribute("inert", "")
+    // Focus stays in the canvas strip, outside any field, so i is a bare key.
+    const activeTab = panel.locator('button[aria-current="true"]').first()
+    await activeTab.focus()
+    await page.keyboard.press("i")
+    await expect(input).toBeFocused()
+    await expect(page.locator("[data-dock-maximized]")).toHaveCount(0)
+    await expect(page.locator("#main")).not.toHaveAttribute("inert", "")
+    await expect(input).toHaveValue("")
+  })
 }

@@ -14,8 +14,8 @@
  * focused, gg/G ask it to go to the top or bottom instead; a control in the
  * dock keeps its own Home and End.
  */
+import { focusChatComposer } from '@/lib/focus/chat-input'
 import { enterRegion, visibleRegions } from '@/lib/focus-regions'
-import { useLayoutStore } from '@/stores/useLayoutStore'
 
 import { activeArea } from './vim-area'
 import { VIM_SCROLL_LINES } from './scroll-step'
@@ -42,24 +42,15 @@ export function pressIntoArea(key: VimMotionKey): boolean {
 
 /** Put focus in the composer so the next keys are words. */
 export function focusComposer(): void {
-  // Same as the Focus the message input chord: a maximized canvas would
-  // cover the field focus is moving to.
-  useLayoutStore.getState().setDockMaximized(false)
-  if (typeof window !== 'undefined') window.dispatchEvent(new CustomEvent('focus-chat-input'))
+  focusChatComposer()
 }
 
-/** Move focus out of the composer to the transcript, leaving its draft in place. */
+/** Move focus out of the composer to another visible area, leaving its draft in place. */
 export function leaveComposer(): boolean {
   if (typeof document === 'undefined') return false
-  const transcript = visibleRegions().find((region) => region.getAttribute('data-focus-region') === 'transcript')
-  if (transcript) {
-    enterRegion(transcript)
-    if (document.activeElement === transcript || transcript.contains(document.activeElement)) return true
-  }
-  const active = document.activeElement
-  if (active instanceof HTMLElement && active !== document.body) {
-    active.blur()
-    return document.activeElement !== active
-  }
-  return false
+  const regions = visibleRegions().filter((region) => region.getAttribute('data-focus-region') !== 'composer')
+  const target = regions.find((region) => region.getAttribute('data-focus-region') === 'transcript') ?? regions[0]
+  if (!target) return false
+  enterRegion(target)
+  return document.activeElement === target || target.contains(document.activeElement)
 }
