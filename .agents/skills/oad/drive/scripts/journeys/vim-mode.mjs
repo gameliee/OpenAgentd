@@ -189,13 +189,13 @@ export default async function vimMode({ page, expect, step, open, phone, sandbox
   })
 
   await step("a prefix opens the next-keys strip, Backspace goes up a level and Esc ends it", async () => {
-    const gKeys = ["g", "t", "T", "1", "2", "3", "4", "5", "6", "7", "8", "9"]
+    const gKeys = ["g", "t", "T", "1", "2", "3", "4", "5", "6", "7", "8", "9", "i"]
     // From the bottom the first g g reveals the window's earlier turns and
     // holds the view, so a second g g reaches the very first turn.
     await goFirst()
     await page.keyboard.press("g")
     await expect(nextKeys).toBeVisible()
-    await expect.poll(stripRows).toEqual(["g", "t", "T", "1", "2", "3", "4", "5", "6", "7", "8", "9", "i"])
+    await expect.poll(stripRows).toEqual(gKeys)
     await expect(nextKeys.getByText("Go to the first item", { exact: true })).toBeVisible()
     await expect(nextKeys.getByText("Write a message from anywhere", { exact: true })).toBeVisible()
     await page.keyboard.press("Escape")
@@ -213,7 +213,7 @@ export default async function vimMode({ page, expect, step, open, phone, sandbox
     await shot("leader-strip")
     // A group key opens its next level; Backspace goes back up to the top.
     await page.keyboard.press("g")
-    await expect.poll(stripRows).toEqual(["g", "t", "T", "1", "2", "3", "4", "5", "6", "7", "8", "9", "i"])
+    await expect.poll(stripRows).toEqual(gKeys)
     await expect(nextKeys.getByText("Go to the first item", { exact: true })).toBeVisible()
     await page.keyboard.press("Backspace")
     await expect.poll(stripRows).toEqual(topRows)
@@ -356,7 +356,7 @@ export default async function vimMode({ page, expect, step, open, phone, sandbox
     await expect(input).not.toBeFocused()
     await page.keyboard.press("g")
     await expect(nextKeys).toBeVisible()
-    await expect.poll(stripRows).toEqual(["g", "i"])
+    await expect.poll(stripRows).toEqual(["g", "t", "T", "1", "2", "3", "4", "5", "6", "7", "8", "9", "i"])
     await page.keyboard.press("i")
     await expect(input).toBeFocused()
     await expect(nextKeys).toHaveCount(0)
