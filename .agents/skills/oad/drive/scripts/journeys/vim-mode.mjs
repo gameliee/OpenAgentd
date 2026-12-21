@@ -3,16 +3,10 @@
 // i strip, i putting focus in the composer, j/k/gg/G reading the transcript,
 // the next-keys strip opening on a prefix (leader, g, w), opening a group
 // key's level, Backspace going up and Esc ending it, Space leading off
-// controls while a focused button keeps Space, and the sheet's Vim mode group
-// built from the one key table. A phone never shows the switch.
-  })
-
-// Vim mode: the switch in Settings → Keyboard shortcuts (desktop only), bare
-// keys that never type and show the quiet i strip, i putting focus in the
-// composer, j/k/gg/G reading the transcript, Space leading off controls while
-// a focused button keeps Space, the sheet's Vim mode group built from the one
-// key table, and the same table in the sidebar, file and diff viewers, canvas
-// tab strip, preview page and terminal. A phone never shows the switch.
+// controls while a focused button keeps Space, the sheet's Vim mode group
+// built from the one key table, and the same table in the sidebar, file and
+// diff viewers, canvas tab strip, preview page and terminal. A phone never
+// shows the switch.
 // Feature notes: ../../features/vim-mode.md
 import { execFileSync } from "node:child_process"
 import { mkdirSync, writeFileSync } from "node:fs"
