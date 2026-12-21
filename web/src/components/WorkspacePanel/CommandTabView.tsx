@@ -114,7 +114,7 @@ export function CommandTabView({ sessionId, number, title, workspace, active }: 
           followRef.current = el.scrollHeight - el.scrollTop - el.clientHeight <= FOLLOW_SLACK
         }}
         tabIndex={-1}
-        data-scroll-capture="true"
+        data-scroll-view=""
         onKeyDown={handleViewerScrollKey}
         className="h-full scroll-y px-3 py-2.5 font-mono text-xs leading-relaxed whitespace-pre-wrap break-words text-(--color-text-2) selectable-text"
       >

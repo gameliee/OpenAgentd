@@ -131,7 +131,7 @@ describe('Vim mode in the diff viewer', () => {
       </div>,
     )
     await waitFor(() => expect(container.textContent).toContain('new'))
-    const scroller = container.querySelector<HTMLElement>('[data-scroll-capture]')!
+    const scroller = container.querySelector<HTMLElement>('[data-scroll-view]')!
     layOut(scroller)
     scroller.focus()
 

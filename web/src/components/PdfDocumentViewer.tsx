@@ -147,7 +147,7 @@ export function PdfDocumentViewer({ src, className }: PdfDocumentViewerProps) {
         className="flex h-full w-full flex-col items-center gap-3 overflow-x-hidden overflow-y-auto overscroll-contain p-3"
         style={{ touchAction: 'pan-y' }}
         tabIndex={-1}
-        data-scroll-capture="true"
+        data-scroll-view=""
         onKeyDown={handleViewerScrollKey}
       >
         {Array.from({ length: pageCount }, (_, index) => {

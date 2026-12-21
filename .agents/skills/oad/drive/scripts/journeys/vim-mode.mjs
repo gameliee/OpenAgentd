@@ -339,7 +339,7 @@ export default async function vimMode({ page, expect, step, open, phone, sandbox
     await page.getByRole("menu").getByRole("menuitem", { name: "Open diff in tab" }).click()
     const tab = page.getByRole("complementary", { name: "Canvas" })
     await expect(tab.getByRole("button", { name: "Find in diff" })).toBeVisible()
-    const diffScroller = tab.locator('[data-scroll-capture="true"]').first()
+    const diffScroller = tab.locator('[data-scroll-view]').first()
     await diffScroller.focus()
     await expect(diffScroller).toBeFocused()
     const diffTop = () => diffScroller.evaluate((el) => el.scrollTop)

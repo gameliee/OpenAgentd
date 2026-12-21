@@ -101,8 +101,10 @@ Turned on in Settings → Keyboard shortcuts; a phone never shows the switch.
 - Sidebar: workspace header buttons are `Open workspace demo` (its
   `aria-description` is `Expanded` or `Collapsed`), `Collapse workspace demo` /
   `Expand workspace demo`; focused session rows carry `data-sidebar-session`.
-- Viewers and the dock's scrolling views: the scroll container carries
-  `data-scroll-capture="true"`; read its `scrollTop`.
+- Viewers and the dock's scrolling views: the file preview scroll container
+  carries `data-scroll-capture="true"`; the diff tab, the dock's other
+  scrolling views and the PDF page list carry `data-scroll-view=""`; read
+  the scroller's `scrollTop`.
 - Canvas tab strip: the active tab is the canvas's `button[aria-current="true"]`.
 - Preview page: `iframe[title="Preview page of <file>"]`; focus the body for
   j/k, a page field for keeping keys, a page element with its own key handler

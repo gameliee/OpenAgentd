@@ -109,7 +109,7 @@ export function DiffTabView({ workspace, path, onOpenFile }: DiffTabViewProps) {
         }
       />
       {/* Focusable, so ⌘F reaches the diff's Find bar after a click in it. */}
-      <div ref={scrollRef} tabIndex={-1} data-scroll-capture="true" onKeyDown={handleViewerScrollKey} className="min-h-0 flex-1 overflow-x-hidden overflow-y-auto touch-pan-y outline-none">
+      <div ref={scrollRef} tabIndex={-1} data-scroll-view="" onKeyDown={handleViewerScrollKey} className="min-h-0 flex-1 overflow-x-hidden overflow-y-auto touch-pan-y outline-none">
         {diff.isLoading ? (
           <DiffSkeleton />
         ) : diff.isError ? (

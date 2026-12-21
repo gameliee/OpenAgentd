@@ -5,13 +5,16 @@
  * with Vim mode off.
  */
 import { afterEach, beforeEach, describe, expect, it, mock } from 'bun:test'
-import type { ReactNode } from 'react'
+import type { ReactNode, RefObject } from 'react'
 import { act, cleanup, render, waitFor } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import type { InfiniteData, UseInfiniteQueryResult, UseQueryResult } from '@tanstack/react-query'
 
 mock.module('lucide-react', () => new Proxy({}, { get: () => () => null }))
 
+import { useSessionBootstrap } from '@/components/AgentChatView/useSessionBootstrap'
+import type { InputComposerHandle } from '@/components/InputComposer'
+import { composerRef } from '@/__tests__/helpers/chatview/composer-handle'
 import { AttachmentTabView } from '@/components/WorkspacePanel/AttachmentTabView'
 import { ChangesTabView } from '@/components/WorkspacePanel/ChangesTabView'
 import { CommandTabView } from '@/components/WorkspacePanel/CommandTabView'
@@ -79,8 +82,30 @@ async function expectScrolls(scroller: HTMLElement) {
   expect(scroller.scrollTop).toBe(0)
 }
 
-const scroller = (container: HTMLElement) => container.querySelector<HTMLElement>('[data-scroll-capture]')!
+const scroller = (container: HTMLElement) => container.querySelector<HTMLElement>('[data-scroll-view]')!
 const client = () => new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: Infinity }, mutations: { retry: false } } })
+
+function TypeToFocus({ inputRef }: { inputRef: RefObject<InputComposerHandle | null> }) {
+  useSessionBootstrap({
+    workspace: '/repo/app',
+    agentWorkspace: '/repo/app',
+    hasWorkspace: true,
+    isSessionLoading: false,
+    isMobile: false,
+    paletteOpen: false,
+    sessionTitle: null,
+    isAgentWorking: false,
+    inputRef,
+    navigate: (() => {}) as never,
+    connectStream: () => new AbortController(),
+    loadAgentStatus: async () => {},
+    loadSession: async () => {},
+    catchUpLiveTurn: async () => 'reload',
+    beginResolvedSession: () => {},
+    consumeResolvedSessionReady: () => false,
+  })
+  return null
+}
 
 const PLAN: SessionPlan = {
   content: `# Ship it\n\n${Array.from({ length: 30 }, (_, i) => `${i + 1}. Step ${i + 1}`).join('\n')}`,
@@ -234,5 +259,26 @@ describe('Vim mode in the dock’s other scrolling views', () => {
     const event = await press(el, 'ArrowDown')
     expect(event.defaultPrevented).toBe(false)
     expect(el.scrollTop).toBe(100)
+  })
+
+  it('sends a letter typed with focus in a dock view to the composer with Vim mode off', async () => {
+    dispose?.()
+    dispose = null
+    useDisplayPrefsStore.setState({ vimMode: false })
+    const insertText = mock((_text: unknown) => {})
+    const queryClient = client()
+    queryClient.setQueryData(queryKeys.goal('s-1'), { goal: null })
+    const { container } = renderInDock(
+      <QueryClientProvider client={queryClient}>
+        <PlanTabView plan={PLAN} sessionId="s-1" workspace="/w" />
+        <TypeToFocus inputRef={composerRef({ insertText })} />
+      </QueryClientProvider>,
+    )
+    await waitFor(() => expect(scroller(container)).not.toBeNull())
+    const el = scroller(container)
+    layOut(el)
+    el.focus()
+    await press(el, 'h')
+    expect(insertText).toHaveBeenCalledWith('h')
   })
 })

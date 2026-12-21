@@ -561,7 +561,7 @@ export function PlanTabView({ plan, sessionId, onOpenFile, onOpenPreview, worksp
         <div
           className="min-h-0 flex-1 overflow-x-hidden overflow-y-auto overscroll-contain touch-pan-y"
           tabIndex={-1}
-          data-scroll-capture="true"
+          data-scroll-view=""
           onKeyDown={handleViewerScrollKey}
         >
           <PlanRevisionChanges
@@ -576,7 +576,7 @@ export function PlanTabView({ plan, sessionId, onOpenFile, onOpenPreview, worksp
           ref={rememberScroll}
           className="min-h-0 flex-1 overflow-x-hidden overflow-y-auto overscroll-contain touch-pan-y"
           tabIndex={-1}
-          data-scroll-capture="true"
+          data-scroll-view=""
           onKeyDown={handleViewerScrollKey}
         >
           {/* `oa-reading` (index.css): a maximized dock widens tables, code

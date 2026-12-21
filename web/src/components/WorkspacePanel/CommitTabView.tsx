@@ -89,7 +89,7 @@ export function CommitTabView({ workspace, commit }: CommitTabViewProps) {
       ref={scrollRef}
       className="h-full min-h-0 overflow-x-hidden overflow-y-auto touch-pan-y"
       tabIndex={-1}
-      data-scroll-capture="true"
+      data-scroll-view=""
       onKeyDown={handleViewerScrollKey}
     >
       <header className="border-b border-(--color-border-subtle) bg-(--bg-page) px-3 py-2.5">

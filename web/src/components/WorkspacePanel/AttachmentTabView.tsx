@@ -32,7 +32,7 @@ function ImageView({ item }: { item: FileLightboxItem }) {
     <div
       className="flex h-full items-center justify-center overflow-auto p-4"
       tabIndex={-1}
-      data-scroll-capture="true"
+      data-scroll-view=""
       onKeyDown={handleViewerScrollKey}
     >
       <img key={attempt} src={item.src} alt={item.name} decoding="async" onError={() => setError(true)} className="max-h-full max-w-full rounded-control object-contain" />
@@ -56,7 +56,7 @@ function TextView({ item }: { item: FileLightboxItem }) {
       ref={scrollRef}
       className="selectable-text h-full overflow-x-hidden overflow-y-auto whitespace-pre-wrap break-words p-4 font-mono text-xs leading-relaxed text-(--color-text) [overflow-wrap:anywhere]"
       tabIndex={-1}
-      data-scroll-capture="true"
+      data-scroll-view=""
       onKeyDown={handleViewerScrollKey}
     >
       {fileContents.text}

@@ -329,7 +329,7 @@ export function ResultTabView({ sessionId, plan = null, onOpenPlan, changedFiles
           data-result-body=""
           className={cn(fadeIn && 'oa-stage-fade', 'min-h-0 flex-1 overflow-x-hidden overflow-y-auto overscroll-contain touch-pan-y')}
           tabIndex={-1}
-          data-scroll-capture="true"
+          data-scroll-view=""
           onKeyDown={handleViewerScrollKey}
         >
           <div className="mx-auto max-w-xl px-4 py-4 pb-safe">

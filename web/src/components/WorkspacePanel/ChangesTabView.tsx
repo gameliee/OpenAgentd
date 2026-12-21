@@ -87,7 +87,7 @@ export function ChangesTabView({
         // whole list sideways.
         className="min-h-0 flex-1 overflow-x-hidden overflow-y-auto touch-pan-y"
         tabIndex={-1}
-        data-scroll-capture="true"
+        data-scroll-view=""
         onKeyDown={handleViewerScrollKey}
       >
         <GitReviewSubPanel
