@@ -9,6 +9,7 @@
 import { afterEach, beforeEach, describe, expect, it, mock } from 'bun:test'
 import { renderWithQueryAct } from '@/__tests__/helpers/comp-nz/render'
 import { iconStubs } from '@/__tests__/helpers/comp-nz/icons'
+import { fakeMatchMedia } from '@/__tests__/helpers/comp-nz/module-stubs'
 import { gitDiffResponse } from '../../git-diff-mock'
 import { act, cleanup, fireEvent, screen, waitFor } from '@testing-library/react'
 import { useGitPanelStore } from '@/stores/useGitPanelStore'
@@ -381,6 +382,29 @@ describe('dock tab keys', () => {
     expect(end.defaultPrevented).toBe(false)
     expect(isActive('Terminal 2')).toBe(true)
     expect(document.activeElement).toBe(second)
+  })
+
+  it('leaves Home and End native in the tab strip in a phone layout even when Vim mode is stored on', async () => {
+    const realMatchMedia = window.matchMedia
+    window.matchMedia = fakeMatchMedia((query) => query === '(pointer: fine)' || query.includes('max-width'))
+    try {
+      await renderDock()
+      useDisplayPrefsStore.setState({ vimMode: true })
+      await pick('Terminal 2')
+      const second = tab('Terminal 2')
+      act(() => second.focus())
+      const home = await pressKey('Home', second)
+      expect(home.defaultPrevented).toBe(false)
+      expect(isActive('Terminal 2')).toBe(true)
+      expect(document.activeElement).toBe(second)
+      const end = await pressKey('End', second)
+      expect(end.defaultPrevented).toBe(false)
+      expect(isActive('Terminal 2')).toBe(true)
+      expect(document.activeElement).toBe(second)
+    } finally {
+      window.matchMedia = realMatchMedia
+      useDisplayPrefsStore.setState({ vimMode: false })
+    }
   })
 
   it('keeps g g and G on a one-tab strip', async () => {
