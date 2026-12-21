@@ -29,6 +29,18 @@ import { useShortcutLabel } from '@/lib/keyboard/hooks'
 import { APP_EVENTS, dispatchAppEvent } from '@/lib/app-events'
 import { openNextNeedsYou } from '@/lib/desktop-commands'
 import { THEME_OPTIONS } from '@/components/theme-options'
+import { reloadWindow } from '@/lib/page/reload'
+
+/** The palette's Reload window command: desktop only, since browsers keep their own reload. */
+export function reloadWindowCommand(): Command {
+  return {
+    id: 'reload-window',
+    group: 'View',
+    label: 'Reload window',
+    description: 'Reload the app UI (the server and running turns are unaffected)',
+    action: reloadWindow,
+  }
+}
 
 /** The session's Goal tab as the palette needs it: given whenever it can open. */
 export interface UseAgentCommandsGoal {
@@ -226,8 +238,7 @@ export function useAgentCommands({
     },
     // Desktop only: the native ⌘R accelerator was dropped so a stray key
     // press cannot wipe a live turn's UI state; browsers keep their own reload.
-    ...(isTauri
-      ? [{ id: 'reload-window', group: 'View', label: 'Reload window', description: 'Reload the app UI (the server and running turns are unaffected)', action: () => window.location.reload() }]
-      : []),
+    // Vim mode's R calls the same reload behind its switch.
+    ...(isTauri ? [reloadWindowCommand()] : []),
   ], [shortcut, isTauri, isPhone, router, toggleRunPicker, toggleScheduler, handleWorkspaceFiles, handleOpenGit, handleOpenHistory, handleToggleDockMaximized, handleFindInSession, handleOpenPlan, hasPlan, planAwaitingReview, handleOpenPreview, handleOpenSideQuestions, goal, handleSidebarToggle, handleNewSession, handleOpenTerminal, openSettings, theme, setTheme, readerMode, toggleReaderMode, textSize, setTextSize])
 }

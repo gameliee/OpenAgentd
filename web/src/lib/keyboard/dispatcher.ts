@@ -59,6 +59,8 @@ export interface BareKeyGate {
   abandonPrefix: (event: KeyboardEvent) => void
   /** Consume a bare printable key outside a text field; true when the gate took it. */
   bareKey: (event: KeyboardEvent) => boolean
+  /** Escape no tile, layer, region or shortcut took: true when the gate consumed it. */
+  unusedEscape?: (event: KeyboardEvent) => boolean
 }
 
 let bareKeyGate: BareKeyGate | null = null
@@ -214,7 +216,13 @@ function dispatchKey(event: KeyboardEvent): void {
     }
     // The menus open before the key: a toggle that just closed one is no matter.
     const open = stack.filter((layer) => layer.kind === 'transient')
-    if (run(app, event)) for (const layer of open) layer.close()
+    if (run(app, event)) {
+      for (const layer of open) layer.close()
+      return
+    }
+    // Infinitary's last unused Escape: every earlier Escape job above had its
+    // turn, so the mode may move focus out of the composer with the draft kept.
+    if (gate?.unusedEscape?.(event)) event.preventDefault()
     return
   }
 

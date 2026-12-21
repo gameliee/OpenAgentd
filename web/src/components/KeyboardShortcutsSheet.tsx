@@ -94,7 +94,7 @@ export function KeyboardShortcutsSheet() {
                   <div key={entry.label} className={COMPACT_ROW}>
                     <span className={cn('min-w-0 flex-1', TEXT.label)}>{entry.label}</span>
                     <span className="flex shrink-0 items-center gap-1">
-                      {entry.keys.map((key) => <Kbd key={key}>{key}</Kbd>)}
+                      {entry.keys.map((key, index) => <Kbd key={`${key}-${index}`}>{key}</Kbd>)}
                     </span>
                   </div>
                 ))}

@@ -77,6 +77,7 @@ import { ProviderSetupNotice } from './ProviderSetupNotice'
 import { useKeyProblem } from './useKeyProblem'
 import { MissingFolderBanner, useFolderMissing } from './MissingFolderBanner'
 import { takeQuietOpen } from '@/lib/quiet-open'
+import { useVimFindTarget } from '@/lib/keyboard/vim-find-target'
 import { retryLatestPrompt } from './retryPrompt'
 import { useDragDrop } from './useDragDrop'
 import { useOverlayState } from './useOverlayState'
@@ -353,6 +354,7 @@ export function AgentChatView({ sessionId, workspace = null, sessionLoading = fa
   // switch closes it.
   const [findOpen, setFindOpen] = useState(false)
   const handleFindInSession = useCallback(() => setFindOpen(true), [])
+  useVimFindTarget('transcript', 'transcript', handleFindInSession, Boolean(sessionIdState) && !isMobile)
   const closeFind = useCallback(() => {
     setFindOpen(false)
     returnFocusToComposer()

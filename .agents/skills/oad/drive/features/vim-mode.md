@@ -5,10 +5,15 @@ bare printable keys never type: they run from one key table, or do nothing and
 show a quiet strip that names i for writing. j k h l and gg G are the arrow,
 Home and End keys pressed into the area in front, H and L step to the previous
 and next session, gt and gT step to the previous and next canvas tab, g1 to g9
-pick the canvas tab at that position (g9 the last), r reloads the preview page
-of the canvas tab in front, and the leader (Space by default, or the recorded
-leader key) opens a quiet next-keys strip at the bottom of the window.
-Turned on in Settings → Keyboard shortcuts; a phone never shows the switch.
+pick the canvas tab at that position (g9 the last), / opens find there with n
+and N stepping its matches, i and g i put the cursor in the composer, : opens
+the command palette, ? the keyboard shortcuts sheet, r reloads the preview
+page of the canvas tab in front and R the window, and the leader (Space by
+default, or the recorded leader key) opens a quiet next-keys strip at the
+bottom of the window. Esc closes an open menu, stops a running turn on a
+double press and closes the top layer first; the last unused Esc moves focus
+out of the composer with the draft kept. Turned on in Settings → Keyboard
+shortcuts; a phone never shows the switch.
 
 ## Sub-features
 
@@ -23,8 +28,28 @@ Turned on in Settings → Keyboard shortcuts; a phone never shows the switch.
   touched, keys during IME composition are left alone, and a focused widget's
   own handler runs first. Text fields, the terminal and the preview page's own
   inputs keep every key.
-- **Writing with i:** i moves focus into the composer and dismisses the strip;
-  a real field then types as usual.
+- **Writing with i and g i:** i moves focus into the composer and dismisses
+  the strip; g i does the same from the g level. Both restore a maximized
+  canvas, as the Focus the message input chord does, and a real field then
+  types as usual.
+- **Finding with /, n and N:** / opens the find bar of the area in front: the
+  transcript's find bar, the viewer find for a file or diff in the dock, or
+  the terminal's find bar when focus is in the terminal's dock area outside
+  the shell input (the terminal shell keeps every key). An area with no find,
+  such as the sidebar or a preview tab, opens nothing. n and N step the open
+  find bar of the area in front to the next and previous match by pressing the
+  same Next match and Previous match buttons as Enter and Shift+Enter; a
+  focused find field keeps typing, so move focus out of the field to step.
+- **Opening overlays with : and ?:** : opens the command palette and ?
+  opens the keyboard shortcuts sheet through the same overlay state actions
+  as their chords; the sheet's Vim keybindings group lists every table entry,
+  including the new keys.
+- **Leaving the composer with Esc:** Infinitary's last unused Escape. An open
+  suggestion menu closes first, a running turn arms and stops on the double
+  press, and the top layer closes, keeping focus and the draft in the
+  composer. Only when none of those took the Escape does it move focus out of
+  the composer to the transcript, with the draft text still in the field. With
+  Vim mode off, Esc behaves exactly as before.
 - **Moving with j k h l gg G:** each motion key presses the matching arrow,
   Home or End key into the focused `data-focus-region` (else the transcript).
   In the sidebar j and k walk visible rows, h climbs from a session to its
@@ -61,8 +86,15 @@ Turned on in Settings → Keyboard shortcuts; a phone never shows the switch.
   through the preview's own reload command; the page forwards bare keys it
   left unhandled while the mode is on, and the host replays them on the frame
   through the key gate, so j and k scroll the page three lines, g g goes to its
-  top and G to its bottom, and a page that handles its own key keeps it. Fields
-  in the page keep their keys, and a focused control keeps Space.
+  top and G to its bottom, r reloads it, and a page that handles its own key
+  keeps it. Fields in the page keep their keys, and a focused control keeps
+  Space.
+- **Reloading the window with R:** capital R (Shift+R) does what the palette's
+  Reload window does: the app's UI reloads while the server and any running
+  turn keep going. It brings back a reload key the desktop app dropped on
+  purpose so a stray press could not wipe a live turn's UI state, so it exists
+  only behind the switch; Cmd or Ctrl+R stay the browser's own reload and are
+  never swallowed.
 - **Prefixes without a timeout:** g, w and the leader open a pending
   wait held by a state machine. No timer ends it: Esc ends it, a matching
   second key runs its entry, and any other key ends it and acts as itself.
@@ -77,8 +109,8 @@ Turned on in Settings → Keyboard shortcuts; a phone never shows the switch.
   of the window lists the keys that may follow it, read from the key table so
   a key another part adds appears with no second edit and a key the app does
   not have is never listed. The leader opens the top level (every key the
-  mode has); a group key such as g or w opens its next level (g g, g t, g T,
-  g 1–g 9; w h, w l and w w move between areas); Esc ends the wait
+  mode has); a group key such as g or w opens its next level (g g, g i, g t,
+  g T, g 1–g 9; w h, w l and w w move between areas); Esc ends the wait
   from any level; Backspace goes up one level and closes it at the top; a key the strip does not list ends it and
   acts as itself. The strip takes no pointer and no focus, has no timer, and is
   absent whenever no prefix waits.
@@ -101,10 +133,14 @@ Turned on in Settings → Keyboard shortcuts; a phone never shows the switch.
 - **Desktop:** Settings → Keyboard shortcuts, turn on Vim mode, close Settings,
   then press j, k, h, l, g g or G with the cursor over the transcript, the
   sidebar, a viewer, a tab strip or a preview page; H and L step sessions,
-  gt and gT step canvas tabs and g1 to g9 pick one; r reloads the preview; i
-  starts a message; w then h moves to the previous area and w then l or w to
-  the next; the leader (Space by default) opens the next-keys strip,
-  where g and w open their levels, Backspace goes back and Esc closes it.
+  gt and gT step canvas tabs and g1 to g9 pick one; / finds in the area in
+  front and n and N step matches; r reloads the preview and R the window; i or
+  g i starts a message; : opens the command palette and ? the shortcuts sheet;
+  Esc closes a menu, stops a run on a double press or closes the top layer
+  first, and otherwise leaves the composer with the draft kept; w then h
+  moves to the previous area and w then l or w to the next; the leader
+  (Space by default) opens the next-keys strip, where g and w open their
+  levels, Backspace goes back and Esc closes it.
 - **Menu:** the Keyboard Shortcuts sheet (⌘/) names the mode's keys while it
   is on.
 - **Phone:** the switch is not shown; a phone keeps typing.
@@ -139,7 +175,20 @@ Turned on in Settings → Keyboard shortcuts; a phone never shows the switch.
   for keeping the page's key.
 - Terminal: the textbox "Terminal input"; F6 leaves the dock area for the next area (the sidebar) and Shift+F6 returns to the terminal.
 - The swallowed-key strip is the text “Press i to write”.
-- The composer is the textbox "Message input".
+- The composer is the textbox "Message input". With it focused, typing a
+  draft and pressing Escape moves focus to the transcript while the field
+  keeps the draft.
+- Find bars: `find in session` is the searchbox "Find in session", the viewer's
+  is "Find in file" or "Find in diff", and the terminal's is "Find in
+  terminal"; their `role="status"` count reads "1 of 3". The terminal find bar
+  opens from `/` when a dock tab strip button (not the shell input) has focus.
+- The command palette is the dialog "Command palette"; the shortcuts sheet is
+  the dialog "Keyboard shortcuts", whose Vim keybindings section lists the new
+  keys including "Find in the area in front", "Next match", "Previous match",
+  "Write a message from anywhere" and "Reload the window".
+- R reloads the page: set a `window.__vimMarker` value, press `Shift+R` with
+  no field focused and wait for `load`; the marker is gone and the transcript
+  loads again.
 
 ## Gotchas
 
@@ -148,9 +197,21 @@ Turned on in Settings → Keyboard shortcuts; a phone never shows the switch.
   and swallowed with the write strip instead of typing.
 - Modifier chords (Cmd, Ctrl, Alt) are never touched; the mode only owns bare
   keys.
-- A press in a field, the terminal or an input inside a dialog keeps typing behavior; other keys while a dialog is open do not move the app behind it. A focused control in the dock keeps its own Home and End instead of scrolling the preview page.
-- Ctrl+d, Ctrl+u and z are not bound: PageUp and PageDown stay native and no area draws a cursor line.
-- H and L put focus back in the area they were pressed from (the transcript when focus was on the page), so repeated H or L keep stepping without a click; a session opened by a click or Enter still starts in the composer as before.
+- A press in a field, the terminal's shell input or an input inside a dialog
+  keeps typing behavior; other keys while a dialog is open do not move the app
+  behind it. A focused control in the dock keeps its own Home and End instead
+  of scrolling the preview page. The terminal's find bar opens only where the
+  dock area, not the shell input, holds focus; /, n and N in the shell still go
+  to the shell.
+- Ctrl+d, Ctrl+u and z are not bound: PageUp and PageDown stay native and no
+  area draws a cursor line.
+- H and L put focus back in the area they were pressed from (the transcript
+  when focus was on the page), so repeated H or L keep stepping without a
+  click; a session opened by a click or Enter still starts in the composer as
+  before.
+- A focused find field keeps typing, so n and N step matches only after focus
+  moves out of the field into the area (click the transcript or viewer, or
+  focus its scroll container).
 - The preview page's own handler on a key runs first; the mode only forwards
   keys the page left alone, and never from a field in the page (shadow DOM
   fields included).

@@ -19,13 +19,16 @@
  * sheet or keyboard settings, or with the gate once a device turns the mode
  * on, so they stay out of startup code.
  */
+import { reloadWindow } from '@/lib/page/reload'
 import { useDisplayPrefsStore } from '@/stores/useDisplayPrefsStore'
 import { cycleRegion } from '@/lib/focus-regions'
+import { useUIStore } from '@/stores/useUIStore'
 
 import type { KeyChord } from './chord'
+import { openVimFind, stepVimFind } from './vim-find'
 import { showVimWriteHint, hideVimWriteHint } from './vim-hint'
 import { vimCanvasTabActions } from './vim-canvas-tabs'
-import { focusComposer, pressIntoArea, type VimMotionKey } from './vim-motion'
+import { focusComposer, leaveComposer, pressIntoArea, type VimMotionKey } from './vim-motion'
 import { vimSessionActions } from './vim-sessions'
 import {
   backVimPrefix,
@@ -39,7 +42,7 @@ import {
 } from './vim-prefix'
 import { vimPreviewTarget } from './vim-preview'
 
-export type VimKeyGroup = 'Moving' | 'Reading' | 'Writing'
+export type VimKeyGroup = 'Moving' | 'Reading' | 'Writing' | 'App'
 
 export interface VimKeyEntry {
   id: string
@@ -119,6 +122,27 @@ function reloadPreview(): void {
   vimPreviewTarget()?.reload()
 }
 
+function findInFront(): void {
+  openVimFind()
+}
+
+function findNext(): void {
+  stepVimFind(1)
+}
+
+function findPrevious(): void {
+  stepVimFind(-1)
+}
+
+function openCommandPalette(): void {
+  // Same overlay action the command palette chord's handleTogglePalette ends in.
+  useUIStore.getState().togglePalette()
+}
+
+function openShortcutsSheet(): void {
+  useUIStore.getState().toggleShortcutsHelp()
+}
+
 function startPrefix(first: string): (event: KeyboardEvent) => void {
   return () => { beginVimPrefix(first) }
 }
@@ -151,8 +175,15 @@ export const VIM_KEY_TABLE: readonly VimKeyEntry[] = [
   { id: 'area-next', label: 'Move to the next area', group: 'Moving', keys: ['w', 'l'], handler: moveArea(1) },
   { id: 'area-cycle', label: 'Cycle to the next area', group: 'Moving', keys: ['w', 'w'], handler: moveArea(1) },
   { id: 'leader', label: 'Leader key', group: 'Moving', get keys() { return [vimLeaderKey()] }, handler: startLeaderPrefix },
+  { id: 'find', label: 'Find in the area in front', group: 'Reading', keys: ['/'], handler: findInFront },
+  { id: 'find-next', label: 'Next match', group: 'Reading', keys: ['n'], handler: findNext },
+  { id: 'find-previous', label: 'Previous match', group: 'Reading', keys: ['N'], handler: findPrevious },
   { id: 'reload-preview', label: 'Reload the preview page', group: 'Reading', keys: ['r'], handler: reloadPreview },
+  { id: 'reload-window', label: 'Reload the window', group: 'Reading', keys: ['R'], handler: reloadWindow },
+  { id: 'command-palette', label: 'Command palette', group: 'App', keys: [':'], handler: openCommandPalette },
+  { id: 'shortcuts', label: 'Keyboard shortcuts', group: 'App', keys: ['?'], handler: openShortcutsSheet },
   { id: 'write', label: 'Write a message', group: 'Writing', keys: ['i'], handler: focusComposer },
+  { id: 'write-from-anywhere', label: 'Write a message from anywhere', group: 'Writing', keys: ['g', 'i'], handler: focusComposer },
 ]
 
 /**
@@ -316,5 +347,13 @@ export const vimKeyGate = {
     if (entry) entry.handler(event)
     else showVimWriteHint()
     return true
+  },
+
+  /** Escape no tile, layer, region or shortcut took: Infinitary's last unused Escape leaves the composer. */
+  unusedEscape(event: KeyboardEvent): boolean {
+    if (event.key !== 'Escape' || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return false
+    const target = event.target
+    if (!(target instanceof Element) || target.closest('[data-focus-region="composer"]') === null) return false
+    return leaveComposer()
   },
 }

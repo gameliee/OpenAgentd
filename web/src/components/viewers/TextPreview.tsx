@@ -26,6 +26,7 @@ import { LineWindow } from './LineWindow'
 import type { LineWindowHandle } from './LineWindow'
 import { findShortcut, ViewerFind } from './ViewerFind'
 import { handleViewerScrollKey } from './viewerScrollKeys'
+import { useVimFindTarget } from '@/lib/keyboard/vim-find-target'
 import { shownText } from './file-text-state'
 import { useFileText } from './useFileText'
 import type { WorkspaceFileInfo } from '@/api/types'
@@ -299,6 +300,7 @@ export function TextPreview({
   const highlightedLines = asyncLines && asyncLines.content === source ? asyncLines.lines : syncLines
   // Find searches the plain text of every line, drawn or not.
   const findTexts = useMemo(() => (source === null ? [] : source.split('\n')), [source])
+  useVimFindTarget('viewer', 'dock', () => setFindOpen(true))
 
   const resolveMediaSrc = useMemo(() => workspaceMediaResolver(workspace, file.path), [workspace, file.path])
   // Leading YAML frontmatter renders as a key/value table above the body,

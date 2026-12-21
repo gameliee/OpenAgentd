@@ -14,20 +14,14 @@
  * focused, gg/G ask it to go to the top or bottom instead; a control in the
  * dock keeps its own Home and End.
  */
+import { enterRegion, visibleRegions } from '@/lib/focus-regions'
+import { useLayoutStore } from '@/stores/useLayoutStore'
+
+import { activeArea } from './vim-area'
 import { VIM_SCROLL_LINES } from './scroll-step'
 import { vimPreviewTarget } from './vim-preview'
 
 export type VimMotionKey = 'ArrowDown' | 'ArrowUp' | 'ArrowLeft' | 'ArrowRight' | 'Home' | 'End'
-
-/** The focused area and the element a key pressed there would target. */
-export function activeArea(): { region: HTMLElement; target: Element } | null {
-  const active = document.activeElement
-  const focused = active instanceof Element ? active.closest<HTMLElement>('[data-focus-region]') : null
-  const region = focused ?? document.querySelector<HTMLElement>('[data-focus-region="transcript"]')
-  if (!region) return null
-  const target = active instanceof Element && active !== region && region.contains(active) ? active : region
-  return { region, target }
-}
 
 /** Press the mapped arrow, Home or End key into the area in front. */
 export function pressIntoArea(key: VimMotionKey): boolean {
@@ -48,5 +42,24 @@ export function pressIntoArea(key: VimMotionKey): boolean {
 
 /** Put focus in the composer so the next keys are words. */
 export function focusComposer(): void {
+  // Same as the Focus the message input chord: a maximized canvas would
+  // cover the field focus is moving to.
+  useLayoutStore.getState().setDockMaximized(false)
   if (typeof window !== 'undefined') window.dispatchEvent(new CustomEvent('focus-chat-input'))
+}
+
+/** Move focus out of the composer to the transcript, leaving its draft in place. */
+export function leaveComposer(): boolean {
+  if (typeof document === 'undefined') return false
+  const transcript = visibleRegions().find((region) => region.getAttribute('data-focus-region') === 'transcript')
+  if (transcript) {
+    enterRegion(transcript)
+    if (document.activeElement === transcript || transcript.contains(document.activeElement)) return true
+  }
+  const active = document.activeElement
+  if (active instanceof HTMLElement && active !== document.body) {
+    active.blur()
+    return document.activeElement !== active
+  }
+  return false
 }

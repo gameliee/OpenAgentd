@@ -1,0 +1,566 @@
+/**
+ * Vim mode's find, focus, overlay and reload keys, and its last unused
+ * Escape: one test per key against the real find bars, the real composer,
+ * the real overlay store and the real keyboard layers.
+ *
+ * Source: the task goal — / opens find in the area in front, n and N step
+ * its matches, i and gi put the cursor in the composer, : opens the command
+ * palette, ? opens the keyboard shortcuts sheet, r reloads the preview page,
+ * R does what the palette's Reload window does, and Esc moves focus out of
+ * the composer with the draft kept only after every earlier Esc job.
+ */
+import '@testing-library/jest-dom'
+import { afterEach, beforeEach, describe, expect, it, mock } from 'bun:test'
+import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
+import type { ComponentProps } from 'react'
+import { useState } from 'react'
+
+import { mockPlatform } from '@/__tests__/helpers/comp-am/platform'
+import type { TerminalSearch } from '@/components/Terminal/terminal-search'
+
+mock.module('@/hooks/use-mobile', () => ({ useIsMobile: () => false }))
+mockPlatform(() => ({ isTauri: false, os: 'macos', isMacOverlay: false }))
+
+const { InputComposer } = await import('@/components/InputComposer')
+const { KeyboardShortcutsSheet } = await import('@/components/KeyboardShortcutsSheet')
+const { TerminalFindBar } = await import('@/components/Terminal/TerminalFindBar')
+const { TranscriptFind } = await import('@/components/TranscriptFind')
+const { ViewerFind } = await import('@/components/viewers/ViewerFind')
+const { reloadWindowCommand } = await import('@/components/AgentChatView/useAgentCommands')
+const { _resetKeyboardForTests } = await import('@/lib/keyboard/dispatcher')
+const { pushLayer, removeLayer } = await import('@/lib/keyboard/layers')
+const { useVimFindTarget } = await import('@/lib/keyboard/vim-find-target')
+const { installVimModeBindings } = await import('@/lib/keyboard/vim-bindings')
+const { setVimPreviewTarget } = await import('@/lib/keyboard/vim-preview')
+const { reloadWindow } = await import('@/lib/page/reload')
+const { useDisplayPrefsStore } = await import('@/stores/useDisplayPrefsStore')
+const { useLayoutStore } = await import('@/stores/useLayoutStore')
+const { useUIStore } = await import('@/stores/useUIStore')
+
+let dispose: (() => void) | null = null
+let reloads = 0
+const realReload = window.location.reload
+
+function actPress(target: EventTarget, key: string, init: KeyboardEventInit = {}) {
+  let event!: KeyboardEvent
+  act(() => {
+    event = new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true, ...init })
+    target.dispatchEvent(event)
+  })
+  return event
+}
+
+function renderMode(on = true) {
+  dispose?.()
+  dispose = null
+  act(() => { useDisplayPrefsStore.getState().setVimMode(on) })
+  if (on) dispose = installVimModeBindings()
+}
+
+function focusComposerListener() {
+  const input = screen.getByLabelText('Message input')
+  let calls = 0
+  const handler = () => {
+    calls += 1
+    input.focus()
+  }
+  window.addEventListener('focus-chat-input', handler)
+  return {
+    calls: () => calls,
+    dispose: () => window.removeEventListener('focus-chat-input', handler),
+  }
+}
+
+/** The transcript region and the real find bar, registered the way AgentChatView registers it. */
+function TranscriptArea() {
+  const [open, setOpen] = useState(false)
+  useVimFindTarget('transcript', 'transcript', () => setOpen(true))
+  return (
+    <main id="main">
+      <div
+        data-focus-region="transcript"
+        data-region-self=""
+        tabIndex={-1}
+        aria-label="Transcript"
+        className="oa-chat-scroll"
+        style={{ lineHeight: '20px' }}
+      >
+        <p>The pool rotates keys.</p>
+        <p>A pinned session never rotates: the POOL waits.</p>
+        <p>Pool table.</p>
+      </div>
+      {open && <TranscriptFind onClose={() => setOpen(false)} />}
+    </main>
+  )
+}
+
+const VIEWER_TEXTS = ['alpha needle', 'beta needle', 'gamma needle']
+
+/** The dock viewer region and the real ViewerFind, registered the way TextPreview/DiffPreview register it. */
+function ViewerArea() {
+  const [open, setOpen] = useState(false)
+  useVimFindTarget('viewer', 'dock', () => setOpen(true))
+  return (
+    <div data-focus-region="dock">
+      <div data-scroll-capture="" tabIndex={-1}>
+        {VIEWER_TEXTS.map((text) => <p key={text}>{text}</p>)}
+      </div>
+      {open && (
+        <ViewerFind
+          texts={VIEWER_TEXTS}
+          root={() => null}
+          onReveal={() => {}}
+          onClose={() => setOpen(false)}
+          label="Find in file"
+        />
+      )}
+    </div>
+  )
+}
+
+type ResultListener = (event: { resultIndex: number; resultCount: number }) => void
+
+function fakeSearch() {
+  let listener: ResultListener | null = null
+  const calls: Array<{ kind: 'next' | 'prev' | 'clear'; term?: string; incremental?: boolean }> = []
+  const search: TerminalSearch = {
+    findNext: (term, options) => {
+      calls.push({ kind: 'next', term, incremental: Boolean(options?.incremental) })
+      return true
+    },
+    findPrevious: (term, options) => {
+      calls.push({ kind: 'prev', term, incremental: Boolean(options?.incremental) })
+      return true
+    },
+    clearDecorations: () => { calls.push({ kind: 'clear' }) },
+    onDidChangeResults: (cb) => {
+      listener = cb
+      return { dispose: () => { listener = null } }
+    },
+  }
+  return { search, calls, emit: (resultIndex: number, resultCount: number) => act(() => listener?.({ resultIndex, resultCount })) }
+}
+
+/** The terminal's dock area and real TerminalFindBar, registered the way TerminalView registers it. */
+function TerminalArea({ fake }: { fake: ReturnType<typeof fakeSearch> }) {
+  const [open, setOpen] = useState(false)
+  useVimFindTarget('terminal', 'dock', () => setOpen(true))
+  return (
+    <div data-focus-region="dock">
+      <div data-terminal-frame="" tabIndex={-1}>
+        terminal frame
+      </div>
+      <textarea aria-label="Terminal input" />
+      {open && <TerminalFindBar search={fake.search} theme="dark" onClose={() => setOpen(false)} />}
+    </div>
+  )
+}
+
+const FILE_REFS = [
+  { path: 'src/api.ts', name: 'api.ts', type: 'file' as const },
+  { path: 'src/index.ts', name: 'index.ts', type: 'file' as const },
+]
+
+/** The real composer inside the real #main and composer focus regions. */
+function ComposerArea(props: Partial<ComponentProps<typeof InputComposer>> = {}) {
+  return (
+    <main id="main">
+      <div data-focus-region="transcript" data-region-self="" tabIndex={-1} aria-label="Transcript">
+        Final turn
+      </div>
+      <div data-focus-region="composer">
+        <InputComposer onSubmit={() => {}} {...props} />
+      </div>
+    </main>
+  )
+}
+
+function transcriptRegion(): HTMLElement {
+  return screen.getByLabelText('Transcript')
+}
+
+beforeEach(() => {
+  _resetKeyboardForTests()
+  useDisplayPrefsStore.setState({ vimMode: false })
+  useUIStore.getState().closeAll()
+  useLayoutStore.setState({ dockMaximized: false })
+  reloads = 0
+  Object.defineProperty(window.location, 'reload', {
+    configurable: true,
+    writable: true,
+    value: () => { reloads += 1 },
+  })
+})
+
+afterEach(() => {
+  dispose?.()
+  dispose = null
+  cleanup()
+  _resetKeyboardForTests()
+  setVimPreviewTarget(null)
+  useDisplayPrefsStore.setState({ vimMode: false })
+  useUIStore.getState().closeAll()
+  useLayoutStore.setState({ dockMaximized: false })
+  Object.defineProperty(window.location, 'reload', {
+    configurable: true,
+    writable: true,
+    value: realReload,
+  })
+  document.body.innerHTML = ''
+})
+
+describe('Vim mode — / opens find in the area in front', () => {
+  it('opens the transcript find bar and focuses its field', () => {
+    render(<TranscriptArea />)
+    renderMode()
+    transcriptRegion().focus()
+    actPress(transcriptRegion(), '/')
+    const input = screen.getByRole('searchbox', { name: 'Find in session' })
+    expect(input).toBeInTheDocument()
+    expect(document.activeElement).toBe(input)
+  })
+
+  it('opens the viewer find bar for the dock viewer in front', () => {
+    const { container } = render(<ViewerArea />)
+    renderMode()
+    const viewer = container.querySelector<HTMLElement>('[data-scroll-capture]')!
+    viewer.focus()
+    actPress(viewer, '/')
+    const input = screen.getByRole('searchbox', { name: 'Find in file' })
+    expect(input).toBeInTheDocument()
+    expect(document.activeElement).toBe(input)
+  })
+
+  it('opens the terminal find bar where the terminal applies and keeps / for the shell input', () => {
+    const fake = fakeSearch()
+    const { container } = render(<TerminalArea fake={fake} />)
+    renderMode()
+    const frame = container.querySelector<HTMLElement>('[data-terminal-frame]')!
+    frame.focus()
+    actPress(frame, '/')
+    const input = screen.getByRole('searchbox', { name: 'Find in terminal' })
+    expect(input).toBeInTheDocument()
+    expect(document.activeElement).toBe(input)
+    // Close the bar, then a real terminal field keeps every key for the shell.
+    fireEvent.click(screen.getByRole('button', { name: 'Close find' }))
+    expect(screen.queryByRole('searchbox', { name: 'Find in terminal' })).toBeNull()
+    const shell = screen.getByLabelText('Terminal input')
+    shell.focus()
+    const kept = actPress(shell, '/')
+    expect(kept.defaultPrevented).toBe(false)
+    expect(screen.queryByRole('searchbox', { name: 'Find in terminal' })).toBeNull()
+  })
+
+  it('opens nothing in an area without find, such as the sidebar', () => {
+    render(
+      <>
+        <TranscriptArea />
+        <div data-focus-region="sidebar"><button type="button">Session</button></div>
+      </>,
+    )
+    renderMode()
+    const row = screen.getByRole('button', { name: 'Session' })
+    row.focus()
+    actPress(row, '/')
+    expect(screen.queryByRole('searchbox')).toBeNull()
+  })
+})
+
+describe('Vim mode — n and N step the open find bar', () => {
+  it('n moves to the next match in the transcript and in the viewer find bar', () => {
+    const first = render(<TranscriptArea />)
+    renderMode()
+    transcriptRegion().focus()
+    actPress(transcriptRegion(), '/')
+    const input = screen.getByRole('searchbox', { name: 'Find in session' })
+    fireEvent.change(input, { target: { value: 'pool' } })
+    expect(screen.getByRole('status').textContent).toBe('1 of 3')
+    // A field keeps typing n; the gate does not step while it is focused.
+    const typedInField = actPress(input, 'n')
+    expect(typedInField.defaultPrevented).toBe(false)
+    expect(screen.getByRole('status').textContent).toBe('1 of 3')
+    transcriptRegion().focus()
+    actPress(transcriptRegion(), 'n')
+    expect(screen.getByRole('status').textContent).toBe('2 of 3')
+    actPress(transcriptRegion(), 'n')
+    expect(screen.getByRole('status').textContent).toBe('3 of 3')
+    actPress(transcriptRegion(), 'n')
+    expect(screen.getByRole('status').textContent).toBe('1 of 3')
+    first.unmount()
+
+    const second = render(<ViewerArea />)
+    const viewer = second.container.querySelector<HTMLElement>('[data-scroll-capture]')!
+    viewer.focus()
+    actPress(viewer, '/')
+    const viewerInput = screen.getByRole('searchbox', { name: 'Find in file' })
+    fireEvent.change(viewerInput, { target: { value: 'needle' } })
+    expect(screen.getByRole('status').textContent).toBe('1 of 3')
+    viewer.focus()
+    actPress(viewer, 'n')
+    expect(screen.getByRole('status').textContent).toBe('2 of 3')
+  })
+
+  it('N moves to the previous match, wrapping back, in the transcript and the terminal find bar', () => {
+    const first = render(<TranscriptArea />)
+    renderMode()
+    transcriptRegion().focus()
+    actPress(transcriptRegion(), '/')
+    const input = screen.getByRole('searchbox', { name: 'Find in session' })
+    fireEvent.change(input, { target: { value: 'pool' } })
+    expect(screen.getByRole('status').textContent).toBe('1 of 3')
+    transcriptRegion().focus()
+    actPress(transcriptRegion(), 'N', { shiftKey: true })
+    expect(screen.getByRole('status').textContent).toBe('3 of 3')
+    actPress(transcriptRegion(), 'N', { shiftKey: true })
+    expect(screen.getByRole('status').textContent).toBe('2 of 3')
+    first.unmount()
+
+    const fake = fakeSearch()
+    const second = render(<TerminalArea fake={fake} />)
+    const frame = second.container.querySelector<HTMLElement>('[data-terminal-frame]')!
+    frame.focus()
+    actPress(frame, '/')
+    const terminalInput = screen.getByRole('searchbox', { name: 'Find in terminal' })
+    fireEvent.change(terminalInput, { target: { value: 'needle' } })
+    const before = fake.calls.length
+    frame.focus()
+    actPress(frame, 'N', { shiftKey: true })
+    expect(fake.calls.length).toBeGreaterThan(before)
+    expect(fake.calls.at(-1)).toMatchObject({ kind: 'prev', term: 'needle' })
+  })
+})
+
+describe('Vim mode — i and gi put the cursor in the composer', () => {
+  it('i moves focus into the real composer field and restores a maximized dock', () => {
+    render(<ComposerArea />)
+    const focus = focusComposerListener()
+    try {
+      renderMode()
+      useLayoutStore.getState().setDockMaximized(true)
+      const transcript = transcriptRegion()
+      transcript.focus()
+      actPress(transcript, 'i')
+      const input = screen.getByLabelText('Message input')
+      expect(document.activeElement).toBe(input)
+      expect(focus.calls()).toBe(1)
+      expect(useLayoutStore.getState().dockMaximized).toBe(false)
+    } finally {
+      focus.dispose()
+    }
+  })
+
+  it('gi completes the g level and moves focus into the real composer field', () => {
+    render(<ComposerArea />)
+    const focus = focusComposerListener()
+    try {
+      renderMode()
+      useLayoutStore.getState().setDockMaximized(true)
+      const transcript = transcriptRegion()
+      transcript.focus()
+      actPress(transcript, 'g')
+      expect(screen.getByRole('status', { name: 'Next keys' })).toBeInTheDocument()
+      expect(document.activeElement).not.toBe(screen.getByLabelText('Message input'))
+      actPress(transcript, 'i')
+      const input = screen.getByLabelText('Message input')
+      expect(document.activeElement).toBe(input)
+      expect(focus.calls()).toBe(1)
+      expect(useLayoutStore.getState().dockMaximized).toBe(false)
+      expect(screen.queryByRole('status', { name: 'Next keys' })).toBeNull()
+    } finally {
+      focus.dispose()
+    }
+  })
+})
+
+describe('Vim mode — overlay keys', () => {
+  it(': opens the command palette overlay state and toggles it again', () => {
+    render(<TranscriptArea />)
+    renderMode()
+    const transcript = transcriptRegion()
+    transcript.focus()
+    const opened = actPress(transcript, ':')
+    expect(opened.defaultPrevented).toBe(true)
+    expect(useUIStore.getState().uiOverlay.kind).toBe('palette')
+    actPress(transcript, ':')
+    expect(useUIStore.getState().uiOverlay.kind).toBe('none')
+  })
+
+  it('? opens the keyboard shortcuts sheet with the new Vim keys listed', async () => {
+    render(
+      <>
+        <TranscriptArea />
+        <KeyboardShortcutsSheet />
+      </>,
+    )
+    renderMode()
+    const transcript = transcriptRegion()
+    transcript.focus()
+    actPress(transcript, '?')
+    expect(useUIStore.getState().uiOverlay.kind).toBe('shortcutsHelp')
+    const sheet = await screen.findByRole('dialog', { name: 'Keyboard shortcuts' })
+    expect(sheet.textContent).toContain('Vim keybindings')
+    for (const label of [
+      'Find in the area in front',
+      'Next match',
+      'Previous match',
+      'Command palette',
+      'Keyboard shortcuts',
+      'Reload the window',
+      'Write a message',
+    ]) {
+      expect(sheet.textContent).toContain(label)
+    }
+  })
+})
+
+describe('Vim mode — reload keys', () => {
+  it('r reloads the preview target, and stays typing in fields or with the mode off', () => {
+    let previewReloads = 0
+    setVimPreviewTarget({ scrollByLines: () => {}, reload: () => { previewReloads += 1 } })
+    render(
+      <>
+        <TranscriptArea />
+        <textarea aria-label="Field" />
+      </>,
+    )
+    const transcript = transcriptRegion()
+    const field = screen.getByLabelText('Field')
+    renderMode()
+    transcript.focus()
+    const event = actPress(transcript, 'r')
+    expect(event.defaultPrevented).toBe(true)
+    expect(previewReloads).toBe(1)
+    // A field keeps r for typing.
+    const typed = actPress(field, 'r')
+    expect(typed.defaultPrevented).toBe(false)
+    expect(previewReloads).toBe(1)
+    // With the mode off a bare r does not reload the preview.
+    renderMode(false)
+    transcript.focus()
+    actPress(transcript, 'r')
+    expect(previewReloads).toBe(1)
+  })
+
+  it('R does what the palette Reload window command does, only while the mode is on outside fields and layers', () => {
+    render(
+      <>
+        <TranscriptArea />
+        <textarea aria-label="Field" />
+      </>,
+    )
+    const transcript = transcriptRegion()
+    const field = screen.getByLabelText('Field')
+    renderMode()
+    transcript.focus()
+    const event = actPress(transcript, 'R', { shiftKey: true })
+    expect(event.defaultPrevented).toBe(true)
+    expect(reloads).toBe(1)
+    // The palette's Reload window command calls the same reload action.
+    reloadWindowCommand().action()
+    expect(reloads).toBe(2)
+    reloadWindow()
+    expect(reloads).toBe(3)
+    // A field keeps capital R for typing.
+    actPress(field, 'R', { shiftKey: true })
+    expect(reloads).toBe(3)
+    // Cmd or Ctrl R stays the browser's own reload and is not swallowed.
+    const cmdR = actPress(transcript, 'R', { shiftKey: true, metaKey: true })
+    expect(cmdR.defaultPrevented).toBe(false)
+    expect(reloads).toBe(3)
+    const ctrlR = actPress(transcript, 'r', { ctrlKey: true })
+    expect(ctrlR.defaultPrevented).toBe(false)
+    expect(reloads).toBe(3)
+    // Behind a blocking layer the gate does not run R.
+    const layer = pushLayer({ kind: 'dialog', close: () => {} })
+    actPress(transcript, 'R', { shiftKey: true })
+    expect(reloads).toBe(3)
+    removeLayer(layer)
+    // With the mode off R does not reload.
+    renderMode(false)
+    transcript.focus()
+    actPress(transcript, 'R', { shiftKey: true })
+    expect(reloads).toBe(3)
+  })
+})
+
+describe('Vim mode — Esc leaves the composer only after its earlier jobs', () => {
+  it('closes an open suggestion menu first and keeps focus and the draft', async () => {
+    const user = userEvent.setup()
+    render(<ComposerArea fileRefs={FILE_REFS} />)
+    renderMode()
+    const input = screen.getByLabelText('Message input') as HTMLTextAreaElement
+    await user.click(input)
+    await user.type(input, 'draft @sr')
+    expect(screen.getByRole('listbox', { name: 'Reference workspace file' })).toBeInTheDocument()
+    await user.keyboard('{Escape}')
+    expect(screen.queryByRole('listbox', { name: 'Reference workspace file' })).toBeNull()
+    expect(document.activeElement).toBe(input)
+    expect(input.value).toBe('draft @sr')
+  })
+
+  it('arms and then stops a running turn before it can leave the composer', () => {
+    let stopped = 0
+    render(<ComposerArea isStreaming onStop={() => { stopped += 1 }} />)
+    renderMode()
+    const input = screen.getByLabelText('Message input') as HTMLTextAreaElement
+    fireEvent.change(input, { target: { value: 'in flight draft' } })
+    input.focus()
+    actPress(input, 'Escape')
+    expect(stopped).toBe(0)
+    expect(screen.getByText('esc again to stop')).toBeInTheDocument()
+    expect(document.activeElement).toBe(input)
+    expect(input.value).toBe('in flight draft')
+    actPress(input, 'Escape')
+    expect(stopped).toBe(1)
+    expect(document.activeElement).toBe(input)
+    expect(input.value).toBe('in flight draft')
+  })
+
+  it('closes the top layer first and keeps focus and the draft', () => {
+    const { rerender } = render(<ComposerArea />)
+    renderMode()
+    const input = screen.getByLabelText('Message input') as HTMLTextAreaElement
+    fireEvent.change(input, { target: { value: 'layer draft' } })
+    input.focus()
+    let closed = 0
+    const layer = pushLayer({ kind: 'transient', close: () => { closed += 1 } })
+    actPress(input, 'Escape')
+    expect(closed).toBe(1)
+    expect(document.activeElement).toBe(input)
+    expect(input.value).toBe('layer draft')
+    removeLayer(layer)
+
+    let dialogClosed = 0
+    const dialog = pushLayer({ kind: 'dialog', close: () => { dialogClosed += 1 } })
+    actPress(input, 'Escape')
+    expect(dialogClosed).toBe(1)
+    expect(document.activeElement).toBe(input)
+    expect(input.value).toBe('layer draft')
+    removeLayer(dialog)
+    rerender(<ComposerArea />)
+  })
+
+  it('moves focus out of the composer to the transcript with the draft kept on the last unused Esc', () => {
+    render(<ComposerArea />)
+    renderMode()
+    const input = screen.getByLabelText('Message input') as HTMLTextAreaElement
+    fireEvent.change(input, { target: { value: 'keep this draft' } })
+    input.focus()
+    const event = actPress(input, 'Escape')
+    expect(event.defaultPrevented).toBe(true)
+    expect(document.activeElement).toBe(transcriptRegion())
+    expect(input.value).toBe('keep this draft')
+  })
+
+  it('leaves focus in the composer on Esc with Vim mode off', () => {
+    render(<ComposerArea />)
+    renderMode(false)
+    const input = screen.getByLabelText('Message input') as HTMLTextAreaElement
+    fireEvent.change(input, { target: { value: 'keep this draft' } })
+    input.focus()
+    actPress(input, 'Escape')
+    expect(document.activeElement).toBe(input)
+    expect(input.value).toBe('keep this draft')
+  })
+})
