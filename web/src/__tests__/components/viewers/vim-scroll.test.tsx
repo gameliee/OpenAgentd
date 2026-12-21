@@ -112,6 +112,32 @@ describe('Vim mode in the file preview', () => {
     expect(event.defaultPrevented).toBe(false)
     expect(scroller.scrollTop).toBe(100)
   })
+
+  it('leaves the viewer keys to the browser in a phone layout even when Vim mode is stored on', async () => {
+    dispose?.()
+    dispose = null
+    const realMatchMedia = window.matchMedia
+    window.matchMedia = ((query: string) => ({
+      matches: query === '(pointer: fine)' || query.includes('max-width'),
+      media: query,
+      addEventListener() {},
+      removeEventListener() {},
+    })) as unknown as typeof window.matchMedia
+    try {
+      dispose = installVimModeBindings()
+      const text = Array.from({ length: 80 }, (_, i) => `const value${i} = ${i}`).join('\n')
+      const file: WorkspaceFileInfo = { path: 'src/big.ts', name: 'big.ts', size: text.length, mtime: 1, mime: 'text/plain' }
+      const scroller = await renderFile(file, text)
+      layOut(scroller)
+      scroller.focus()
+
+      const event = await press(scroller, 'ArrowDown')
+      expect(event.defaultPrevented).toBe(false)
+      expect(scroller.scrollTop).toBe(100)
+    } finally {
+      window.matchMedia = realMatchMedia
+    }
+  })
 })
 
 describe('Vim mode in the diff viewer', () => {

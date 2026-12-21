@@ -63,7 +63,8 @@ export interface BareKeyGate {
   unusedEscape?: (event: KeyboardEvent) => boolean
 }
 
-let bareKeyGate: BareKeyGate | null = null
+/** The active Vim mode key gate, or null while none is installed (mobile installs none). */
+export let bareKeyGate: BareKeyGate | null = null
 
 /** Install the mode's gate; returns the cleanup that takes it out. */
 export function registerBareKeyGate(gate: BareKeyGate): () => void {

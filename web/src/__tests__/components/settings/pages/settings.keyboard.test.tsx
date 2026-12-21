@@ -146,4 +146,27 @@ describe('KeyboardSettingsPage', () => {
     expect(screen.queryByRole('switch', { name: 'Vim keybindings' })).toBeNull()
     expect(screen.queryByRole('button', { name: /leader key/i })).toBeNull()
   })
+
+  it('shows no Vim mode switch in a phone layout even with a fine pointer', async () => {
+    window.matchMedia = ((query: string) => ({ matches: query === '(pointer: fine)' || query.includes('max-width'), media: query, addEventListener() {}, removeEventListener() {} })) as unknown as typeof window.matchMedia
+    renderPage()
+    await screen.findAllByRole('button', { name: /^Change the shortcut for / })
+    expect(screen.queryByRole('switch', { name: 'Vim keybindings' })).toBeNull()
+  })
+
+  it('shows no Vim mode switch in the mobile app even with a fine pointer', async () => {
+    window.matchMedia = ((query: string) => ({ matches: query === '(pointer: fine)', media: query, addEventListener() {}, removeEventListener() {} })) as unknown as typeof window.matchMedia
+    const win = window as unknown as { __TAURI_INTERNALS__?: unknown }
+    const platform = Object.getOwnPropertyDescriptor(window.navigator, 'platform')
+    win.__TAURI_INTERNALS__ = {}
+    Object.defineProperty(window.navigator, 'platform', { configurable: true, value: 'iPhone' })
+    try {
+      renderPage()
+      await screen.findAllByRole('button', { name: /^Change the shortcut for / })
+      expect(screen.queryByRole('switch', { name: 'Vim keybindings' })).toBeNull()
+    } finally {
+      if (platform) Object.defineProperty(window.navigator, 'platform', platform)
+      delete win.__TAURI_INTERNALS__
+    }
+  })
 })

@@ -26,9 +26,8 @@ import { DEFAULT_APP_SHORTCUTS, shortcutLabel, type AppShortcutName } from '@/li
 import { appCommandId, isReservedKey, parseShortcutKey, shortcutKey } from '@/lib/keyboard/keymap'
 import { shortcutHelp } from '@/lib/keyboard/help'
 import { useKeyLayer } from '@/lib/keyboard/hooks'
-import { VIM_KEY_TABLE, keyMatches, leaderKeyFromEvent, vimKeyLabel } from '@/lib/keyboard/vim-key-table'
+import { VIM_KEY_TABLE, keyMatches, leaderKeyFromEvent, useVimModeAvailable, vimKeyLabel } from '@/lib/keyboard/vim-key-table'
 import { focusQuietly } from '@/lib/focus/quiet'
-import { hasFinePointer } from '@/lib/pointer'
 import { useDisplayPrefsStore } from '@/stores/useDisplayPrefsStore'
 import { useKeybindingsQuery, useSaveKeybindings } from '@/queries/useKeybindingsQuery'
 import { usePluginContributionsQuery } from '@/queries/usePluginContributionsQuery'
@@ -64,10 +63,11 @@ interface VimModeSettingProps {
 }
 
 /**
- * Vim mode: this device only and only with a fine pointer, so a phone never
- * shows it. Its keys are not app shortcuts; they are listed in the shortcuts
- * sheet while the mode is on. The leader row uses the same recorder as the
- * shortcut rows and records one printable key beside the switch.
+ * Vim mode: this device only, never on mobile, a phone layout or a touch-first
+ * screen, so those never show it. Its keys are not app shortcuts; they are
+ * listed in the shortcuts sheet while the mode is on. The leader row uses the
+ * same recorder as the shortcut rows and records one printable key beside the
+ * switch.
  */
 function VimModeSetting({ recording, onToggleLeaderRecording, onLeaderKeyDown, onLeaderBlur }: VimModeSettingProps) {
   const vimMode = useDisplayPrefsStore((s) => s.vimMode)
@@ -121,6 +121,7 @@ export function KeyboardSettingsPage() {
   const { data: contributions } = usePluginContributionsQuery()
   const save = useSaveKeybindings()
   const setVimLeader = useDisplayPrefsStore((s) => s.setVimLeader)
+  const vimModeAvailable = useVimModeAvailable()
   const push = useToastStore((s) => s.push)
   const [query, setQuery] = useState('')
   const [recording, setRecording] = useState<string | null>(null)
@@ -262,7 +263,7 @@ export function KeyboardSettingsPage() {
   if (!supported) {
     return (
       <SettingsPage title="Keyboard shortcuts" description="This server is older than custom shortcuts. Update OpenAgentd on it to change them.">
-        {hasFinePointer() ? vimSetting(leaderListening) : null}
+        {vimModeAvailable ? vimSetting(leaderListening) : null}
       </SettingsPage>
     )
   }
@@ -275,7 +276,7 @@ export function KeyboardSettingsPage() {
       error={data ? null : error}
     >
       <div className="flex flex-col gap-4">
-        {hasFinePointer() && vimSetting(leaderListening)}
+        {vimModeAvailable && vimSetting(leaderListening)}
         <SearchBar label="Search shortcuts" placeholder="Search shortcuts" value={query} onSearch={setQuery} onChange={(e) => setQuery(e.target.value)} />
         <p role="status" className={status ? TEXT.hint : 'sr-only'}>{status}</p>
         {shown.map((group) => (

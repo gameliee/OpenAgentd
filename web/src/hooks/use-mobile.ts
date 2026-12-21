@@ -1,8 +1,8 @@
 import * as React from "react"
 
-const MOBILE_BREAKPOINT = 768
-/** Shared media query used by both `useIsMobile` and `useMobileViewportGuards` to ensure consistent breakpoint detection. */
-export const MOBILE_QUERY = `(max-width: ${MOBILE_BREAKPOINT - 1}px), (max-height: 580px)`
+import { MOBILE_QUERY } from '@/lib/mobile-query'
+
+export { MOBILE_QUERY }
 
 // One MediaQueryList for every caller: every Tooltip uses this hook, so a long
 // transcript mounts hundreds of them. Keyed by the `matchMedia` function so a

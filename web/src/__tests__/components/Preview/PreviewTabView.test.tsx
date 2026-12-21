@@ -439,6 +439,17 @@ describe('PreviewTabView', () => {
     }
   })
 
+  it('does not send bare Vim keys to the page in the phone layout even when Vim mode is stored on', async () => {
+    useDisplayPrefsStore.setState({ vimMode: true })
+    isMobile = true
+    const { frameWindow, commands } = await renderView()
+    fromPage(frameWindow, { type: 'ready', path: '/pricing', title: 'Pricing', status: 'ok' })
+    await waitFor(() => expect(commands.some((c) => c.type === 'keymap')).toBe(true))
+    const keymap = commands.find((c) => c.type === 'keymap')?.keymap as { vim?: boolean; bare?: boolean }
+    expect(keymap.bare).not.toBe(true)
+    expect(keymap.vim).not.toBe(true)
+  })
+
   it('ends the Vim prefix wait when the page reports a key it did not forward', async () => {
     useDisplayPrefsStore.setState({ vimMode: true })
     const dispose = installVimModeBindings()

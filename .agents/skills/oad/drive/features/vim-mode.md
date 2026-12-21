@@ -13,13 +13,17 @@ default, or the recorded leader key) opens a quiet next-keys strip at the
 bottom of the window. Esc closes an open menu, stops a running turn on a
 double press and closes the top layer first; the last unused Esc moves focus
 out of the composer with the draft kept. Turned on in Settings → Keyboard
-shortcuts; a phone never shows the switch.
+shortcuts; mobile never shows Vim mode: the switch is hidden in the mobile
+app, the phone layout and on touch-first screens, and a stored switch is
+ignored there.
 
 ## Sub-features
 
 - **The switch:** Settings → Keyboard shortcuts carries a Use Vim keybindings
-  switch on a device with a mouse or trackpad, stored per device. A touch
-  screen shows no switch, so a phone keeps typing behavior.
+  switch on a device with a mouse or trackpad outside mobile, stored per
+  device. The mobile app, the phone layout and a touch-first screen show no
+  switch and run no Vim bindings even when the stored switch says on, so
+  mobile keeps normal typing.
 - **The key table and the gate:** one table of keys (`id, label, group, keys,
   handler`) is the only list of the mode's keys; the keyboard dispatcher, the
   shortcuts sheet and the preview page's forwarded keys all read it. A bare
@@ -150,7 +154,9 @@ shortcuts; a phone never shows the switch.
   levels, Backspace goes back and Esc closes it.
 - **Menu:** the Keyboard Shortcuts sheet (⌘/) names the mode's keys while it
   is on.
-- **Phone:** the switch is not shown; a phone keeps typing.
+- **Phone:** the switch is not shown and Vim mode never runs, even in the
+  phone layout with a mouse or with a stored switch; mobile keeps normal
+  typing.
 
 ## Driving it with Playwright
 

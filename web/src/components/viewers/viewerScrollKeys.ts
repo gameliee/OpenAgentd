@@ -7,6 +7,9 @@
 import type { KeyboardEvent } from 'react'
 import { isEditableTarget } from '@/lib/keyboard/is-editable-target'
 import { scrollByLines, VIM_SCROLL_LINES } from '@/lib/keyboard/scroll-step'
+import { isMobileApp } from '@/lib/mobile-app'
+import { MOBILE_QUERY } from '@/lib/mobile-query'
+import { hasFinePointer } from '@/lib/pointer'
 import { useDisplayPrefsStore } from '@/stores/useDisplayPrefsStore'
 
 export function handleViewerScrollKey(event: KeyboardEvent<HTMLElement>): void {
@@ -14,7 +17,7 @@ export function handleViewerScrollKey(event: KeyboardEvent<HTMLElement>): void {
   if (event.shiftKey) return
   const key = event.key
   if (key !== 'ArrowDown' && key !== 'ArrowUp' && key !== 'Home' && key !== 'End') return
-  if (!useDisplayPrefsStore.getState().vimMode) return
+  if (!vimModeOn()) return
   // A field inside the rendered content keeps its arrow keys.
   if (isEditableTarget(event.target, false)) return
   const el = event.currentTarget
@@ -26,4 +29,12 @@ export function handleViewerScrollKey(event: KeyboardEvent<HTMLElement>): void {
     scrollByLines(el, (key === 'ArrowDown' ? 1 : -1) * VIM_SCROLL_LINES)
   }
   event.preventDefault()
+}
+
+/** The stored switch, only where Vim mode is available: never on a phone. */
+function vimModeOn(): boolean {
+  if (!useDisplayPrefsStore.getState().vimMode) return false
+  if (isMobileApp() || !hasFinePointer()) return false
+  if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return true
+  return !window.matchMedia(MOBILE_QUERY).matches
 }
