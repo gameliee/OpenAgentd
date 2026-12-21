@@ -6,12 +6,12 @@ import { useLayoutStore } from '@/stores/useLayoutStore'
  * commit before the focus event reaches the composer.
  */
 export function focusChatComposer(): void {
-  if (typeof window === 'undefined') return
+  const dispatch = () => window.dispatchEvent(new CustomEvent('focus-chat-input'))
   const layout = useLayoutStore.getState()
   if (!layout.dockMaximized) {
-    window.dispatchEvent(new CustomEvent('focus-chat-input'))
+    dispatch()
     return
   }
   layout.setDockMaximized(false)
-  requestAnimationFrame(() => window.dispatchEvent(new CustomEvent('focus-chat-input')))
+  requestAnimationFrame(dispatch)
 }
