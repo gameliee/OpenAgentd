@@ -21,7 +21,6 @@ import {
   isModifierKey,
   keyMatches,
   singleKeyEntry,
-  vimForwardedChords,
   vimKeyLabel,
 } from '@/lib/keyboard/vim-key-table'
 import {
@@ -238,15 +237,9 @@ describe('Vim mode — the one key table', () => {
     expect(isModifierKey('j')).toBe(false)
   })
 
-  it('lists the sheet labels and forwarded preview chords from the table', () => {
+  it('labels the sheet\u2019s keys from the table', () => {
     expect(vimKeyLabel(' ')).toBe('Space')
     expect(vimKeyLabel('g')).toBe('g')
-    const chords = vimForwardedChords()
-    expect(chords).toContainEqual({ key: 'j' })
-    expect(chords).toContainEqual({ key: 'g' })
-    expect(chords).toContainEqual({ key: 'g', shift: true })
-    expect(chords).toContainEqual({ key: ' ' })
-    expect(new Set(chords.map((chord) => `${chord.key}:${chord.shift === true}`)).size).toBe(chords.length)
   })
 })
 
@@ -684,7 +677,7 @@ describe('Vim mode — preview frames and the terminal', () => {
   it('replays a bare key forwarded from a focused preview frame and runs its table entry', async () => {
     const scrolls: number[] = []
     const frameRef = { current: null as HTMLIFrameElement | null }
-    setVimPreviewTarget({ frame: () => frameRef.current, scrollByLines: (lines) => scrolls.push(lines), reload: () => {} })
+    setVimPreviewTarget({ scrollByLines: (lines) => scrolls.push(lines), reload: () => {} })
     render(<div data-focus-region="dock"><PreviewFrameHost frameRef={frameRef} /></div>)
     const frame = frameRef.current!
     renderMode()

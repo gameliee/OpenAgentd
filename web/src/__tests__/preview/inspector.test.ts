@@ -342,6 +342,42 @@ describe('preview inspector', () => {
       expect(keys.map((m) => m.key)).toEqual(['x', '?', ' '])
     })
 
+    it('keeps keys from fields and controls inside a shadow root while Vim mode is on', async () => {
+      keys = []
+      sendFromParent({ type: 'keymap', keymap: { mac: false, escape: false, bare: true, chords: [{ key: 'j' }] } })
+      const host = frame.document.createElement('div')
+      frame.document.body.appendChild(host)
+      const shadow = host.attachShadow({ mode: 'open' })
+      shadow.innerHTML = '<input id="shadow-field"><textarea id="shadow-writer"></textarea><div id="shadow-editor" contenteditable="true">x</div><button id="shadow-button"><span id="shadow-button-child">Go</span></button>'
+      const target = (id: string) => shadow.getElementById(id) as HTMLElement
+      // In a browser the window listener sees target = the shadow host and
+      // composedPath()[0] = the inner element; Happy DOM does not retarget, so
+      // shape the event the browser delivers.
+      const pressInShadow = (inner: HTMLElement, key: string) => {
+        const event = new frame.KeyboardEvent('keydown', { key, bubbles: true, cancelable: true, composed: true })
+        const path: EventTarget[] = []
+        let node: Node | null = inner
+        while (node) {
+          path.push(node)
+          node = node.parentNode ?? (node as ShadowRoot).host ?? null
+        }
+        path.push(frame)
+        Object.defineProperty(event, 'composedPath', { value: () => path })
+        host.dispatchEvent(event)
+        return event
+      }
+      for (const id of ['shadow-field', 'shadow-writer', 'shadow-editor']) {
+        expect(pressInShadow(target(id), 'j').defaultPrevented).toBe(false)
+        expect(pressInShadow(target(id), 'x').defaultPrevented).toBe(false)
+      }
+      expect(pressInShadow(target('shadow-button'), ' ').defaultPrevented).toBe(false)
+      expect(pressInShadow(target('shadow-button-child'), ' ').defaultPrevented).toBe(false)
+      // The shadow host itself is not a field: a bare key there still goes to the dock.
+      expect(pressInShadow(host, 'j').defaultPrevented).toBe(true)
+      await settle()
+      expect(keys.map((m) => m.key)).toEqual(['j'])
+    })
+
     it('forwards unhandled Escape, but Escape leaves inspect mode first', async () => {
       press(frame.document.body, { key: 'Escape' })
       sendFromParent({ type: 'set-mode', mode: 'inspect' })

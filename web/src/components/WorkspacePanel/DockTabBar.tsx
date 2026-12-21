@@ -41,6 +41,7 @@ import { DOCK_TAB_SHORTCUTS, type AppShortcutName } from '@/lib/app-shortcuts'
 import { useShortcutLabel } from '@/lib/keyboard/hooks'
 import { isMenuKey, menuPointFor } from '@/lib/focus/item-keys'
 import { matchChord } from '@/lib/keyboard/chord'
+import { isEditableTarget } from '@/lib/keyboard/is-editable-target'
 import { useFlipReorder } from '@/hooks/useFlipReorder'
 import { cn } from '@/lib/utils'
 import { absoluteWorkspacePath } from '@/utils/workspace'
@@ -119,7 +120,7 @@ export interface DockTabBarProps {
   mobile: boolean
   os: OS
   registerTabRef: (id: string, node: HTMLButtonElement | null) => void
-  onActivate: (id: string) => void
+  onActivate: (id: string, options?: { fromStripKey?: boolean }) => void
   onClose: (id: string) => void
   /** Tab menu: close every other tab / the tabs after this one / every tab. */
   onCloseOthers?: (id: string) => void
@@ -356,6 +357,8 @@ export function DockTabBar({
   // it (wrap-around, like ⌃Tab); Vim mode's h/l are those arrows. ⌥⇧←/→ moves
   // the focused tab one place; focus stays on it.
   const handleStripKeyDown = (event: React.KeyboardEvent<HTMLDivElement>) => {
+    // A field inside a tab (the terminal's rename field) keeps its own keys.
+    if (isEditableTarget(event.target)) return
     const target = event.target as Element
     const id = target.closest(`[${DOCK_TAB_ATTR}]`)?.getAttribute(DOCK_TAB_ATTR)
     const index = id ? tabs.findIndex((tab) => tab.id === id) : -1
@@ -365,7 +368,7 @@ export function DockTabBar({
       event.preventDefault()
       const next = tabs[(index + (event.key === 'ArrowRight' ? 1 : -1) + tabs.length) % tabs.length]
       if (!next) return
-      onActivate(next.id)
+      onActivate(next.id, { fromStripKey: true })
       focusTabButton(stripRef.current, next.id)
       return
     }

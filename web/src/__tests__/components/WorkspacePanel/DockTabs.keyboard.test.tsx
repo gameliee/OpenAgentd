@@ -211,6 +211,26 @@ describe('dock tab keys', () => {
     }
   })
 
+  it('keeps Left and Right in a terminal tab’s rename field, without switching tabs or committing the name', async () => {
+    await renderDock({ terminals: 2 })
+    await pick('Terminal 1')
+    await pressKey('F2', tab('Terminal 1'))
+    const field = await screen.findByRole('textbox', { name: 'Terminal name' })
+    act(() => field.focus())
+    fireEvent.change(field, { target: { value: 'Renamed' } })
+    const otherActive = () => screen.getByRole('button', { name: 'Terminal 2' }).getAttribute('aria-current')
+    const right = await pressKey('ArrowRight', field)
+    expect(right.defaultPrevented).toBe(false)
+    expect(otherActive()).toBeNull()
+    expect(document.activeElement).toBe(field)
+    expect(field.isConnected).toBe(true)
+    const left = await pressKey('ArrowLeft', field)
+    expect(left.defaultPrevented).toBe(false)
+    expect(otherActive()).toBeNull()
+    expect(document.activeElement).toBe(field)
+    expect(useTerminalStore.getState().sessionsForContext(WORKSPACE)[0]?.title).toBe('Terminal 1')
+  })
+
   it('moves focus to the new tab only when focus was in the dock', async () => {
     await renderDock()
     await pick('Terminal 1')

@@ -1,16 +1,13 @@
 /**
- * Vim mode's motion keys in a scrollable viewer: the key gate presses
- * ArrowDown, ArrowUp, Home or End into the focused viewer, and the viewer
- * steps three text lines (the same step the transcript and preview page
- * take), clamped at both ends. With the mode off the browser's own scroll
- * keys stay in charge.
+ * Vim mode's motion keys in a scrollable viewer or dock view: the key gate
+ * presses ArrowDown, ArrowUp, Home or End into the focused scroller, and it
+ * steps three text lines through the shared scroll helper, clamped at both
+ * ends. With the mode off the browser's own scroll keys stay in charge.
  */
 import type { KeyboardEvent } from 'react'
 import { isEditableTarget } from '@/lib/keyboard/is-editable-target'
+import { scrollByLines, VIM_SCROLL_LINES } from '@/lib/keyboard/scroll-step'
 import { useDisplayPrefsStore } from '@/stores/useDisplayPrefsStore'
-
-/** Text lines one Vim motion step scrolls in a viewer. */
-const SCROLL_LINES = 3
 
 export function handleViewerScrollKey(event: KeyboardEvent<HTMLElement>): void {
   if (event.defaultPrevented || event.altKey || event.ctrlKey || event.metaKey) return
@@ -26,12 +23,7 @@ export function handleViewerScrollKey(event: KeyboardEvent<HTMLElement>): void {
   } else if (key === 'End') {
     el.scrollTop = Math.max(0, el.scrollHeight - el.clientHeight)
   } else {
-    const style = getComputedStyle(el)
-    const line = Number.parseFloat(style.lineHeight)
-    const size = Number.parseFloat(style.fontSize)
-    const px = Number.isFinite(line) && line > 0 ? line : Number.isFinite(size) && size > 0 ? size * 1.5 : 16
-    const max = Math.max(0, el.scrollHeight - el.clientHeight)
-    el.scrollTop = Math.max(0, Math.min(el.scrollTop + px * SCROLL_LINES * (key === 'ArrowDown' ? 1 : -1), max))
+    scrollByLines(el, (key === 'ArrowDown' ? 1 : -1) * VIM_SCROLL_LINES)
   }
   event.preventDefault()
 }

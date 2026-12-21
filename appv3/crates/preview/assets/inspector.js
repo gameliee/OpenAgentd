@@ -699,6 +699,13 @@
     return !!el && el.nodeType === 1 && typeof el.closest === 'function' && !!el.closest(SPACE_ACTIVATED);
   }
 
+  // The real key target: the window listener sees an element inside a shadow
+  // root retargeted to its host, so read the event's composed path instead.
+  function keyTarget(event) {
+    var path = typeof event.composedPath === 'function' ? event.composedPath() : null;
+    return path && path.length ? path[0] : event.target;
+  }
+
   var isMac = /Mac|iPhone|iPad|iPod/.test(navigator.platform || navigator.userAgent || '');
 
   // Key presses in the page never reach the dock. Once the dock sends its
@@ -732,6 +739,7 @@
     var primary = keymap.mac ? event.metaKey : event.ctrlKey;
     var other = keymap.mac ? event.ctrlKey : event.metaKey;
     var key = event.key.length === 1 ? event.key.toLowerCase() : event.key;
+    var origin = keyTarget(event);
     for (var i = 0; i < keymap.chords.length; i++) {
       var c = keymap.chords[i];
       // A `ctrl` chord is the Control key on every OS (⌃`, ⌃⌥←), with Cmd up.
@@ -742,8 +750,8 @@
       // Like the dock: chords without Cmd/Ctrl are typing inside a field,
       // and bare Space on a focused control belongs to that control.
       if (!c.mod && !c.ctrl) {
-        if (isEditable(event.target)) continue;
-        if (!c.alt && !c.shift && key === ' ' && spaceActivates(event.target)) continue;
+        if (isEditable(origin)) continue;
+        if (!c.alt && !c.shift && key === ' ' && spaceActivates(origin)) continue;
       }
       if (c.code ? event.code === c.code : key === c.key) return true;
     }
@@ -759,8 +767,9 @@
     var key = event.key;
     if (!key) return false;
     if (key.length > 1 && /^[A-Za-z][A-Za-z0-9_]*$/.test(key)) return false;
-    if (isEditable(event.target)) return false;
-    if (key === ' ' && spaceActivates(event.target)) return false;
+    var origin = keyTarget(event);
+    if (isEditable(origin)) return false;
+    if (key === ' ' && spaceActivates(origin)) return false;
     return true;
   }
 
@@ -803,7 +812,7 @@
       return;
     }
     // Alt+C (⌥C) toggles Design picking in the dock, even while focus is in the page.
-    if (event.altKey && !event.metaKey && !event.ctrlKey && event.code === 'KeyC' && !isEditable(event.target)) {
+    if (event.altKey && !event.metaKey && !event.ctrlKey && event.code === 'KeyC' && !isEditable(keyTarget(event))) {
       event.preventDefault();
       event.stopPropagation();
       post({ type: 'shortcut', name: 'toggle-design' });

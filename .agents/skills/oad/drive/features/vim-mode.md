@@ -29,10 +29,13 @@ Turned on in Settings → Keyboard shortcuts; a phone never shows the switch.
   workspace (and folds an open group) and l opens a folded group or enters its
   first session, like Left and Right; Enter opens the focused row. On the
   canvas tab strip h and l are previous and next tab, wrapping and moving
-  focus. File previews (source and rendered markdown) and diff tabs scroll
-  three computed text lines per step, clamped at either end. The transcript
-  scrolls the same three text lines and scrolling up stops following and shows
-  Jump to latest. G is Shift+g; g g goes to the top.
+  focus; stepping onto a terminal tab with a strip key keeps focus in the
+  strip instead of letting the terminal's autofocus take it into the shell.
+  File previews (source and rendered markdown), diff tabs and the dock's other
+  scrolling views (Plan, Result, Changes, Commit, Command, Attachment,
+  History) scroll three computed text lines per step, clamped at either end.
+  The transcript scrolls the same three text lines and scrolling up stops
+  following and shows Jump to latest. G is Shift+g; g g goes to the top.
 - **Reloading with r:** r reloads the preview page of the canvas tab in front
   through the preview's own reload command; the page forwards bare keys it
   left unhandled while the mode is on, and the host replays them on the frame
@@ -64,9 +67,10 @@ Turned on in Settings → Keyboard shortcuts; a phone never shows the switch.
   the page's recorder. Keys the mode already uses are refused, Escape cancels,
   and the recorded key is stored on this device and used by the key table, the
   strip and the shortcut sheet.
-- **File and diff viewers:** scroll-capture viewers stop counting as typing in
-  the mode, so the gate and motions handle keys there; the file preview and
-  diff tab answer j, k, g g and G on their scroll container.
+- **Dock viewers:** scroll-capture viewers stop counting as typing in the
+  mode, so the gate and motions handle keys there; the file preview, diff tab
+  and the dock's other scrolling views answer j, k, g g and G on their scroll
+  container.
 - **The shortcuts sheet:** while the mode is on, ⌘/ (Ctrl+/) lists a Vim
   keybindings group with every entry of the key table, spelled as typed and
   Space by name.
@@ -97,8 +101,8 @@ Turned on in Settings → Keyboard shortcuts; a phone never shows the switch.
 - Sidebar: workspace header buttons are `Open workspace demo` (its
   `aria-description` is `Expanded` or `Collapsed`), `Collapse workspace demo` /
   `Expand workspace demo`; focused session rows carry `data-sidebar-session`.
-- Viewers: the scroll container carries `data-scroll-capture="true"`; read
-  its `scrollTop`.
+- Viewers and the dock's scrolling views: the scroll container carries
+  `data-scroll-capture="true"`; read its `scrollTop`.
 - Canvas tab strip: the active tab is the canvas's `button[aria-current="true"]`.
 - Preview page: `iframe[title="Preview page of <file>"]`; focus the body for
   j/k, a page field for keeping keys, a page element with its own key handler
@@ -115,7 +119,14 @@ Turned on in Settings → Keyboard shortcuts; a phone never shows the switch.
   keys.
 - A press in a field, the terminal or an input inside a dialog keeps typing behavior; other keys while a dialog is open do not move the app behind it.
 - The preview page's own handler on a key runs first; the mode only forwards
-  keys the page left alone, and never from a field in the page.
+  keys the page left alone, and never from a field in the page (shadow DOM
+  fields included).
+- Plain Left and Right step the canvas tab strip, and Right on an open
+  sidebar workspace enters its first session, with Vim mode off too. A field
+  inside a tab, such as the terminal's rename box, keeps its arrow keys.
+- After a strip key opens a terminal tab, focus stays in the strip; click in
+  the terminal, or switch to another tab and back, to focus the shell as
+  before.
 - The terminal keeps every key for its shell; F6 moves focus out of the
   terminal's dock area and Shift+F6 returns to it. (xterm gives F6 and
   Shift+F6 back to the window's area shortcut; a shell has no F6.)
