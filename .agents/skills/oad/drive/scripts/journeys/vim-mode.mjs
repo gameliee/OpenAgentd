@@ -2,7 +2,9 @@
 // leader key setting beside it, bare keys that never type and show the quiet
 // i strip, i putting focus in the composer, j/k/gg/G reading the transcript,
 // the next-keys strip opening on a prefix (leader, g, w), opening a group
-// key's level, Backspace going up and Esc ending it, Space leading off
+// key's level, Backspace going up and Esc ending it, w then h, l or w moving
+// focus between the sidebar, transcript, composer, dock and status bar like
+// F6 and Shift+F6 (and staying inert in a text field), Space leading off
 // controls while a focused button keeps Space, the sheet's Vim mode group
 // built from the one key table, and the same table in the sidebar, file and
 // diff viewers, canvas tab strip, preview page and terminal. A phone never
@@ -125,10 +127,14 @@ export default async function vimMode({ page, expect, step, open, phone, sandbox
     // reaches the edge; the second gg reaches the very first turn, as Home does.
     await page.keyboard.press("g")
     await page.keyboard.press("g")
-    await expect.poll(fromEnd).toBeGreaterThan(1000)
+    // The first Home asks for the older page; when it lands, the held view
+    // moves scrollTop off 0 (keeping the turn in view). Wait for that before
+    // the second Home reaches the very top.
+    await expect.poll(scrollTop).toBeGreaterThan(0)
     await page.keyboard.press("g")
     await page.keyboard.press("g")
     await expect.poll(scrollTop).toBe(0)
+    await expect.poll(() => page.evaluate(() => document.querySelector('[data-focus-region="transcript"]')?.textContent?.includes("First turn ") ?? false)).toBe(true)
     await page.keyboard.press("Shift+G")
     await expect.poll(fromEnd).toBeLessThanOrEqual(1)
   })
@@ -172,6 +178,50 @@ export default async function vimMode({ page, expect, step, open, phone, sandbox
     await page.keyboard.press("j")
     await expect.poll(scrollTop).toBeGreaterThan(0)
     await expect(nextKeys).toHaveCount(0)
+  })
+
+  await step("w then h, l or w moves focus between areas and the strip lists w's keys", async () => {
+    const focusedRegion = () => page.evaluate(() => document.activeElement?.closest("[data-focus-region]")?.getAttribute("data-focus-region") ?? "")
+    // F6 from the page enters the first area, the sidebar; w and its keys then
+    // walk the same focus regions without moving the transcript.
+    await page.keyboard.press("F6")
+    await expect.poll(focusedRegion).toBe("sidebar")
+    await page.keyboard.press("w")
+    await expect(nextKeys).toBeVisible()
+    await expect.poll(stripRows).toEqual(["h", "l", "w"])
+    await expect(nextKeys.getByText("Move to the previous area", { exact: true })).toBeVisible()
+    await expect(nextKeys.getByText("Move to the next area", { exact: true })).toBeVisible()
+    await expect(nextKeys.getByText("Cycle to the next area", { exact: true })).toBeVisible()
+    await shot("area-strip")
+    await page.keyboard.press("Escape")
+    await expect(nextKeys).toHaveCount(0)
+    expect(await focusedRegion()).toBe("sidebar")
+    // w l moves to the transcript; w h goes back to the sidebar.
+    await page.keyboard.press("w")
+    await page.keyboard.press("l")
+    await expect.poll(focusedRegion).toBe("transcript")
+    await expect(nextKeys).toHaveCount(0)
+    await page.keyboard.press("w")
+    await page.keyboard.press("h")
+    await expect.poll(focusedRegion).toBe("sidebar")
+    // w l moves from the sidebar to the transcript, and w w cycles forward
+    // from the transcript into the composer.
+    await page.keyboard.press("w")
+    await page.keyboard.press("l")
+    await expect.poll(focusedRegion).toBe("transcript")
+    await page.keyboard.press("w")
+    await page.keyboard.press("w")
+    await expect.poll(focusedRegion).toBe("composer")
+    await expect(input).toBeFocused()
+    await expect(nextKeys).toHaveCount(0)
+    // In a text field the prefix is inert: w types, and F6 still leaves.
+    await page.keyboard.press("w")
+    await expect(input).toHaveValue("w")
+    await expect(nextKeys).toHaveCount(0)
+    await page.keyboard.press("Backspace")
+    await expect(input).toHaveValue("")
+    await page.keyboard.press("F6")
+    await expect.poll(focusedRegion).not.toBe("composer")
   })
 
   await step("a bare letter never types: the quiet strip names i, which puts focus in the composer", async () => {
@@ -237,6 +287,18 @@ export default async function vimMode({ page, expect, step, open, phone, sandbox
     expect(box.x + box.width).toBeLessThanOrEqual(402)
     expect(box.y + box.height).toBeLessThanOrEqual(874)
     await shot("leader-strip-phone-width")
+    await page.keyboard.press("Escape")
+    await expect(nextKeys).toHaveCount(0)
+    // w's three area keys fit the same width.
+    await page.keyboard.press("w")
+    await expect(nextKeys).toBeVisible()
+    await expect.poll(stripRows).toEqual(["h", "l", "w"])
+    const areaBox = await nextKeys.boundingBox()
+    expect(areaBox).not.toBeNull()
+    expect(areaBox.x).toBeGreaterThanOrEqual(0)
+    expect(areaBox.x + areaBox.width).toBeLessThanOrEqual(402)
+    expect(areaBox.y + areaBox.height).toBeLessThanOrEqual(874)
+    await shot("area-strip-phone-width")
     await page.keyboard.press("Escape")
     await expect(nextKeys).toHaveCount(0)
     await page.setViewportSize({ width: 1440, height: 900 })
