@@ -36,6 +36,10 @@ Turned on in Settings → Keyboard shortcuts; a phone never shows the switch.
   History) scroll three computed text lines per step, clamped at either end.
   The transcript scrolls the same three text lines and scrolling up stops
   following and shows Jump to latest. G is Shift+g; g g goes to the top.
+  w then h moves to the previous area and w then l or w to the next one,
+  through the existing focus-region functions: sidebar, transcript, composer,
+  dock, status bar, the same step F6 and Shift+F6 take. The prefix is inert
+  while focus is in a text field; F6 still leaves one.
 - **Reloading with r:** r reloads the preview page of the canvas tab in front
   through the preview's own reload command; the page forwards bare keys it
   left unhandled while the mode is on, and the host replays them on the frame
@@ -56,11 +60,11 @@ Turned on in Settings → Keyboard shortcuts; a phone never shows the switch.
   of the window lists the keys that may follow it, read from the key table so
   a key another part adds appears with no second edit and a key the app does
   not have is never listed. The leader opens the top level (every key the
-  mode has); a group key such as g opens its next level (g g today); Esc ends the wait
+  mode has); a group key such as g or w opens its next level (g g today;
+  w h, w l and w w move between areas); Esc ends the wait
   from any level; Backspace goes up one level and closes it at the top; a key the strip does not list ends it and
   acts as itself. The strip takes no pointer and no focus, has no timer, and is
-  absent whenever no prefix waits. A prefix with no continuation in the table
-  yet (w before the area keys are added) shows no strip row.
+  absent whenever no prefix waits.
 - **The leader setting:** beside the Vim switch in Settings → Keyboard
   shortcuts, when the mode is on, a Leader key row shows the current key
   (Space by default) and a Change button that records one printable key with
@@ -80,8 +84,9 @@ Turned on in Settings → Keyboard shortcuts; a phone never shows the switch.
 - **Desktop:** Settings → Keyboard shortcuts, turn on Vim mode, close Settings,
   then press j, k, h, l, g g or G with the cursor over the transcript, the
   sidebar, a viewer, a tab strip or a preview page; r reloads the preview; i
-  starts a message; the leader (Space by default) opens the next-keys strip,
-  where g opens its level, Backspace goes back and Esc closes it.
+  starts a message; w then h moves to the previous area and w then l or w to
+  the next; the leader (Space by default) opens the next-keys strip,
+  where g and w open their levels, Backspace goes back and Esc closes it.
 - **Menu:** the Keyboard Shortcuts sheet (⌘/) names the mode's keys while it
   is on.
 - **Phone:** the switch is not shown; a phone keeps typing.
@@ -106,6 +111,10 @@ Turned on in Settings → Keyboard shortcuts; a phone never shows the switch.
   scrolling views and the PDF page list carry `data-scroll-view=""`; read
   the scroller's `scrollTop`.
 - Canvas tab strip: the active tab is the canvas's `button[aria-current="true"]`.
+- Areas: the focused area is `document.activeElement.closest("[data-focus-region]")`;
+  after w the Next keys strip lists h, l and w, and w then h, w then l or
+  w then w move focus between sidebar, transcript, composer, dock and status
+  bar like Shift+F6 and F6.
 - Preview page: `iframe[title="Preview page of <file>"]`; focus the body for
   j/k, a page field for keeping keys, a page element with its own key handler
   for keeping the page's key.
@@ -136,8 +145,9 @@ Turned on in Settings → Keyboard shortcuts; a phone never shows the switch.
   does, and a second g g reaches the very first turn.
 - g, w and the leader wait with no timeout; Esc ends the wait, Backspace goes
   up one level (and closes it at the top), and the next key otherwise acts as
-  itself. The strip reads the key table, so w lists nothing today because the
-  table has no key after w yet.
+  itself. The strip reads the key table, so w lists h, l and w from it.
+- w then h, w then l and w then w do nothing while focus is in a text field
+  (the composer included); F6 and Shift+F6 still leave the field.
 - Space on a focused control that Space activates presses it (or scrolls its
   native default) instead of starting the leader wait; the leader still works
   on the transcript, the page body and other areas without such a control.

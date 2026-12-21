@@ -20,6 +20,7 @@
  * on, so they stay out of startup code.
  */
 import { useDisplayPrefsStore } from '@/stores/useDisplayPrefsStore'
+import { cycleRegion } from '@/lib/focus-regions'
 
 import type { KeyChord } from './chord'
 import { showVimWriteHint, hideVimWriteHint } from './vim-hint'
@@ -104,6 +105,10 @@ function startPrefix(first: string): (event: KeyboardEvent) => void {
   return () => { beginVimPrefix(first) }
 }
 
+function moveArea(delta: 1 | -1): () => void {
+  return () => { cycleRegion(delta) }
+}
+
 /** The leader reads the device setting at press time, so a newly recorded leader takes over at once. */
 function startLeaderPrefix(): void {
   beginVimPrefix(vimLeaderKey())
@@ -118,6 +123,9 @@ export const VIM_KEY_TABLE: readonly VimKeyEntry[] = [
   { id: 'move-up', label: 'Move up', group: 'Moving', keys: ['k'], handler: move('ArrowUp') },
   { id: 'move-right', label: 'Move right', group: 'Moving', keys: ['l'], handler: move('ArrowRight') },
   { id: 'prefix-w', label: 'Move to another area…', group: 'Moving', keys: ['w'], opensLevel: true, handler: startPrefix('w') },
+  { id: 'area-previous', label: 'Move to the previous area', group: 'Moving', keys: ['w', 'h'], handler: moveArea(-1) },
+  { id: 'area-next', label: 'Move to the next area', group: 'Moving', keys: ['w', 'l'], handler: moveArea(1) },
+  { id: 'area-cycle', label: 'Cycle to the next area', group: 'Moving', keys: ['w', 'w'], handler: moveArea(1) },
   { id: 'leader', label: 'Leader key', group: 'Moving', get keys() { return [vimLeaderKey()] }, handler: startLeaderPrefix },
   { id: 'reload-preview', label: 'Reload the preview page', group: 'Reading', keys: ['r'], handler: reloadPreview },
   { id: 'write', label: 'Write a message', group: 'Writing', keys: ['i'], handler: focusComposer },

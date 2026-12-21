@@ -193,11 +193,12 @@ describe('Vim mode — the next-keys strip', () => {
 
     actPress(transcript, 'Backspace')
     expect(rowKeys()).toEqual(topLevelKeys())
-    // w is a group key with no continuation in the table yet: its level is
-    // empty, and Backspace still goes back up to the leader top level.
+    // w is a group key too: its level lists the area keys, and Backspace
+    // still goes back up to the leader top level.
     actPressKey(transcript, 'w')
     expect(pendingVimPrefix()).toBe(' ')
-    expect(strip()).toBeNull()
+    expect(rowKeys()).toEqual(nextKeysAfter(['w']))
+    expect(stripText()).toContain('Move to the previous area')
     actPress(transcript, 'Backspace')
     expect(rowKeys()).toEqual(topLevelKeys())
     actPress(transcript, 'Backspace')
@@ -221,14 +222,18 @@ describe('Vim mode — the next-keys strip', () => {
     expect(strip()).toBeNull()
     expect(transcript.scrollTop).toBe(360)
 
-    // w has no continuation in the key table yet: no key is invented for it.
+    // w lists only the area keys the table has after it, and an unlisted key
+    // ends that wait too.
     actPressKey(transcript, 'w')
     expect(pendingVimPrefix()).toBe('w')
-    expect(nextKeysAfter(['w'])).toEqual([])
-    expect(strip()).toBeNull()
-    expect(rowKeys()).toEqual([])
-    actPress(transcript, 'Escape')
+    expect(nextKeysAfter(['w'])).toEqual(['h', 'l', 'w'])
+    expect(rowKeys()).toEqual(['h', 'l', 'w'])
+    expect(stripText()).toContain('Move to the previous area')
+    expect(stripText()).not.toContain('Go to the first item')
+    actPress(transcript, 'x')
     expect(pendingVimPrefix()).toBeNull()
+    expect(strip()).toBeNull()
+    expect(vimWriteHintElement()).not.toBeNull()
   })
 
   it('gives every key in the table a row at its level and lists no key outside the table', () => {
