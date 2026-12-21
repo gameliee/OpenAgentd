@@ -142,11 +142,7 @@ const PAGE_EXTRA_CHORDS = [DESIGN_CHORD, NEXT_DOCK_TAB_CHORD, PREV_DOCK_TAB_CHOR
 
 /** The page's forwarder list: the app's chords, plus Backspace and unhandled bare keys while Vim mode is on. */
 function pageKeymap(os: Parameters<typeof frameKeymap>[0], vimMode: boolean) {
-  return {
-    ...frameKeymap(os, vimMode ? [...PAGE_EXTRA_CHORDS, ...vimForwardedChords()] : PAGE_EXTRA_CHORDS),
-    ...(vimMode ? { vim: true } : {}),
-    bare: vimMode,
-  }
+  return { ...frameKeymap(os, vimMode ? [...PAGE_EXTRA_CHORDS, ...vimForwardedChords()] : PAGE_EXTRA_CHORDS), ...(vimMode ? { vim: true } : {}), bare: vimMode }
 }
 
 /** A phone's bar tool: 44px and round, a 20px glyph (forced, or the toolbar size wins). */
