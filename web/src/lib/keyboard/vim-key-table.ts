@@ -24,7 +24,9 @@ import { cycleRegion } from '@/lib/focus-regions'
 
 import type { KeyChord } from './chord'
 import { showVimWriteHint, hideVimWriteHint } from './vim-hint'
+import { vimCanvasTabActions } from './vim-canvas-tabs'
 import { focusComposer, pressIntoArea, type VimMotionKey } from './vim-motion'
+import { vimSessionActions } from './vim-sessions'
 import {
   backVimPrefix,
   beginVimPrefix,
@@ -97,6 +99,22 @@ function move(key: VimMotionKey): (event: KeyboardEvent) => void {
   return () => { pressIntoArea(key) }
 }
 
+function stepCanvasTab(delta: 1 | -1): (event: KeyboardEvent) => void {
+  return () => { vimCanvasTabActions()?.stepTabs(delta) }
+}
+
+function openCanvasTab(slot: number): (event: KeyboardEvent) => void {
+  return () => { vimCanvasTabActions()?.openTab(slot) }
+}
+
+function stepSession(delta: 1 | -1): (event: KeyboardEvent) => void {
+  return () => { vimSessionActions()?.stepSessions(delta) }
+}
+
+function canvasTabEntry(slot: number, label: string): VimKeyEntry {
+  return { id: `tab-${slot}`, label, group: 'Moving', keys: ['g', String(slot)], handler: openCanvasTab(slot) }
+}
+
 function reloadPreview(): void {
   vimPreviewTarget()?.reload()
 }
@@ -118,10 +136,16 @@ export const VIM_KEY_TABLE: readonly VimKeyEntry[] = [
   { id: 'prefix-g', label: 'Go to…', group: 'Moving', keys: ['g'], opensLevel: true, handler: startPrefix('g') },
   { id: 'move-first', label: 'Go to the first item', group: 'Moving', keys: ['g', 'g'], handler: move('Home') },
   { id: 'move-last', label: 'Go to the last item', group: 'Moving', keys: ['G'], handler: move('End') },
+  { id: 'tab-next', label: 'Go to the next canvas tab', group: 'Moving', keys: ['g', 't'], handler: stepCanvasTab(1) },
+  { id: 'tab-prev', label: 'Go to the previous canvas tab', group: 'Moving', keys: ['g', 'T'], handler: stepCanvasTab(-1) },
+  ...[1, 2, 3, 4, 5, 6, 7, 8].map((slot) => canvasTabEntry(slot, `Open canvas tab ${slot}`)),
+  canvasTabEntry(9, 'Open the last canvas tab'),
   { id: 'move-left', label: 'Move left', group: 'Moving', keys: ['h'], handler: move('ArrowLeft') },
   { id: 'move-down', label: 'Move down', group: 'Moving', keys: ['j'], handler: move('ArrowDown') },
   { id: 'move-up', label: 'Move up', group: 'Moving', keys: ['k'], handler: move('ArrowUp') },
   { id: 'move-right', label: 'Move right', group: 'Moving', keys: ['l'], handler: move('ArrowRight') },
+  { id: 'session-prev', label: 'Go to the previous session', group: 'Moving', keys: ['H'], handler: stepSession(-1) },
+  { id: 'session-next', label: 'Go to the next session', group: 'Moving', keys: ['L'], handler: stepSession(1) },
   { id: 'prefix-w', label: 'Move to another area…', group: 'Moving', keys: ['w'], opensLevel: true, handler: startPrefix('w') },
   { id: 'area-previous', label: 'Move to the previous area', group: 'Moving', keys: ['w', 'h'], handler: moveArea(-1) },
   { id: 'area-next', label: 'Move to the next area', group: 'Moving', keys: ['w', 'l'], handler: moveArea(1) },
