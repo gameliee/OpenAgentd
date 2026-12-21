@@ -62,15 +62,17 @@ export default async function vimMode({ page, expect, step, open, phone, sandbox
   }
 
   await step("the Vim mode switch is offered on a desktop and never on a phone", async () => {
-    await openKeyboardSettings()
     if (phone) {
-      await expect(vimSwitch).toHaveCount(0)
       // A stored switch from before the phone rule must not turn Vim mode on.
+      await open("/")
       await page.evaluate(() => {
         const raw = JSON.parse(localStorage.getItem("oa.display.v1") ?? '{"state":{},"version":0}')
         raw.state = { ...raw.state, vimMode: true }
         localStorage.setItem("oa.display.v1", JSON.stringify(raw))
       })
+      await openKeyboardSettings()
+      await expect(vimSwitch).toHaveCount(0)
+      await shot("phone-stored-vim-off")
       await open(`/${id}`)
       const finalTurn = transcript.getByText(`Final turn ${run}`)
       await expect(finalTurn).toBeVisible()
@@ -84,11 +86,9 @@ export default async function vimMode({ page, expect, step, open, phone, sandbox
       await page.keyboard.type("phone typing")
       await expect(input).toHaveValue("phone typing")
       await input.fill("")
-      await openKeyboardSettings()
-      await expect(vimSwitch).toHaveCount(0)
-      await shot("phone-stored-vim-off")
       return
     }
+    await openKeyboardSettings()
     await expect(vimSwitch).toBeVisible()
     await expect(vimSwitch).toHaveAttribute("aria-checked", "false")
     await expect(page.getByRole("button", { name: "Change the leader key" })).toHaveCount(0)
