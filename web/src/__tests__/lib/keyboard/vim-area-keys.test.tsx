@@ -5,8 +5,7 @@
  * direction and wrap-around through the real focus regions, the same target
  * F6 reaches, the prefix as a no-op in text fields, the next-keys strip mark
  * while w waits (no timer, Esc ends it, an unmatched key drops the prefix and
- * acts as itself), the same bare keys on every OS, and the shortcuts sheet
- * reading the new entries from the one table.
+ * acts as itself), and the same bare keys on every OS.
  */
 import '@testing-library/jest-dom'
 import { afterEach, beforeEach, describe, expect, it, mock } from 'bun:test'
@@ -202,9 +201,6 @@ describe('Vim mode — w area keys through the real focus regions', () => {
     actPress(areas.dock, 'w')
     actPress(areas.dock, 'w')
     expect(id()).toBe('health')
-
-    // F6 is unchanged for hidden/inert areas and memory, as the focus-regions test holds.
-    expect(document.querySelector('[data-focus-region="sidebar"]')).not.toBeNull()
   })
 })
 
