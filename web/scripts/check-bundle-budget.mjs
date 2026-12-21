@@ -217,7 +217,16 @@ export const LAZY_SURFACES = ['SettingsModal', 'TelemetryOverlay', 'settings.plu
 // terminal's F6 passthrough. With the leader key setting on the Vim slice it
 // measures 2,018,845 bytes raw, 682,725 gzip and a 1,015,879 largest chunk on
 // Bun 1.4.5, so the limits rose to the values below.
-export const LIMITS = { eagerBytes: 2_018_950, eagerGzipBytes: 682_800, largestChunkBytes: 1_016_000 }
+// Vim mode's movement keys (gg/G, H/L sessions, gt/gT and g1-g9 canvas tabs)
+// keep the new handlers in the lazy Vim chunks; startup keeps the sidebar's
+// session-step registration so H and L work from any area. It measures
+// 2,019,303 bytes raw, 682,840 gzip and a 1,016,337 largest chunk on Bun
+// 1.4.5, so the limits rose to the values below.
+// H/L's returned focus keeps region capture and restore in startup beside the
+// sidebar hook that steps sessions. It measures 2,020,150 bytes raw, 683,141
+// gzip and a 1,017,184 largest chunk on Bun 1.4.5, so the limits rose to the
+// values below.
+export const LIMITS = { eagerBytes: 2_020_250, eagerGzipBytes: 683_200, largestChunkBytes: 1_017_300 }
 
 /** Each lazy surface must have a chunk of its own, outside the startup path. */
 export function lazySurfaceFailures(directory, names = LAZY_SURFACES) {
