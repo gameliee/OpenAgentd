@@ -438,7 +438,7 @@ describe('PreviewTabView', () => {
       const keymaps = commands.filter((c) => c.type === 'keymap')
       const last = keymaps[keymaps.length - 1]
       if (!last) throw new Error('no keymap sent yet')
-      return (last.keymap as { chords: Forwarded[] }).chords
+      return last.keymap as { chords: Forwarded[]; bare?: boolean }
     }
     const bare = (key: string) => (chord: Forwarded) => chord.key === key && !chord.mod && !chord.ctrl && !chord.shift && !chord.alt
     await waitFor(() => expect(latest().some(bare(' '))).toBe(true))

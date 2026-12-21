@@ -304,6 +304,44 @@ describe('preview inspector', () => {
       expect(received.some((m) => m.type === 'end')).toBe(false)
     })
 
+    it('forwards any unhandled bare printable key while Vim mode is on, never from a field or a page handler', async () => {
+      keys = []
+      sendFromParent({ type: 'keymap', keymap: { mac: false, escape: false, bare: true, chords: [] } })
+      frame.document.body.insertAdjacentHTML('beforeend', [
+        '<input id="field">',
+        '<textarea id="writer"></textarea>',
+        '<select id="picker"><option>a</option></select>',
+        '<div id="editor" contenteditable="true">x</div>',
+        '<button id="button">Go</button>',
+      ].join(''))
+      const target = (id: string) => frame.document.getElementById(id) as HTMLElement
+      // Every field keeps its keys, shifted or not, and so does Space on a control.
+      for (const id of ['field', 'writer', 'picker', 'editor']) {
+        expect(press(target(id), { key: 'x' }).defaultPrevented).toBe(false)
+        expect(press(target(id), { key: 'j' }).defaultPrevented).toBe(false)
+      }
+      expect(press(target('button'), { key: ' ' }).defaultPrevented).toBe(false)
+      // Unbound printable keys and Space off controls go to the dock.
+      expect(press(frame.document.body, { key: 'x' }).defaultPrevented).toBe(true)
+      expect(press(frame.document.body, { key: '?' }).defaultPrevented).toBe(true)
+      expect(press(frame.document.body, { key: ' ' }).defaultPrevented).toBe(true)
+      // Named, non-printable keys stay with the page.
+      expect(press(frame.document.body, { key: 'Enter' }).defaultPrevented).toBe(false)
+      expect(press(frame.document.body, { key: 'ArrowDown' }).defaultPrevented).toBe(false)
+      // The page handles its own key first, and IME composition stays with the page.
+      frame.document.body.addEventListener('keydown', (event) => { if ((event as KeyboardEvent).key === 'j') event.preventDefault() }, { once: true })
+      expect(press(frame.document.body, { key: 'j' }).defaultPrevented).toBe(true)
+      expect(press(frame.document.body, { key: 'k', isComposing: true }).defaultPrevented).toBe(false)
+      await settle()
+      expect(keys.map((m) => m.key)).toEqual(['x', '?', ' '])
+
+      // With Vim mode off the dock sends no bare flag (or adds bare chords), so a bare key stays with the page.
+      sendFromParent({ type: 'keymap', keymap: { mac: false, escape: false, chords: [] } })
+      expect(press(frame.document.body, { key: 'z' }).defaultPrevented).toBe(false)
+      await settle()
+      expect(keys.map((m) => m.key)).toEqual(['x', '?', ' '])
+    })
+
     it('forwards unhandled Escape, but Escape leaves inspect mode first', async () => {
       press(frame.document.body, { key: 'Escape' })
       sendFromParent({ type: 'set-mode', mode: 'inspect' })

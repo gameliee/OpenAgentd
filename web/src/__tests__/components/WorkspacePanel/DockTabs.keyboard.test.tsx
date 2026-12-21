@@ -14,6 +14,8 @@ import { act, cleanup, fireEvent, screen, waitFor } from '@testing-library/react
 import { useGitPanelStore } from '@/stores/useGitPanelStore'
 import { useTerminalStore, _resetTerminalStoreForTests } from '@/stores/useTerminalStore'
 import { _resetKeyboardForTests } from '@/lib/keyboard/dispatcher'
+import { installVimModeBindings } from '@/lib/keyboard/vim-bindings'
+import { useDisplayPrefsStore } from '@/stores/useDisplayPrefsStore'
 
 const WORKSPACE = '/repo/project'
 const filesResponse = { workspace: WORKSPACE, truncated: false, files: [] }
@@ -73,6 +75,14 @@ const isActive = (name: string) => tab(name).getAttribute('aria-current') === 't
 const frame = () => act(async () => { await new Promise((resolve) => requestAnimationFrame(() => resolve(null))) })
 /** Click a tab: it becomes active. */
 const pick = (name: string) => act(async () => { tab(name).click() })
+/** A plain key press on a target (no Ctrl). */
+function pressKey(key: string, target: EventTarget, init: KeyboardEventInit = {}) {
+  return act(async () => {
+    const event = new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true, ...init })
+    target.dispatchEvent(event)
+    return event
+  })
+}
 
 function press(key: string, mods: { shiftKey?: boolean } = {}, target: EventTarget = document.activeElement ?? document.body) {
   const code = /^[1-9]$/.test(key) ? `Digit${key}` : key
@@ -163,6 +173,41 @@ describe('dock tab keys', () => {
       expect(isActive('Terminal 1')).toBe(true)
     } finally {
       os = 'linux'
+    }
+  })
+
+  it('steps between tabs with Left and Right, wrapping at both ends', async () => {
+    await renderDock()
+    const first = tab('Terminal 1')
+    act(() => first.focus())
+    await pressKey('ArrowRight', first)
+    expect(isActive('Terminal 2')).toBe(true)
+    expect(document.activeElement).toBe(tab('Terminal 2'))
+    await pressKey('ArrowLeft', tab('Terminal 2'))
+    expect(isActive('Terminal 1')).toBe(true)
+    expect(document.activeElement).toBe(tab('Terminal 1'))
+    act(() => tab('Changes').focus())
+    await pressKey('ArrowLeft', tab('Changes'))
+    expect(isActive('Terminal 3')).toBe(true)
+    expect(document.activeElement).toBe(tab('Terminal 3'))
+  })
+
+  it('takes h and l as Left and Right in the tab strip while Vim mode is on', async () => {
+    await renderDock()
+    useDisplayPrefsStore.setState({ vimMode: true })
+    const dispose = installVimModeBindings()
+    try {
+      const first = tab('Terminal 1')
+      act(() => first.focus())
+      await pressKey('l', first)
+      expect(isActive('Terminal 2')).toBe(true)
+      expect(document.activeElement).toBe(tab('Terminal 2'))
+      await pressKey('h', tab('Terminal 2'))
+      expect(isActive('Terminal 1')).toBe(true)
+      expect(document.activeElement).toBe(tab('Terminal 1'))
+    } finally {
+      dispose()
+      useDisplayPrefsStore.setState({ vimMode: false })
     }
   })
 

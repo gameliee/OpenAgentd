@@ -352,13 +352,26 @@ export function DockTabBar({
   }, [tabs.length, activeTabId])
   const overflowing = view.clipped !== 'none'
   const viewCount = tabs.filter(isViewTab).length
-  // ⌥⇧←/→ moves the focused tab one place; focus stays on it.
+  // ←/→ on a focused tab steps to the previous/next tab and takes focus with
+  // it (wrap-around, like ⌃Tab); Vim mode's h/l are those arrows. ⌥⇧←/→ moves
+  // the focused tab one place; focus stays on it.
   const handleStripKeyDown = (event: React.KeyboardEvent<HTMLDivElement>) => {
+    const target = event.target as Element
+    const id = target.closest(`[${DOCK_TAB_ATTR}]`)?.getAttribute(DOCK_TAB_ATTR)
+    const index = id ? tabs.findIndex((tab) => tab.id === id) : -1
+    if ((event.key === 'ArrowLeft' || event.key === 'ArrowRight')
+      && !event.altKey && !event.ctrlKey && !event.metaKey && !event.shiftKey) {
+      if (index < 0 || tabs.length < 2) return
+      event.preventDefault()
+      const next = tabs[(index + (event.key === 'ArrowRight' ? 1 : -1) + tabs.length) % tabs.length]
+      if (!next) return
+      onActivate(next.id)
+      focusTabButton(stripRef.current, next.id)
+      return
+    }
     if (!moveAndFocus) return
     const direction = matchChord(event.nativeEvent, MOVE_TAB_LEFT_CHORD, os) ? -1 : matchChord(event.nativeEvent, MOVE_TAB_RIGHT_CHORD, os) ? 1 : 0
     if (direction === 0) return
-    const id = (event.target as Element).closest(`[${DOCK_TAB_ATTR}]`)?.getAttribute(DOCK_TAB_ATTR)
-    const index = id ? tabs.findIndex((tab) => tab.id === id) : -1
     if (!id || index < 0) return
     event.preventDefault()
     const to = index + direction

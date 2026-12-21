@@ -704,10 +704,12 @@
   // Key presses in the page never reach the dock. Once the dock sends its
   // keymap (the app's shortcuts), chords the page left alone are forwarded
   // after the page's own handlers, plus unhandled Escape; the dock replays
-  // them as if pressed in the app. A keymap marked `vim` also reports `end`
-  // when a key was not forwarded, so the dock ends its pending prefix wait.
-  // Before that (an older dock), only the fixed Cmd/Ctrl+W and Alt+C below
-  // are forwarded.
+  // them as if pressed in the app. While Vim mode is on, the keymap's `bare`
+  // flag also forwards any bare printable key the page left unhandled, never
+  // from a field or a control that Space activates, and a keymap marked `vim`
+  // reports `end` when a key was not forwarded, so the dock ends its pending
+  // prefix wait. Before a keymap arrives (an older dock), only the fixed
+  // Cmd/Ctrl+W and Alt+C below are forwarded.
   var KEYS_NS = 'openagentd-keys';
   var keymap = null;
 
@@ -721,6 +723,7 @@
       mac: value.mac === true,
       escape: value.escape === true,
       vim: value.vim === true,
+      bare: value.bare === true,
       chords: value.chords.filter(function (c) { return c && typeof c.key === 'string'; }).slice(0, 64),
     };
   }
@@ -747,11 +750,25 @@
     return false;
   }
 
+  // A bare printable key the Vim key gate owns: one character, or a glyph
+  // that is not an ASCII key name (Enter, ArrowDown, F5, Dead). Fields and
+  // controls that Space activates keep their keys.
+  function bareKeyHit(event) {
+    if (!keymap.bare) return false;
+    if (event.metaKey || event.ctrlKey || event.altKey) return false;
+    var key = event.key;
+    if (!key) return false;
+    if (key.length > 1 && /^[A-Za-z][A-Za-z0-9_]*$/.test(key)) return false;
+    if (isEditable(event.target)) return false;
+    if (key === ' ' && spaceActivates(event.target)) return false;
+    return true;
+  }
+
   function onKeyForward(event) {
     if (!keymap || event.isComposing) return;
     if (!event.defaultPrevented) {
       var escape = keymap.escape && event.key === 'Escape' && !event.metaKey && !event.ctrlKey && !event.altKey && !event.shiftKey;
-      if (escape || keymapHit(event)) {
+      if (escape || keymapHit(event) || bareKeyHit(event)) {
         event.preventDefault();
         try {
           w.parent.postMessage({ ns: KEYS_NS, v: 1, type: 'key', key: event.key, code: event.code, metaKey: event.metaKey, ctrlKey: event.ctrlKey, shiftKey: event.shiftKey, altKey: event.altKey }, '*');
