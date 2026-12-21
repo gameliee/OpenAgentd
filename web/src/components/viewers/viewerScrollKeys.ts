@@ -8,7 +8,7 @@ import type { KeyboardEvent } from 'react'
 import { isEditableTarget } from '@/lib/keyboard/is-editable-target'
 import { scrollByLines, VIM_SCROLL_LINES } from '@/lib/keyboard/scroll-step'
 import { isMobileApp } from '@/lib/mobile-app'
-import { MOBILE_QUERY } from '@/lib/mobile-query'
+import { MOBILE_QUERY } from '@/lib/page/mobile-query'
 import { hasFinePointer } from '@/lib/pointer'
 import { useDisplayPrefsStore } from '@/stores/useDisplayPrefsStore'
 

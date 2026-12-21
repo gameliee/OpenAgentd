@@ -22,7 +22,7 @@
 import { useIsMobile } from '@/hooks/use-mobile'
 import { useTouchFirst } from '@/hooks/use-touch-first'
 import { isMobileApp } from '@/lib/mobile-app'
-import { MOBILE_QUERY } from '@/lib/mobile-query'
+import { MOBILE_QUERY } from '@/lib/page/mobile-query'
 import { reloadWindow } from '@/lib/page/reload'
 import { hasFinePointer } from '@/lib/pointer'
 import { useDisplayPrefsStore } from '@/stores/useDisplayPrefsStore'

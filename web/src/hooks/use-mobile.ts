@@ -1,6 +1,6 @@
 import * as React from "react"
 
-import { MOBILE_QUERY } from '@/lib/mobile-query'
+import { MOBILE_QUERY } from '@/lib/page/mobile-query'
 
 export { MOBILE_QUERY }
 
