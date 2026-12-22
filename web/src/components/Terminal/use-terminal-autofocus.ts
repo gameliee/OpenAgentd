@@ -16,9 +16,9 @@
  *   the composer by itself.
  * - A later terminal in the same mount (a reconnect swapped in a new one)
  *   takes focus only if nothing else holds it, never from a text field.
- * - A strip key that opened the tab (Left/Right, or Vim h/l) skips the focus
- *   for the whole mount, so the strip keeps focus and the next key keeps
- *   stepping instead of typing into the shell.
+ * - A strip key that opened the tab (Left/Right, Vim h/l, or Vim gt/gT and
+ *   g1-g9) skips the focus for the whole mount, so focus stays where it was
+ *   and the next key keeps stepping instead of typing into the shell.
  */
 import { useEffect, useRef, type RefObject } from 'react'
 

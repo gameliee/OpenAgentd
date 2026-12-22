@@ -1,7 +1,7 @@
 /**
- * Stepping onto a terminal tab with a strip key (Left/Right or Vim h/l)
- * keeps focus in the strip: the loaded terminal view skips its open-time
- * autofocus, while clicking the tab still opens it focused.
+ * Stepping onto a terminal tab with a strip key (Left/Right, Vim h/l, or Vim
+ * gt/gT and g1-g9) keeps focus where it was: the loaded terminal view skips
+ * its open-time autofocus, while clicking the tab still opens it focused.
  */
 import { afterEach, beforeEach, describe, expect, it, mock } from 'bun:test'
 import { act, cleanup, screen, waitFor } from '@testing-library/react'

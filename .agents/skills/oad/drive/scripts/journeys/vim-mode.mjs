@@ -30,10 +30,15 @@ export default async function vimMode({ page, expect, step, open, phone, sandbox
   const scrollTop = () => transcript.evaluate((el) => el.scrollTop)
   const fromEnd = () => transcript.evaluate((el) => el.scrollHeight - el.clientHeight - el.scrollTop)
   // A reloaded session restores its terminal tab, whose open-time autofocus
-  // can land after the first click; wait for it before taking focus elsewhere.
+  // can land after the first click; wait for the restored dock tab and, when
+  // it is a terminal, for its input to attach and take focus before moving on.
   const settleRestoredTerminalFocus = async () => {
+    const activeTab = page.locator('[data-focus-region="dock"] button[aria-current="true"]').first()
+    await expect(activeTab).toBeVisible()
+    const tabId = await activeTab.evaluate((el) => el.closest("[data-dock-tab]")?.getAttribute("data-dock-tab") ?? "")
+    if (!tabId.startsWith("terminal:")) return
     const terminalInput = page.getByRole("textbox", { name: "Terminal input" })
-    if ((await terminalInput.count()) === 0) return
+    await expect(terminalInput).toBeAttached()
     await expect.poll(() => terminalInput.evaluate((el) => el === document.activeElement)).toBe(true)
   }
   const windowRows = () => transcript.locator("[data-window-row]").evaluateAll((els) => els.map((el) => el.getAttribute("data-window-row")))
