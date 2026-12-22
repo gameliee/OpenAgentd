@@ -209,7 +209,9 @@ fn check_names_what_each_fixture_adds() {
         assert!(out.contains(want), "{want:?} missing from:\n{out}");
     }
     let echo = out.lines().find(|l| l.trim_start().starts_with("echo  ")).unwrap_or_else(|| panic!("no echo server line in:\n{out}"));
-    assert!(echo.ends_with(&Path::new("bin").join("echo-mcp").display().to_string()), "the exact command is shown: {echo}");
+    // A path with a space is shell-quoted as one word, so the line ends with a closing quote.
+    let exact = Path::new("bin").join("echo-mcp").display().to_string();
+    assert!(echo.ends_with(&exact) || echo.ends_with(&format!("{exact}'")), "the exact command is shown: {echo}");
     // The code ran (it declares no tool) and nothing was installed.
     assert!(out.contains("Tools  (the code ran once, with no permissions)"), "{out}");
     assert!(!sb.plugins().exists(), "check installs nothing");
