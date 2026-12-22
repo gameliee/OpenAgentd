@@ -21,6 +21,10 @@ import { isPrimaryModifierOS } from '@/lib/keyboard-shortcut'
 
 import type { KeyChord } from './chord'
 
+// The key table already loads this chunk; re-exporting the mobile availability
+// rule keeps viewer scroll keys on the same predicate without a new eager preload.
+export { isVimModeAvailable } from './vim-availability'
+
 export const FRAME_KEYS_NS = 'openagentd-keys'
 
 interface ForwardedChord {
@@ -107,9 +111,18 @@ function parseForwardedKey(data: unknown): KeyboardEventInit | null {
   }
 }
 
+/** Key events replayed from a frame's forwarder, so the key gate can refuse keys a page sent. */
+const forwardedKeys = new WeakSet<KeyboardEvent>()
+
+/** True for a key event the host replayed from an embedded page's forwarder. */
+export function isFrameForwardedKey(event: KeyboardEvent): boolean {
+  return forwardedKeys.has(event)
+}
+
 /** Replay a forwarded key on the iframe, as if pressed there in the app. */
 function redispatchFrameKey(frame: HTMLIFrameElement, init: KeyboardEventInit): boolean {
   const event = new KeyboardEvent('keydown', { ...init, bubbles: true, cancelable: true })
+  forwardedKeys.add(event)
   frame.dispatchEvent(event)
   return event.defaultPrevented
 }

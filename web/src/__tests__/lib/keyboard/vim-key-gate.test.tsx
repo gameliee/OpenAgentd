@@ -202,8 +202,15 @@ describe('Vim mode — the one key table', () => {
       'area-next': { label: 'Move to the next area', group: 'Moving', keys: ['w', 'l'] },
       'area-cycle': { label: 'Cycle to the next area', group: 'Moving', keys: ['w', 'w'] },
       'leader': { label: 'Leader key', group: 'Moving', keys: [' '] },
+      'find': { label: 'Find in the area in front', group: 'Reading', keys: ['/'] },
+      'find-next': { label: 'Next match', group: 'Reading', keys: ['n'] },
+      'find-previous': { label: 'Previous match', group: 'Reading', keys: ['N'] },
       'reload-preview': { label: 'Reload the preview page', group: 'Reading', keys: ['r'] },
+      'reload-window': { label: 'Reload the window', group: 'Reading', keys: ['R'] },
+      'command-palette': { label: 'Command palette', group: 'App', keys: [':'] },
+      'shortcuts': { label: 'Keyboard shortcuts', group: 'App', keys: ['?'] },
       'write': { label: 'Write a message', group: 'Writing', keys: ['i'] },
+      'write-from-anywhere': { label: 'Write a message from anywhere', group: 'Writing', keys: ['g', 'i'] },
     }
     expect(VIM_KEY_TABLE.map((entry) => entry.id).sort()).toEqual(Object.keys(expected).sort())
     for (const entry of VIM_KEY_TABLE) {

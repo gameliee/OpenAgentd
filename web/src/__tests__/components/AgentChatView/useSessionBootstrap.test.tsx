@@ -132,16 +132,37 @@ describe('useSessionBootstrap type-to-focus', () => {
     const insertText = mock((_text: unknown) => {})
     const focus = mock(() => {})
     render(<Harness isMobile={false} loadSession={mock(async () => {})} connectStream={() => new AbortController()} inputRef={composerRef({ insertText, focus })} />)
+    const dispose = installVimModeBindings()
     const area = document.createElement('div')
     area.setAttribute('data-focus-region', 'transcript')
     document.body.appendChild(area)
     try {
       for (const key of ['h', 'j', 'k', 'r', 'x', 'G', '7', '?', ' ']) type(area, key)
     } finally {
+      dispose()
       area.remove()
     }
     expect(insertText).not.toHaveBeenCalled()
     expect(focus).not.toHaveBeenCalled()
+  })
+
+  it('keeps type-to-focus on a touch screen even when Vim mode is stored on', () => {
+    useDisplayPrefsStore.setState({ vimMode: true })
+    const realMatchMedia = window.matchMedia
+    window.matchMedia = ((query: string) => ({
+      matches: query === '(pointer: coarse)',
+      media: query,
+      addEventListener() {},
+      removeEventListener() {},
+    })) as unknown as typeof window.matchMedia
+    try {
+      const insertText = mock((_text: unknown) => {})
+      render(<Harness isMobile={false} loadSession={mock(async () => {})} connectStream={() => new AbortController()} inputRef={composer(insertText)} />)
+      type(document.body, 'h')
+      expect(insertText).toHaveBeenCalledWith('h')
+    } finally {
+      window.matchMedia = realMatchMedia
+    }
   })
 
   it('puts focus in the composer when i is pressed in Vim mode', () => {

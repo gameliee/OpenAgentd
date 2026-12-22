@@ -16,10 +16,10 @@ import { SearchBar } from '@/components/ui/search-bar'
 import { useIsPhone } from '@/hooks/use-is-phone'
 import { usePlatform } from '@/hooks/use-platform'
 import { useShortcutLabel } from '@/lib/keyboard/hooks'
+import { useVimModeEnabled } from '@/lib/keyboard/vim-key-table'
 import { shortcutHelp, type ShortcutHelpGroup } from '@/lib/keyboard/help'
 import { cn } from '@/lib/utils'
 import { useUIStore } from '@/stores/useUIStore'
-import { useDisplayPrefsStore } from '@/stores/useDisplayPrefsStore'
 import { isOverlayOpen } from '@/stores/overlay-state'
 
 /** The groups with what matches ``query``: an area's name keeps the whole area. */
@@ -46,7 +46,7 @@ export function KeyboardShortcutsSheet() {
   const isPhone = useIsPhone()
   const [query, setQuery] = useState('')
   const fieldRef = useRef<HTMLInputElement>(null)
-  const vimMode = useDisplayPrefsStore((s) => s.vimMode)
+  const vimMode = useVimModeEnabled()
   const groups = filterGroups(shortcutHelp(os, { desktopApp: isTauri, vimMode }), isPhone ? '' : query)
   // The overlay switchers, spelled for this platform (Ctrl+K off a Mac).
   const shortcut = useShortcutLabel()
@@ -94,7 +94,7 @@ export function KeyboardShortcutsSheet() {
                   <div key={entry.label} className={COMPACT_ROW}>
                     <span className={cn('min-w-0 flex-1', TEXT.label)}>{entry.label}</span>
                     <span className="flex shrink-0 items-center gap-1">
-                      {entry.keys.map((key) => <Kbd key={key}>{key}</Kbd>)}
+                      {entry.keys.map((key, index) => <Kbd key={`${key}-${index}`}>{key}</Kbd>)}
                     </span>
                   </div>
                 ))}

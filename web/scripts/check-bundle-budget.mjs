@@ -226,7 +226,15 @@ export const LAZY_SURFACES = ['SettingsModal', 'TelemetryOverlay', 'settings.plu
 // sidebar hook that steps sessions. It measures 2,020,150 bytes raw, 683,141
 // gzip and a 1,017,184 largest chunk on Bun 1.4.5, so the limits rose to the
 // values below.
-export const LIMITS = { eagerBytes: 2_020_250, eagerGzipBytes: 683_200, largestChunkBytes: 1_017_300 }
+// Vim mode's find, focus, overlay and reload keys keep the new table entries,
+// find handlers, composer-Esc rule and window reload in lazy chunks; startup
+// keeps only the tiny find-target registry hook the chat, terminal and viewers
+// register with, the shared reloadWindow helper the palette and R call, and
+// the find bar's marker attribute. Combined with the movement and H/L focus
+// startup bytes on this slice it measures 2,020,791 bytes raw, 683,382 gzip
+// and a 1,017,721 largest chunk on Bun 1.4.5, so the limits rose to the values
+// below.
+export const LIMITS = { eagerBytes: 2_020_900, eagerGzipBytes: 683_450, largestChunkBytes: 1_017_850 }
 
 /** Each lazy surface must have a chunk of its own, outside the startup path. */
 export function lazySurfaceFailures(directory, names = LAZY_SURFACES) {

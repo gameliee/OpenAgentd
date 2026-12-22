@@ -30,8 +30,9 @@
  * ``KEY_HINT_VIEWS``, and ``endKeyHints`` ends it early.
  *
  * ``vimMode``: bare keys run from one key table or never type (``lib/keyboard/vim-key-table``).
- * It is on a device with a fine pointer only; a phone never shows the switch,
- * so a touch install keeps it off.
+ * It is offered only on a device with a fine pointer off mobile; the mobile app,
+ * phone layout and touch-first screens keep Vim mode off even if the stored
+ * switch says on (``lib/keyboard/vim-key-table``).
  *
  * ``vimLeader``: the key that opens the next-keys strip and waits for the next
  * key, one printable character, Space by default (``lib/keyboard/vim-next-keys``).

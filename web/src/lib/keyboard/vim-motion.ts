@@ -14,20 +14,14 @@
  * focused, gg/G ask it to go to the top or bottom instead; a control in the
  * dock keeps its own Home and End.
  */
+import { focusChatComposer } from '@/lib/focus/chat-input'
+import { enterRegion, visibleRegions } from '@/lib/focus-regions'
+
+import { activeArea } from './vim-area'
 import { VIM_SCROLL_LINES } from './scroll-step'
 import { vimPreviewTarget } from './vim-preview'
 
 export type VimMotionKey = 'ArrowDown' | 'ArrowUp' | 'ArrowLeft' | 'ArrowRight' | 'Home' | 'End'
-
-/** The focused area and the element a key pressed there would target. */
-export function activeArea(): { region: HTMLElement; target: Element } | null {
-  const active = document.activeElement
-  const focused = active instanceof Element ? active.closest<HTMLElement>('[data-focus-region]') : null
-  const region = focused ?? document.querySelector<HTMLElement>('[data-focus-region="transcript"]')
-  if (!region) return null
-  const target = active instanceof Element && active !== region && region.contains(active) ? active : region
-  return { region, target }
-}
 
 /** Press the mapped arrow, Home or End key into the area in front. */
 export function pressIntoArea(key: VimMotionKey): boolean {
@@ -48,5 +42,15 @@ export function pressIntoArea(key: VimMotionKey): boolean {
 
 /** Put focus in the composer so the next keys are words. */
 export function focusComposer(): void {
-  if (typeof window !== 'undefined') window.dispatchEvent(new CustomEvent('focus-chat-input'))
+  focusChatComposer()
+}
+
+/** Move focus out of the composer to another visible area, leaving its draft in place. */
+export function leaveComposer(): boolean {
+  if (typeof document === 'undefined') return false
+  const regions = visibleRegions().filter((region) => region.getAttribute('data-focus-region') !== 'composer')
+  const target = regions.find((region) => region.getAttribute('data-focus-region') === 'transcript') ?? regions[0]
+  if (!target) return false
+  enterRegion(target)
+  return document.activeElement === target || target.contains(document.activeElement)
 }

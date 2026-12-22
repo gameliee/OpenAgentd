@@ -49,7 +49,7 @@ import type { DesignFeedback } from '@/lib/design-feedback'
 import { useShortcut } from '@/lib/keyboard/hooks'
 import { formatChord } from '@/lib/keyboard/chord'
 import { frameKeymap, useFrameKeys } from '@/lib/keyboard/frames'
-import { vimForwardedChords } from '@/lib/keyboard/vim-key-table'
+import { useVimModeEnabled, vimForwardedChords } from '@/lib/keyboard/vim-key-table'
 import { hideVimWriteHint } from '@/lib/keyboard/vim-hint'
 import { endVimPrefix } from '@/lib/keyboard/vim-prefix'
 import { useDisplayPrefsStore } from '@/stores/useDisplayPrefsStore'
@@ -211,7 +211,7 @@ export function PreviewTabView({ workspace, tabId, target, navKey, onPreviewId, 
   const docRef = useRef<string | null>(null)
   const osRef = useRef(os)
   osRef.current = os
-  const vimMode = useDisplayPrefsStore((s) => s.vimMode)
+  const vimMode = useVimModeEnabled()
   const vimLeader = useDisplayPrefsStore((s) => s.vimLeader)
   const vimModeRef = useRef(vimMode)
   vimModeRef.current = vimMode

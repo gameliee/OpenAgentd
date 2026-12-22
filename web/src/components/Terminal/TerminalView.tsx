@@ -37,6 +37,7 @@ import { useTouchFirst } from '@/hooks/use-touch-first'
 import { getPlatform } from '@/hooks/use-platform'
 import { useThemePreference } from '@/hooks/useThemePreference'
 import { copyText } from '@/lib/copy-text'
+import { useVimFindTarget } from '@/lib/keyboard/vim-find-target'
 import { lazySurface } from '@/lib/lazy-surface'
 import { cn } from '@/lib/utils'
 import { useDisplayPrefsStore } from '@/stores/useDisplayPrefsStore'
@@ -205,6 +206,7 @@ export function TerminalView({ sessionId, autoFocus = true }: TerminalViewProps)
     const seed = selected !== '' && selected.length <= 200 && !selected.includes('\n') ? selected : ''
     setFind((open) => ({ seed, signal: (open?.signal ?? 0) + 1 }))
   }, [sessionId])
+  useVimFindTarget('terminal', 'dock', openFind, handleReady)
 
   const closeFind = useCallback(() => {
     setFind(null)

@@ -6,6 +6,7 @@
  */
 import type { KeyboardEvent } from 'react'
 import { isEditableTarget } from '@/lib/keyboard/is-editable-target'
+import { isVimModeAvailable } from '@/lib/keyboard/frames'
 import { scrollByLines, VIM_SCROLL_LINES } from '@/lib/keyboard/scroll-step'
 import { useDisplayPrefsStore } from '@/stores/useDisplayPrefsStore'
 
@@ -14,7 +15,7 @@ export function handleViewerScrollKey(event: KeyboardEvent<HTMLElement>): void {
   if (event.shiftKey) return
   const key = event.key
   if (key !== 'ArrowDown' && key !== 'ArrowUp' && key !== 'Home' && key !== 'End') return
-  if (!useDisplayPrefsStore.getState().vimMode) return
+  if (!useDisplayPrefsStore.getState().vimMode || !isVimModeAvailable()) return
   // A field inside the rendered content keeps its arrow keys.
   if (isEditableTarget(event.target, false)) return
   const el = event.currentTarget

@@ -42,6 +42,7 @@ import { useShortcutLabel } from '@/lib/keyboard/hooks'
 import { useDisplayPrefsStore } from '@/stores/useDisplayPrefsStore'
 import { isMenuKey, menuPointFor } from '@/lib/focus/item-keys'
 import { matchChord } from '@/lib/keyboard/chord'
+import { isVimModeAvailable } from '@/lib/keyboard/frames'
 import { isEditableTarget } from '@/lib/keyboard/is-editable-target'
 import { useFlipReorder } from '@/hooks/useFlipReorder'
 import { cn } from '@/lib/utils'
@@ -355,10 +356,10 @@ export function DockTabBar({
   const overflowing = view.clipped !== 'none'
   const viewCount = tabs.filter(isViewTab).length
   // ←/→ on a focused tab steps to the previous/next tab and takes focus with
-  // it (wrap-around, like ⌃Tab); while Vim mode is on, Home/End go to the
-  // first/last tab and Vim's h/l and gg/G are those keys; with the mode off
-  // Home/End stay native. ⌥⇧←/→ moves the focused tab one place; focus stays
-  // on it.
+  // it (wrap-around, like ⌃Tab); while Vim mode is on and available on this
+  // device, Home/End go to the first/last tab and Vim's h/l and gg/G are those
+  // keys; with the mode off or on mobile, Home/End stay native. ⌥⇧←/→ moves
+  // the focused tab one place; focus stays on it.
   const handleStripKeyDown = (event: React.KeyboardEvent<HTMLDivElement>) => {
     // A field inside a tab (the terminal's rename field) keeps its own keys.
     if (isEditableTarget(event.target)) return
@@ -367,7 +368,10 @@ export function DockTabBar({
     const index = id ? tabs.findIndex((tab) => tab.id === id) : -1
     const plain = !event.altKey && !event.ctrlKey && !event.metaKey && !event.shiftKey
     const stepKey = event.key === 'ArrowLeft' || event.key === 'ArrowRight'
-    const edgeKey = (event.key === 'Home' || event.key === 'End') && useDisplayPrefsStore.getState().vimMode
+    const edgeKey =
+      (event.key === 'Home' || event.key === 'End') &&
+      useDisplayPrefsStore.getState().vimMode &&
+      isVimModeAvailable()
     if (plain && (stepKey || edgeKey)) {
       if (index < 0 || (stepKey && tabs.length < 2)) return
       event.preventDefault()

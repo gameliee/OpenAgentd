@@ -66,6 +66,7 @@ export function FindBar({
     <div
       role="search"
       aria-label={label}
+      data-find-bar=""
       data-find-skip=""
       className={cn(
         'flex items-center gap-1 rounded-control border border-(--color-border-subtle) bg-(--bg-card) py-1 pr-1 pl-2 shadow-(--shadow-depth)',

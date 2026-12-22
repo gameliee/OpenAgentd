@@ -62,11 +62,33 @@ export default async function vimMode({ page, expect, step, open, phone, sandbox
   }
 
   await step("the Vim mode switch is offered on a desktop and never on a phone", async () => {
-    await openKeyboardSettings()
     if (phone) {
+      // A stored switch from before the phone rule must not turn Vim mode on.
+      await open("/")
+      await page.evaluate(() => {
+        const raw = JSON.parse(localStorage.getItem("oa.display.v1") ?? '{"state":{},"version":0}')
+        raw.state = { ...raw.state, vimMode: true }
+        localStorage.setItem("oa.display.v1", JSON.stringify(raw))
+      })
+      await openKeyboardSettings()
       await expect(vimSwitch).toHaveCount(0)
+      await shot("phone-stored-vim-off")
+      await open(`/${id}`)
+      const finalTurn = transcript.getByText(`Final turn ${run}`)
+      await expect(finalTurn).toBeVisible()
+      await finalTurn.click()
+      await page.keyboard.press("x")
+      await page.keyboard.press("Space")
+      await page.keyboard.press("g")
+      await expect(hint).toHaveCount(0)
+      await expect(nextKeys).toHaveCount(0)
+      await input.click()
+      await page.keyboard.type("phone typing")
+      await expect(input).toHaveValue("phone typing")
+      await input.fill("")
       return
     }
+    await openKeyboardSettings()
     await expect(vimSwitch).toBeVisible()
     await expect(vimSwitch).toHaveAttribute("aria-checked", "false")
     await expect(page.getByRole("button", { name: "Change the leader key" })).toHaveCount(0)
@@ -172,16 +194,24 @@ export default async function vimMode({ page, expect, step, open, phone, sandbox
   })
 
   await step("gg goes to the top and G to the bottom of the transcript", async () => {
-    // The transcript draws a window of turns, and Home draws earlier ones as it
-    // reaches the edge; the second gg reaches the very first turn, as Home does.
-    await goFirst()
+    // The transcript draws a window of turns, and Home loads the older page as
+    // it reaches the edge. Wait for those turns to land before the second gg:
+    // the view hold keeps the old top while they come in, so a second gg sent
+    // before they land would be moved back down when the page arrives.
+    const pageHeight = await transcript.evaluate((el) => el.scrollHeight)
+    await page.keyboard.press("g")
+    await page.keyboard.press("g")
     await expect.poll(fromEnd).toBeGreaterThan(1000)
+    await expect.poll(() => transcript.evaluate((el) => el.scrollHeight)).toBeGreaterThan(pageHeight)
+    await page.keyboard.press("g")
+    await page.keyboard.press("g")
+    await expect.poll(scrollTop).toBe(0)
     await page.keyboard.press("Shift+G")
     await expect.poll(fromEnd).toBeLessThanOrEqual(1)
   })
 
   await step("a prefix opens the next-keys strip, Backspace goes up a level and Esc ends it", async () => {
-    const gKeys = ["g", "t", "T", "1", "2", "3", "4", "5", "6", "7", "8", "9"]
+    const gKeys = ["g", "t", "T", "1", "2", "3", "4", "5", "6", "7", "8", "9", "i"]
     // From the bottom the first g g reveals the window's earlier turns and
     // holds the view, so a second g g reaches the very first turn.
     await goFirst()
@@ -189,6 +219,7 @@ export default async function vimMode({ page, expect, step, open, phone, sandbox
     await expect(nextKeys).toBeVisible()
     await expect.poll(stripRows).toEqual(gKeys)
     await expect(nextKeys.getByText("Go to the first item", { exact: true })).toBeVisible()
+    await expect(nextKeys.getByText("Write a message from anywhere", { exact: true })).toBeVisible()
     await page.keyboard.press("Escape")
     await expect(nextKeys).toHaveCount(0)
     await expect.poll(scrollTop).toBe(0)
@@ -273,7 +304,7 @@ export default async function vimMode({ page, expect, step, open, phone, sandbox
     await page.keyboard.press("x")
     await expect(input).toHaveValue("")
     await expect(hint).toBeVisible()
-    await page.keyboard.press("?")
+    await page.keyboard.press("q")
     await page.keyboard.press("7")
     await expect(input).toHaveValue("")
     await expect(hint).toBeVisible()
@@ -298,6 +329,71 @@ export default async function vimMode({ page, expect, step, open, phone, sandbox
     await expect(hint).toHaveCount(0)
   })
 
+  await step(": opens the command palette and ? the keyboard shortcuts sheet", async () => {
+    await transcript.getByText(`Final turn ${run}`).click()
+    await page.keyboard.press(":")
+    const palette = page.getByRole("dialog", { name: "Command palette" })
+    await expect(palette).toBeVisible()
+    await expect(palette.getByRole("textbox")).toBeFocused()
+    await page.keyboard.press("Escape")
+    await expect(palette).toHaveCount(0)
+    await transcript.getByText(`Final turn ${run}`).click()
+    await page.keyboard.press("?")
+    const sheet = page.getByRole("dialog", { name: "Keyboard shortcuts" })
+    await expect(sheet).toBeVisible()
+    await expect(sheet.getByRole("heading", { name: "Vim keybindings", exact: true })).toBeVisible()
+    await expect(sheet.getByText("Find in the area in front", { exact: true })).toBeVisible()
+    await expect(sheet.getByText("Next match", { exact: true })).toBeVisible()
+    await expect(sheet.getByText("Previous match", { exact: true })).toBeVisible()
+    await expect(sheet.getByText("Write a message from anywhere", { exact: true })).toBeVisible()
+    await expect(sheet.getByText("Reload the window", { exact: true })).toBeVisible()
+    await page.keyboard.press("Escape")
+    await expect(sheet).toHaveCount(0)
+  })
+
+  await step("/ finds in the transcript and n and N step its matches", async () => {
+    await transcript.getByText(`Final turn ${run}`).click()
+    await page.keyboard.press("/")
+    const find = page.getByRole("search", { name: "Find in session" })
+    await expect(find).toBeVisible()
+    const box = find.getByRole("searchbox", { name: "Find in session" })
+    await expect(box).toBeFocused()
+    await box.fill("turn")
+    const count = find.getByRole("status")
+    await expect.poll(async () => (await count.textContent()) ?? "").toMatch(/^1 of \d+$/)
+    const first = (await count.textContent()) ?? ""
+    const total = first.split(" of ")[1]
+    // A field keeps typing; moving focus to the transcript lets n and N step.
+    await transcript.getByText(`Final turn ${run}`).click()
+    await page.keyboard.press("n")
+    await expect(count).toHaveText(`2 of ${total}`)
+    await page.keyboard.press("Shift+N")
+    await expect(count).toHaveText(`1 of ${total}`)
+    await find.getByRole("button", { name: "Close find" }).click()
+    await expect(find).toHaveCount(0)
+  })
+
+  await step("g i puts focus in the composer from the transcript", async () => {
+    await transcript.getByText(`Final turn ${run}`).click()
+    await expect(input).not.toBeFocused()
+    await page.keyboard.press("g")
+    await expect(nextKeys).toBeVisible()
+    await expect.poll(stripRows).toEqual(["g", "t", "T", "1", "2", "3", "4", "5", "6", "7", "8", "9", "i"])
+    await page.keyboard.press("i")
+    await expect(input).toBeFocused()
+    await expect(nextKeys).toHaveCount(0)
+  })
+
+  await step("Esc leaves the composer with the draft kept", async () => {
+    await input.click()
+    await input.fill(`keep draft ${run}`)
+    await page.keyboard.press("Escape")
+    await expect(input).not.toBeFocused()
+    await expect(input).toHaveValue(`keep draft ${run}`)
+    await expect.poll(() => page.evaluate(() => document.activeElement?.getAttribute("data-focus-region") ?? "")).toBe("transcript")
+    await input.fill("")
+  })
+
   await step("the shortcuts sheet lists the mode's keys from the one key table", async () => {
     await transcript.getByText(`Final turn ${run}`).click()
     await page.keyboard.press("ControlOrMeta+/")
@@ -309,6 +405,11 @@ export default async function vimMode({ page, expect, step, open, phone, sandbox
     await expect(sheet.getByText("Go to the next canvas tab", { exact: true })).toBeVisible()
     await expect(sheet.getByText("Open the last canvas tab", { exact: true })).toBeVisible()
     await expect(sheet.getByText("Write a message", { exact: true })).toBeVisible()
+    await expect(sheet.getByText("Find in the area in front", { exact: true })).toBeVisible()
+    await expect(sheet.getByText("Next match", { exact: true })).toBeVisible()
+    await expect(sheet.getByText("Previous match", { exact: true })).toBeVisible()
+    await expect(sheet.getByText("Write a message from anywhere", { exact: true })).toBeVisible()
+    await expect(sheet.getByText("Reload the window", { exact: true })).toBeVisible()
     await expect(sheet.getByText("Leader key", { exact: true })).toBeVisible()
     await expect(sheet.getByText("Scroll the area in front three lines")).toHaveCount(0)
     await sheet.getByRole("heading", { name: "Vim keybindings", exact: true }).scrollIntoViewIfNeeded()
@@ -317,32 +418,41 @@ export default async function vimMode({ page, expect, step, open, phone, sandbox
     await expect(sheet).toHaveCount(0)
   })
 
-  await step("the next-keys strip fits a phone width while Vim mode is on", async () => {
+  await step("R reloads the window and the mode stays on", async () => {
+    await transcript.getByText(`Final turn ${run}`).click()
+    await page.evaluate(() => { window.__vimMarker = "before-reload" })
+    await Promise.all([page.waitForEvent("load"), page.keyboard.press("Shift+R")])
+    await expect(page.getByLabel("Transcript", { exact: true }).getByText(`Final turn ${run}`)).toBeVisible()
+    await expect.poll(() => page.evaluate(() => window.__vimMarker ?? null)).toBeNull()
+  })
+
+  await step("stored Vim mode switches off and unmounts its bindings at phone width", async () => {
+    await page.evaluate(() => {
+      const raw = JSON.parse(localStorage.getItem("oa.display.v1") ?? '{"state":{},"version":0}')
+      raw.state = { ...raw.state, vimMode: true }
+      localStorage.setItem("oa.display.v1", JSON.stringify(raw))
+    })
     await page.setViewportSize({ width: 402, height: 874 })
     await transcript.getByText(`Final turn ${run}`).click()
+    await page.keyboard.press("x")
     await page.keyboard.press("Space")
-    await expect(nextKeys).toBeVisible()
-    const box = await nextKeys.boundingBox()
-    expect(box).not.toBeNull()
-    expect(box.x).toBeGreaterThanOrEqual(0)
-    expect(box.x + box.width).toBeLessThanOrEqual(402)
-    expect(box.y + box.height).toBeLessThanOrEqual(874)
-    await shot("leader-strip-phone-width")
-    await page.keyboard.press("Escape")
+    await page.keyboard.press("g")
+    await expect(hint).toHaveCount(0)
     await expect(nextKeys).toHaveCount(0)
-    // w's three area keys fit the same width.
-    await page.keyboard.press("w")
-    await expect(nextKeys).toBeVisible()
-    await expect.poll(stripRows).toEqual(["h", "l", "w"])
-    const areaBox = await nextKeys.boundingBox()
-    expect(areaBox).not.toBeNull()
-    expect(areaBox.x).toBeGreaterThanOrEqual(0)
-    expect(areaBox.x + areaBox.width).toBeLessThanOrEqual(402)
-    expect(areaBox.y + areaBox.height).toBeLessThanOrEqual(874)
-    await shot("area-strip-phone-width")
-    await page.keyboard.press("Escape")
-    await expect(nextKeys).toHaveCount(0)
+    await input.click()
+    await page.keyboard.type("phone width")
+    await expect(input).toHaveValue("phone width")
+    await input.fill("")
+    await shot("phone-width-vim-off")
+    // Back at desktop width, the stored switch runs Vim mode again.
     await page.setViewportSize({ width: 1440, height: 900 })
+    await transcript.getByText(`Final turn ${run}`).click()
+    await page.keyboard.press("x")
+    await expect(hint).toBeVisible()
+    await page.keyboard.press("i")
+    await expect(input).toBeFocused()
+    await expect(hint).toHaveCount(0)
+    await transcript.getByText(`Final turn ${run}`).click()
   })
 
   // Reach the other areas with the same table. These run only on a desktop:
@@ -472,6 +582,41 @@ export default async function vimMode({ page, expect, step, open, phone, sandbox
     await expect.poll(diffTop).toBeGreaterThan(100)
   })
 
+  await step("/ finds in the file viewer and n and N step its matches", async () => {
+    const canvas = page.getByRole("complementary", { name: "Canvas" })
+    // The diff tab from the step above is in front and has its own find bar.
+    const diffScroller = canvas.locator('[data-scroll-view]').first()
+    await diffScroller.focus()
+    await page.keyboard.press("/")
+    const diffFind = page.getByRole("search", { name: "Find in diff" })
+    await expect(diffFind).toBeVisible()
+    await expect(diffFind.getByRole("searchbox", { name: "Find in diff" })).toBeFocused()
+    await diffFind.getByRole("button", { name: "Close find" }).click()
+    await expect(diffFind).toHaveCount(0)
+    // The file's preview tab was replaced by the diff; open it again from its citation and step its matches.
+    const citation = page.getByRole("button", { name: `${longFile}:1`, exact: true })
+    await expect(citation).toBeVisible()
+    await citation.click()
+    const fileScroller = canvas.locator('[data-scroll-capture="true"]').first()
+    await expect(fileScroller).toBeVisible()
+    await fileScroller.focus()
+    await page.keyboard.press("/")
+    const find = page.getByRole("search", { name: "Find in file" })
+    await expect(find).toBeVisible()
+    const box = find.getByRole("searchbox", { name: "Find in file" })
+    await expect(box).toBeFocused()
+    await box.fill("vimLong")
+    const count = find.getByRole("status")
+    await expect(count).toHaveText("1 of 500")
+    await fileScroller.focus()
+    await page.keyboard.press("n")
+    await expect(count).toHaveText("2 of 500")
+    await page.keyboard.press("Shift+N")
+    await expect(count).toHaveText("1 of 500")
+    await find.getByRole("button", { name: "Close find" }).click()
+    await expect(find).toHaveCount(0)
+  })
+
   await step("the canvas tab strip takes h and l as previous and next tab, moving focus", async () => {
     const canvas = page.getByRole("complementary", { name: "Canvas" })
     const active = canvas.locator('button[aria-current="true"]').first()
@@ -530,6 +675,19 @@ export default async function vimMode({ page, expect, step, open, phone, sandbox
     await page.keyboard.press("j")
     await expect(frame.getByText(`Claimed j ${run}`, { exact: true })).toBeVisible()
     expect(await frameScroll()).toBe(beforeClaim)
+  })
+
+  await step("r reloads the preview page of the tab in front", async () => {
+    const frame = page.frameLocator(`iframe[title="Preview page of ${previewFile}"]`)
+    const heading = frame.getByRole("heading", { name: `Preview ${run}` })
+    await expect(heading).toBeVisible()
+    await heading.click()
+    await frame.locator("body").evaluate(() => { window.__vimPreviewMarker = "before-reload" })
+    const reloaded = page.waitForEvent("framenavigated", (f) => f.url().includes(previewFile))
+    await page.keyboard.press("r")
+    await reloaded
+    await expect(frame.getByRole("heading", { name: `Preview ${run}` })).toBeVisible()
+    await expect.poll(() => frame.locator("body").evaluate(() => window.__vimPreviewMarker ?? null)).toBeNull()
   })
 
   await step("the canvas tab strip takes gt and gT, g1 to g9, and g g and G", async () => {
@@ -594,7 +752,11 @@ export default async function vimMode({ page, expect, step, open, phone, sandbox
     await expect(palette).toHaveCount(0)
     const panel = page.getByRole("complementary", { name: "Canvas" })
     const terminalInput = panel.getByRole("textbox", { name: "Terminal input" })
-    await expect(terminalInput).toBeVisible()
+    // A restored shell can replay its scrollback before xterm sizes its hidden
+    // helper textarea, so check the visible terminal and that the input is
+    // attached before focusing it.
+    await expect(panel.locator(".xterm")).toBeVisible()
+    await expect(terminalInput).toBeAttached()
     await terminalInput.focus()
     await expect(terminalInput).toBeFocused()
     await page.keyboard.press("Control+u")
@@ -606,5 +768,52 @@ export default async function vimMode({ page, expect, step, open, phone, sandbox
     await expect.poll(() => page.evaluate(() => document.activeElement?.closest("[data-focus-region]")?.getAttribute("data-focus-region") ?? "")).toBe("sidebar")
     await page.keyboard.press("Shift+F6")
     await expect(terminalInput).toBeFocused()
+  })
+
+  await step("/ opens the terminal find bar from its dock area and n and N step it", async () => {
+    const panel = page.getByRole("complementary", { name: "Canvas" })
+    const terminalInput = panel.getByRole("textbox", { name: "Terminal input" })
+    await terminalInput.focus()
+    await page.keyboard.type(`echo jkh-${run} jkh-${run}`)
+    await page.keyboard.press("Enter")
+    await expect(panel.locator(".xterm-rows")).toContainText(`jkh-${run} jkh-${run}`)
+    const activeTab = panel.locator('button[aria-current="true"]').first()
+    await activeTab.focus()
+    await page.keyboard.press("/")
+    const find = page.getByRole("search", { name: "Find in terminal" })
+    await expect(find).toBeVisible()
+    const box = find.getByRole("searchbox", { name: "Find in terminal" })
+    await expect(box).toBeFocused()
+    await box.fill(`jkh-${run}`)
+    const count = find.getByRole("status")
+    await expect.poll(async () => (await count.textContent()) ?? "").toMatch(/^1 of \d+$/)
+    const first = (await count.textContent()) ?? ""
+    await activeTab.focus()
+    await page.keyboard.press("n")
+    await expect.poll(async () => (await count.textContent()) ?? "").not.toBe(first)
+    await page.keyboard.press("Shift+N")
+    await expect.poll(async () => (await count.textContent()) ?? "").toBe(first)
+    await find.getByRole("button", { name: "Close find" }).click()
+    await expect(find).toHaveCount(0)
+    // The shell input keeps / for the shell instead of opening find.
+    await terminalInput.focus()
+    await page.keyboard.type("/")
+    await expect(page.getByRole("searchbox", { name: "Find in terminal" })).toHaveCount(0)
+    await page.keyboard.press("Control+u")
+  })
+
+  await step("i leaves a maximized canvas and puts focus in the composer", async () => {
+    const panel = page.getByRole("complementary", { name: "Canvas" })
+    await panel.getByRole("button", { name: /^Maximize canvas/ }).click()
+    await expect(page.locator("[data-dock-maximized]")).toHaveCount(1)
+    await expect(page.locator("#main")).toHaveAttribute("inert", "")
+    // Focus stays in the canvas strip, outside any field, so i is a bare key.
+    const activeTab = panel.locator('button[aria-current="true"]').first()
+    await activeTab.focus()
+    await page.keyboard.press("i")
+    await expect(input).toBeFocused()
+    await expect(page.locator("[data-dock-maximized]")).toHaveCount(0)
+    await expect(page.locator("#main")).not.toHaveAttribute("inert", "")
+    await expect(input).toHaveValue("")
   })
 }

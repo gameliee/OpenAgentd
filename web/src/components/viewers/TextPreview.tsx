@@ -26,6 +26,7 @@ import { LineWindow } from './LineWindow'
 import type { LineWindowHandle } from './LineWindow'
 import { findShortcut, ViewerFind } from './ViewerFind'
 import { handleViewerScrollKey } from './viewerScrollKeys'
+import { useVimFindTarget } from '@/lib/keyboard/vim-find-target'
 import { shownText } from './file-text-state'
 import { useFileText } from './useFileText'
 import type { WorkspaceFileInfo } from '@/api/types'
@@ -299,11 +300,13 @@ export function TextPreview({
   const highlightedLines = asyncLines && asyncLines.content === source ? asyncLines.lines : syncLines
   // Find searches the plain text of every line, drawn or not.
   const findTexts = useMemo(() => (source === null ? [] : source.split('\n')), [source])
-
   const resolveMediaSrc = useMemo(() => workspaceMediaResolver(workspace, file.path), [workspace, file.path])
   // Leading YAML frontmatter renders as a key/value table above the body,
   // not as markdown (a stray rule and heading). The Source view keeps it.
   const markdown = useMemo(() => (rendered && content !== null ? parseFrontmatter(content) : null), [rendered, content])
+  // A bar only renders in the source branch; register `/` only when one can open.
+  const findable = !deleted && !tooLarge && content !== null && markdown === null
+  useVimFindTarget('viewer', 'dock', () => setFindOpen(true), findable)
 
   // A clicked ``path:line`` or ``path:start-end`` selects those lines and
   // centres them, once loaded. A rendered markdown file leaves the request
