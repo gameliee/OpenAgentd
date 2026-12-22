@@ -47,6 +47,7 @@ import { create } from 'zustand'
 
 import { connectTerminal, type TerminalTarget } from '@/api/terminal'
 import { deleteTerminalSession, listTerminalSessions } from '@/api/terminal-sessions'
+import { wordMoveInput } from '@/components/Terminal/terminal-keys'
 import { TERMINAL_THEMES, type TerminalResolvedTheme } from '@/components/Terminal/terminal-themes'
 import { readStoredPreference, resolveTheme } from '@/lib/theme'
 import { TERMINAL_FONT_FAMILY, terminalFontSize } from '@/lib/terminal-font'
@@ -654,12 +655,12 @@ export const useTerminalStore = create<TerminalStore>()((set, get) => ({
     if (!rt) return
     if (!rt.socket) {
       if (get().sessions[id]?.shellState.kind !== 'connecting') return
-      const held = rt.pendingInput + rt.inputTransform(data)
+      const held = rt.pendingInput + wordMoveInput(rt.inputTransform(data), rt.handle?.term)
       if (held.length <= PENDING_INPUT_MAX) rt.pendingInput = held
       return
     }
     rt.lastActivityAt = Date.now()
-    rt.socket.sendInput(rt.inputTransform(data))
+    rt.socket.sendInput(wordMoveInput(rt.inputTransform(data), rt.handle?.term))
     // Input from anywhere (the key bar, a gesture, More) brings the prompt
     // back into view, as xterm does for its own keys: a key pressed while
     // scrolled up otherwise answers out of sight.

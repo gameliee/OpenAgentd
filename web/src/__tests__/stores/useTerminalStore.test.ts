@@ -19,6 +19,7 @@ import {
 } from '@/components/WorkspacePanel/dock-strip'
 import type { DockTab } from '@/components/WorkspacePanel/dock-tabs'
 import { useFakeTimers } from '../fake-timers'
+import { stickyModifierTransform } from '@/components/Terminal/terminal-modifiers'
 import { closedReasonOf, shellErrorOf } from '@/stores/terminal-state'
 import { TERMINAL_FONT_FAMILY, terminalFontSize } from '@/lib/terminal-font'
 
@@ -40,6 +41,7 @@ interface FakeTerm {
   cols: number
   element?: HTMLElement
   open: ReturnType<typeof mock>
+  buffer: { active: { type: 'normal' | 'alternate' } }
 }
 
 const fn = (impl: (...args: never[]) => unknown) => mock(impl as unknown as (...args: unknown[]) => unknown)
@@ -69,6 +71,7 @@ function makeFakeTerm(): FakeTerm {
     rows: 24,
     cols: 80,
     open: fn(() => {}),
+    buffer: { active: { type: 'normal' } },
   }
 }
 
@@ -402,6 +405,31 @@ describe('useTerminalStore', () => {
     requestTerminalShow('3')
     expect(takeTerminalShowRequest()).toBe('3')
     expect(takeTerminalShowRequest()).toBeNull()
+  })
+
+  // Source: bug report, "Alt+Left Arrow in the terminal types D". xterm and the
+  // key bar's sticky Alt both encode it as ESC [1;3D, which zsh does not bind.
+  it('sends Alt+Left and Alt+Right to a shell prompt as word moves', async () => {
+    const s = useTerminalStore.getState()
+    const id = open()
+    await settle()
+    const typed = onDataHandlers[0]!
+    const sent = () => lastSocket!.sendInput.mock.calls.map((call) => call[0])
+
+    typed('\x1b[1;3D')
+    typed('\x1b[1;3C')
+    typed('\x1b[1;5D') // Ctrl+Left: shells bind it already
+    s.setInputTransform(id, stickyModifierTransform(() => ({ ctrl: false, alt: true }), () => {}))
+    s.sendInput(id, '\x1b[D') // the key bar's Left with Alt armed
+    expect(sent()).toEqual(['\x1bb', '\x1bf', '\x1b[1;5D', '\x1bb'])
+  })
+
+  it('leaves Alt+Left as typed for a full-screen app', async () => {
+    open()
+    await settle()
+    createdTerms[0]!.buffer.active.type = 'alternate'
+    onDataHandlers[0]!('\x1b[1;3D')
+    expect(lastSocket!.sendInput).toHaveBeenCalledWith('\x1b[1;3D')
   })
 
   it('sendInput applies the registered transform and notes activity', async () => {

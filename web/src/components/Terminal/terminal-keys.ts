@@ -24,6 +24,9 @@
  * Ctrl+L still clears the screen otherwise), and on Windows/Linux the
  * terminal convention Ctrl+Shift+C / Ctrl+Shift+V for copy and paste. macOS
  * ⌘C / ⌘V are the browser's copy and paste events, which xterm handles.
+ *
+ * Alt+Left and Alt+Right at a shell prompt are rewritten on their way to the
+ * shell (``wordMoveInput``).
  */
 import type { OS } from '@/hooks/use-platform'
 import { formatChord } from '@/lib/keyboard/chord'
@@ -63,6 +66,20 @@ export function terminalShortcut(event: KeyboardEvent, os: OS, hasSelection = fa
     return null
   }
   return key === 'l' && hasSelection ? 'add-to-chat' : null
+}
+
+/** Alt+Left / Alt+Right as xterm encodes them → Meta+b / Meta+f. */
+const WORD_MOVES: Partial<Record<string, string>> = { '\x1b[1;3D': '\x1bb', '\x1b[1;3C': '\x1bf' }
+
+/**
+ * Terminal input as the shell should get it. Alt+Left / Alt+Right go out as
+ * the word moves bash and zsh bind out of the box: zsh leaves ``ESC [ 1 ; 3 D``
+ * unbound, swallows its start and types the ``D``. Full-screen apps (the
+ * alternate buffer) read the modified arrow, so theirs passes as typed.
+ */
+export function wordMoveInput(data: string, term?: { buffer: { active: { type: 'normal' | 'alternate' } } }): string {
+  const move = WORD_MOVES[data]
+  return move && term?.buffer.active.type !== 'alternate' ? move : data
 }
 
 /**
