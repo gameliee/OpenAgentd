@@ -21,7 +21,7 @@ const SHOTS = process.env.STAGE_SHOTS
 
 export default async function vimMode({ page, expect, step, open, phone, sandbox, run, demo, seedSession, send, openInReviewPanel, sessionId, newSessionInDemo }) {
   const settings = page.getByRole("dialog", { name: "Settings" })
-  const vimSwitch = page.getByRole("switch", { name: "Vim bindings" })
+  const vimSwitch = page.getByRole("switch", { name: "Vim keybindings" })
   const transcript = page.getByLabel("Transcript", { exact: true })
   const input = page.getByRole("textbox", { name: "Message input" })
   const hint = page.getByText("Press i to write")

@@ -103,8 +103,9 @@ describe('KeyboardSettingsPage', () => {
   it('offers the Vim mode switch on this device, only with a fine pointer', async () => {
     window.matchMedia = ((query: string) => ({ matches: query === '(pointer: fine)', media: query, addEventListener() {}, removeEventListener() {} })) as unknown as typeof window.matchMedia
     renderPage()
-    const toggle = await screen.findByRole('switch', { name: 'Vim bindings' })
-    expect(screen.getByText('Vim bindings')).toBeInTheDocument()
+    const toggle = await screen.findByRole('switch', { name: 'Vim keybindings' })
+    expect(screen.getByText('Use Vim keybindings')).toBeInTheDocument()
+    expect(screen.getByText('Just use Vim bindings. Stored on this device.')).toBeInTheDocument()
     expect(screen.queryByText(/Bare keys never type/)).toBeNull()
     expect(toggle).toHaveAttribute('aria-checked', 'false')
     fireEvent.click(toggle)
@@ -117,7 +118,7 @@ describe('KeyboardSettingsPage', () => {
     renderPage()
     const leader = () => screen.queryByRole('button', { name: /leader key/i })
     expect(leader()).toBeNull()
-    const toggle = await screen.findByRole('switch', { name: 'Vim bindings' })
+    const toggle = await screen.findByRole('switch', { name: 'Vim keybindings' })
     fireEvent.click(toggle)
     expect(screen.getByText('Leader key')).toBeInTheDocument()
     expect(screen.getByText('Space')).toBeInTheDocument()
@@ -145,7 +146,7 @@ describe('KeyboardSettingsPage', () => {
     window.matchMedia = ((query: string) => ({ matches: false, media: query, addEventListener() {}, removeEventListener() {} })) as unknown as typeof window.matchMedia
     renderPage()
     await screen.findAllByRole('button', { name: /^Change the shortcut for / })
-    expect(screen.queryByRole('switch', { name: 'Vim bindings' })).toBeNull()
+    expect(screen.queryByRole('switch', { name: 'Vim keybindings' })).toBeNull()
     expect(screen.queryByRole('button', { name: /leader key/i })).toBeNull()
   })
 
@@ -153,7 +154,7 @@ describe('KeyboardSettingsPage', () => {
     window.matchMedia = ((query: string) => ({ matches: query === '(pointer: fine)' || query.includes('max-width'), media: query, addEventListener() {}, removeEventListener() {} })) as unknown as typeof window.matchMedia
     renderPage()
     await screen.findAllByRole('button', { name: /^Change the shortcut for / })
-    expect(screen.queryByRole('switch', { name: 'Vim bindings' })).toBeNull()
+    expect(screen.queryByRole('switch', { name: 'Vim keybindings' })).toBeNull()
   })
 
   it('shows no Vim mode switch in the mobile app even with a fine pointer', async () => {
@@ -165,7 +166,7 @@ describe('KeyboardSettingsPage', () => {
     try {
       renderPage()
       await screen.findAllByRole('button', { name: /^Change the shortcut for / })
-      expect(screen.queryByRole('switch', { name: 'Vim bindings' })).toBeNull()
+      expect(screen.queryByRole('switch', { name: 'Vim keybindings' })).toBeNull()
     } finally {
       if (platform) Object.defineProperty(window.navigator, 'platform', platform)
       delete win.__TAURI_INTERNALS__
