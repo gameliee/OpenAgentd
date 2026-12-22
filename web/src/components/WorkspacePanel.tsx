@@ -230,6 +230,9 @@ export function WorkspacePanel({
   const { data: goalData } = useSessionGoalQuery(sessionId)
   const goal = goalData?.goal ?? null
   const hasGoal = goal !== null && goal.status !== 'cleared'
+  // The terminal tab a strip key (arrow, Vim h/l, or Vim gt/gT/g1–g9) just
+  // picked: its view keeps focus where it was instead of taking it into the shell.
+  const [stripKeyTabId, setStripKeyTabId] = useState<string | null>(null)
   // Tab state comes first: the Git queries below are gated on the active tab.
   const {
     state: strip,
@@ -277,12 +280,10 @@ export function WorkspacePanel({
       const button = tabButtonRefs.current.get(id)
       if (button) focusQuietly(button)
     }),
+    onStripKeyTab: setStripKeyTabId,
     onCloseDock: onRequestClose,
   })
   const tabButtonRefs = useRef(new Map<string, HTMLButtonElement>())
-  // The terminal tab a strip arrow (or Vim h/l) just stepped onto: its view
-  // keeps focus in the strip instead of taking it into the shell.
-  const [stripKeyTabId, setStripKeyTabId] = useState<string | null>(null)
   const activateFromStrip = useCallback((id: string, options?: { fromStripKey?: boolean }) => {
     setStripKeyTabId(options?.fromStripKey ? id : null)
     activate(id)

@@ -90,7 +90,10 @@ ignored there.
   tab and gT to the previous one, wrapping like the dock tab step chords; g1
   through g8 open the tab at that position and g9 opens the last tab, like the
   dock tab shortcuts. Focus follows only when it was already in the dock; a
-  closed dock, one-tab strip or missing position does nothing.
+  closed dock, one-tab strip or missing position does nothing. Picking a
+  terminal tab with these keys keeps focus where it was instead of letting the
+  terminal's autofocus take it into the shell, like the strip's arrow and h/l
+  keys.
 - **Reloading with r:** r reloads the preview page of the canvas tab in front
   through the preview's own reload command; the page forwards bare keys it
   left unhandled while the mode is on, and the host replays them on the frame
