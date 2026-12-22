@@ -307,13 +307,18 @@ export default async function vimMode({ page, expect, step, open, phone, sandbox
     await expect(input).not.toBeFocused()
     await page.keyboard.press("Shift+G")
     await expect.poll(fromEnd).toBeLessThanOrEqual(1)
-    const atEnd = await scrollTop()
-    // On Linux Ctrl+D is also the app's Mod+D canvas toggle, so pair it to
-    // return the canvas while still checking the transcript does not scroll.
+    // On Linux Ctrl+D is also the app's Mod+D canvas toggle. Opening the
+    // canvas reflows the transcript and can bring in rows, so the live end
+    // moves by itself; wait for the pair to restore the canvas, then check
+    // Vim kept the reading position at the live end and Ctrl+D typed nothing.
+    const canvas = page.getByRole("complementary", { name: "Canvas" })
+    const canvasWasVisible = await canvas.isVisible()
     await page.keyboard.press("Control+d")
-    expect(await scrollTop()).toBe(atEnd)
+    await expect.poll(() => canvas.isVisible()).toBe(!canvasWasVisible)
+    await expect(input).toHaveValue("")
     await page.keyboard.press("Control+d")
-    expect(await scrollTop()).toBe(atEnd)
+    await expect.poll(() => canvas.isVisible()).toBe(canvasWasVisible)
+    await expect.poll(fromEnd).toBeLessThanOrEqual(1)
     // Closing the canvas returns focus to the composer by the app's own focus
     // rule; click the reading area again so the next keys test the Vim gate.
     await transcript.getByText(`Final turn ${run}`).click()
