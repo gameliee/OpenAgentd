@@ -105,8 +105,9 @@ describe('KeyboardSettingsPage', () => {
     renderPage()
     const toggle = await screen.findByRole('switch', { name: 'Vim keybindings' })
     expect(screen.getByText('Use Vim keybindings')).toBeInTheDocument()
-    expect(screen.getByText('Just use Vim bindings. Stored on this device.')).toBeInTheDocument()
-    expect(screen.queryByText(/Bare keys never type/)).toBeNull()
+    // The captain's ruling on the proof card: the label says what the switch does, so no
+    // sentence repeats it; only the per-device scope is not guessable on this page.
+    expect(screen.getByText('Use Vim keybindings').nextElementSibling?.textContent).toBe('Stored on this device.')
     expect(toggle).toHaveAttribute('aria-checked', 'false')
     fireEvent.click(toggle)
     expect(useDisplayPrefsStore.getState().vimMode).toBe(true)

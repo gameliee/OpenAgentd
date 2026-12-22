@@ -20,7 +20,7 @@ ignored there.
 ## Sub-features
 
 - **The switch:** Settings → Keyboard shortcuts carries a Use Vim keybindings
-  switch with a short hint on a device with a mouse or trackpad outside mobile, stored per
+  switch, noted as stored on this device, on a device with a mouse or trackpad outside mobile, stored per
   device. The mobile app, the phone layout and a touch-first screen show no
   switch and run no Vim bindings even when the stored switch says on, so
   mobile keeps normal typing.
