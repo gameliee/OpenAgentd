@@ -79,10 +79,9 @@ function VimModeSetting({ recording, onToggleLeaderRecording, onLeaderKeyDown, o
       <ul className="divide-y divide-(--color-border-subtle)">
         <li className="flex flex-wrap items-center gap-x-3 gap-y-1.5 px-3 py-2.5 md:px-4">
           <div className="min-w-0 flex-1">
-            <p className={TEXT.label}>Use Vim keybindings</p>
-            <p className={TEXT.hint}>Bare keys never type: j, k, h and l move in the area in front, g g and G go to its first and last, H and L step sessions, g t and g T step canvas tabs, g 1 to g 8 pick one and g 9 the last, / finds in the area in front and n and N step matches, r reloads the preview page and R the window, i or g i writes, : opens the command palette, ? the shortcuts sheet, Esc leaves the composer after its other jobs, and g, w or the leader key (Space by default) open the next-keys strip, where w then h moves to the previous area, w then l to the next and w w cycles. Stored on this device.</p>
+            <p className={TEXT.label}>Vim bindings</p>
           </div>
-          <Switch aria-label="Vim keybindings" checked={vimMode} onCheckedChange={setVimMode} />
+          <Switch aria-label="Vim bindings" checked={vimMode} onCheckedChange={setVimMode} />
         </li>
         {vimMode && (
           <li className="flex flex-wrap items-center gap-x-3 gap-y-1.5 px-3 py-2.5 md:px-4">

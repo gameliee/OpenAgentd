@@ -19,7 +19,7 @@ ignored there.
 
 ## Sub-features
 
-- **The switch:** Settings → Keyboard shortcuts carries a Use Vim keybindings
+- **The switch:** Settings → Keyboard shortcuts carries a Vim bindings
   switch on a device with a mouse or trackpad outside mobile, stored per
   device. The mobile app, the phone layout and a touch-first screen show no
   switch and run no Vim bindings even when the stored switch says on, so
@@ -163,7 +163,7 @@ ignored there.
 
 ## Driving it with Playwright
 
-- Settings dialog: the switch is `getByRole("switch", { name: "Vim keybindings" })`;
+- Settings dialog: the switch is `getByRole("switch", { name: "Vim bindings" })`;
   the leader row's button is `getByRole("button", { name: "Change the leader key" })`
   and the page's status line says what it waits for and saved.
 - The next-keys strip is `getByRole("status", { name: "Next keys" })`; its

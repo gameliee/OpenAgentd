@@ -11,7 +11,6 @@ import { cleanup, fireEvent, screen, waitFor } from '@testing-library/react'
 import type { UserKeybinding } from '@/api/client'
 import { getPlatform } from '@/hooks/use-platform'
 import { isPrimaryModifierOS } from '@/lib/keyboard-shortcut'
-import { VIM_KEY_TABLE, vimKeyLabel } from '@/lib/keyboard/vim-key-table'
 import { queryKeys } from '@/queries/keys'
 import { useDisplayPrefsStore } from '@/stores/useDisplayPrefsStore'
 import { renderWithQuery, testQueryClient } from '../../../helpers/settings/query'
@@ -104,7 +103,9 @@ describe('KeyboardSettingsPage', () => {
   it('offers the Vim mode switch on this device, only with a fine pointer', async () => {
     window.matchMedia = ((query: string) => ({ matches: query === '(pointer: fine)', media: query, addEventListener() {}, removeEventListener() {} })) as unknown as typeof window.matchMedia
     renderPage()
-    const toggle = await screen.findByRole('switch', { name: 'Vim keybindings' })
+    const toggle = await screen.findByRole('switch', { name: 'Vim bindings' })
+    expect(screen.getByText('Vim bindings')).toBeInTheDocument()
+    expect(screen.queryByText(/Bare keys never type/)).toBeNull()
     expect(toggle).toHaveAttribute('aria-checked', 'false')
     fireEvent.click(toggle)
     expect(useDisplayPrefsStore.getState().vimMode).toBe(true)
@@ -116,7 +117,7 @@ describe('KeyboardSettingsPage', () => {
     renderPage()
     const leader = () => screen.queryByRole('button', { name: /leader key/i })
     expect(leader()).toBeNull()
-    const toggle = await screen.findByRole('switch', { name: 'Vim keybindings' })
+    const toggle = await screen.findByRole('switch', { name: 'Vim bindings' })
     fireEvent.click(toggle)
     expect(screen.getByText('Leader key')).toBeInTheDocument()
     expect(screen.getByText('Space')).toBeInTheDocument()
@@ -140,64 +141,11 @@ describe('KeyboardSettingsPage', () => {
     expect(button).toHaveTextContent('Change')
   })
 
-  it('lists every key of the one key table in the Vim mode copy', async () => {
-    window.matchMedia = ((query: string) => ({ matches: query === '(pointer: fine)', media: query, addEventListener() {}, removeEventListener() {} })) as unknown as typeof window.matchMedia
-    renderPage()
-    await screen.findByRole('switch', { name: 'Vim keybindings' })
-    const copy = (screen.getByText('Use Vim keybindings').parentElement?.querySelectorAll('p')[1]?.textContent ?? '').trim()
-    expect(copy).toContain('Bare keys never type')
-    expect(copy).toContain('Esc leaves the composer after its other jobs')
-    expect(copy).toContain(`leader key (${vimKeyLabel(' ')} by default)`)
-    expect(copy).toContain('Stored on this device')
-    // Every entry of the key table has a phrase in the Settings copy; a new key
-    // needs its phrase here and in the copy.
-    const phrases: Record<string, string> = {
-      'prefix-g': 'g, w or the leader key',
-      'move-first': 'g g and G go to its first and last',
-      'move-last': 'g g and G go to its first and last',
-      'tab-next': 'g t and g T step canvas tabs',
-      'tab-prev': 'g t and g T step canvas tabs',
-      'tab-1': 'g 1 to g 8 pick one',
-      'tab-2': 'g 1 to g 8 pick one',
-      'tab-3': 'g 1 to g 8 pick one',
-      'tab-4': 'g 1 to g 8 pick one',
-      'tab-5': 'g 1 to g 8 pick one',
-      'tab-6': 'g 1 to g 8 pick one',
-      'tab-7': 'g 1 to g 8 pick one',
-      'tab-8': 'g 1 to g 8 pick one',
-      'tab-9': 'g 9 the last',
-      'move-left': 'j, k, h and l move in the area in front',
-      'move-down': 'j, k, h and l move in the area in front',
-      'move-up': 'j, k, h and l move in the area in front',
-      'move-right': 'j, k, h and l move in the area in front',
-      'session-prev': 'H and L step sessions',
-      'session-next': 'H and L step sessions',
-      'prefix-w': 'g, w or the leader key',
-      'area-previous': 'w then h',
-      'area-next': 'w then l',
-      'area-cycle': 'w w',
-      leader: `leader key (${vimKeyLabel(' ')} by default)`,
-      find: '/ finds in the area in front',
-      'find-next': 'n and N step matches',
-      'find-previous': 'n and N step matches',
-      'reload-preview': 'r reloads the preview page',
-      'reload-window': 'R the window',
-      'command-palette': ': opens the command palette',
-      shortcuts: '? the shortcuts sheet',
-      write: 'i or g i writes',
-      'write-from-anywhere': 'i or g i writes',
-    }
-    expect(Object.keys(phrases).sort()).toEqual(VIM_KEY_TABLE.map((entry) => entry.id).sort())
-    for (const entry of VIM_KEY_TABLE) {
-      expect([entry.id, copy.includes(phrases[entry.id]!)]).toEqual([entry.id, true])
-    }
-  })
-
   it('shows no Vim mode switch on a touch screen', async () => {
     window.matchMedia = ((query: string) => ({ matches: false, media: query, addEventListener() {}, removeEventListener() {} })) as unknown as typeof window.matchMedia
     renderPage()
     await screen.findAllByRole('button', { name: /^Change the shortcut for / })
-    expect(screen.queryByRole('switch', { name: 'Vim keybindings' })).toBeNull()
+    expect(screen.queryByRole('switch', { name: 'Vim bindings' })).toBeNull()
     expect(screen.queryByRole('button', { name: /leader key/i })).toBeNull()
   })
 
@@ -205,7 +153,7 @@ describe('KeyboardSettingsPage', () => {
     window.matchMedia = ((query: string) => ({ matches: query === '(pointer: fine)' || query.includes('max-width'), media: query, addEventListener() {}, removeEventListener() {} })) as unknown as typeof window.matchMedia
     renderPage()
     await screen.findAllByRole('button', { name: /^Change the shortcut for / })
-    expect(screen.queryByRole('switch', { name: 'Vim keybindings' })).toBeNull()
+    expect(screen.queryByRole('switch', { name: 'Vim bindings' })).toBeNull()
   })
 
   it('shows no Vim mode switch in the mobile app even with a fine pointer', async () => {
@@ -217,7 +165,7 @@ describe('KeyboardSettingsPage', () => {
     try {
       renderPage()
       await screen.findAllByRole('button', { name: /^Change the shortcut for / })
-      expect(screen.queryByRole('switch', { name: 'Vim keybindings' })).toBeNull()
+      expect(screen.queryByRole('switch', { name: 'Vim bindings' })).toBeNull()
     } finally {
       if (platform) Object.defineProperty(window.navigator, 'platform', platform)
       delete win.__TAURI_INTERNALS__
