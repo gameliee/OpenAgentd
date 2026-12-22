@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'bun:test'
+import { fileURLToPath } from 'node:url'
 
-const TEST_FILE = new URL('./desktop-notifications.worker.ts', import.meta.url).pathname
+const TEST_FILE = fileURLToPath(new URL('./desktop-notifications.worker.ts', import.meta.url))
 const BUN_EXECUTABLE = process.env.BUN_EXECUTABLE ?? 'bun'
 
 type SpawnResult = {
