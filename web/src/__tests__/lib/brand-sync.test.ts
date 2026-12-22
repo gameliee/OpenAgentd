@@ -7,9 +7,10 @@
 import { describe, expect, it } from 'bun:test'
 import { readdirSync, readFileSync, statSync } from 'node:fs'
 import { join } from 'node:path'
+import { fileURLToPath } from 'node:url'
 import { LOGO } from '@/lib/brand/logo-data'
 
-const WEB = new URL('../../../', import.meta.url).pathname
+const WEB = fileURLToPath(new URL('../../../', import.meta.url))
 const read = (path: string) => readFileSync(join(WEB, path), 'utf8')
 
 function sourceFiles(dir: string): string[] {
