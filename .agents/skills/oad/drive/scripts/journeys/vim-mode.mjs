@@ -29,6 +29,13 @@ export default async function vimMode({ page, expect, step, open, phone, sandbox
   const stripRows = () => nextKeys.locator("[data-vim-next-key]").evaluateAll((els) => els.map((el) => el.getAttribute("data-vim-next-key")))
   const scrollTop = () => transcript.evaluate((el) => el.scrollTop)
   const fromEnd = () => transcript.evaluate((el) => el.scrollHeight - el.clientHeight - el.scrollTop)
+  // A reloaded session restores its terminal tab, whose open-time autofocus
+  // can land after the first click; wait for it before taking focus elsewhere.
+  const settleRestoredTerminalFocus = async () => {
+    const terminalInput = page.getByRole("textbox", { name: "Terminal input" })
+    if ((await terminalInput.count()) === 0) return
+    await expect.poll(() => terminalInput.evaluate((el) => el === document.activeElement)).toBe(true)
+  }
   const windowRows = () => transcript.locator("[data-window-row]").evaluateAll((els) => els.map((el) => el.getAttribute("data-window-row")))
   // Home scrolls to the top of the drawn rows; the row window brings in
   // earlier ones a frame later and holds the view, so let it redraw before
@@ -952,6 +959,7 @@ export default async function vimMode({ page, expect, step, open, phone, sandbox
 
   await step("key-by-area walk at desktop width: sidebar takes j, /, i and ? to their defined results", async () => {
     await open(`/${id}`)
+    await settleRestoredTerminalFocus()
     const list = page.getByRole("complementary").first()
     const header = list.getByRole("button", { name: "Open workspace demo", exact: true })
     const expand = list.getByRole("button", { name: "Expand workspace demo", exact: true })
@@ -986,6 +994,7 @@ export default async function vimMode({ page, expect, step, open, phone, sandbox
 
   await step("key-by-area walk at desktop width: transcript takes j, /, i and ? to their defined results", async () => {
     await open(`/${id}`)
+    await settleRestoredTerminalFocus()
     const finalTurn = transcript.getByText(`Final turn ${run}`)
     await expect(finalTurn).toBeVisible()
     await finalTurn.click()
@@ -1022,6 +1031,7 @@ export default async function vimMode({ page, expect, step, open, phone, sandbox
 
   await step("key-by-area walk at desktop width: canvas tabs, file viewer and diff take j, /, i and ? to their defined results", async () => {
     await open(`/${viewerId}`)
+    await settleRestoredTerminalFocus()
     const canvas = page.getByRole("complementary", { name: "Canvas" })
     // Open the long file's preview tab so the tab strip and the viewer share it.
     const citation = page.getByRole("button", { name: `${longFile}:1`, exact: true }).last()
@@ -1104,6 +1114,7 @@ export default async function vimMode({ page, expect, step, open, phone, sandbox
 
   await step("key-by-area walk at desktop width: preview page takes j, /, i and ? to their defined results", async () => {
     await open(`/${viewerId}`)
+    await settleRestoredTerminalFocus()
     await send(`drive:preview {"action": "open", "path": "${previewFile}"}`)
     await expect(page.locator("p").filter({ hasText: /^Stub \(chat\): the tool finished\.$/ })).toBeVisible()
     const frame = page.frameLocator(`iframe[title="Preview page of ${previewFile}"]`)
