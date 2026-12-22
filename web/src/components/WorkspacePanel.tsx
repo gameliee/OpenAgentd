@@ -233,6 +233,7 @@ export function WorkspacePanel({
   // The terminal tab a strip key (arrow, Vim h/l, or Vim gt/gT/g1–g9) just
   // picked: its view keeps focus where it was instead of taking it into the shell.
   const [stripKeyTabId, setStripKeyTabId] = useState<string | null>(null)
+  const tabFocusRequest = useRef(0)
   // Tab state comes first: the Git queries below are gated on the active tab.
   const {
     state: strip,
@@ -276,15 +277,25 @@ export function WorkspacePanel({
     attachmentRequest,
     onRequestHandled,
     onTabClosed: handleTabClosed,
-    focusTab: (id) => requestAnimationFrame(() => {
-      const button = tabButtonRefs.current.get(id)
-      if (button) focusQuietly(button)
-    }),
+    focusTab: (id) => {
+      const request = ++tabFocusRequest.current
+      requestAnimationFrame(() => {
+        if (request !== tabFocusRequest.current) return
+        // A click outside the dock takes focus elsewhere before the frame runs.
+        if (document.activeElement?.closest('[data-review-dock]') == null) return
+        const button = tabButtonRefs.current.get(id)
+        if (button) focusQuietly(button)
+      })
+    },
     onStripKeyTab: setStripKeyTabId,
     onCloseDock: onRequestClose,
   })
   const tabButtonRefs = useRef(new Map<string, HTMLButtonElement>())
   const activateFromStrip = useCallback((id: string, options?: { fromStripKey?: boolean }) => {
+    // The strip focuses its tab synchronously (Vim gg/Home and arrows) or
+    // by click: that newer focus cancels any frame still queued for an
+    // earlier key, so g9 then gg cannot have g9 pull focus back.
+    tabFocusRequest.current += 1
     setStripKeyTabId(options?.fromStripKey ? id : null)
     activate(id)
   }, [activate])
