@@ -11,7 +11,8 @@ lines near view are drawn, and Find in file / Find in diff reach the rest.
   with the view focused).
 - A diff tab: one file's whole diff, unified or side by side (desktop).
 - A .csv, .tsv or .psv file opens as a table (`table-files`), with Source beside
-  it; a cited `path:line` opens Source.
+  it; a cited `path:line` opens Source. With Vim mode on (desktop), the table
+  takes j, k, g g and G, and / then n and N.
 
 ## How to get to it (user POV)
 

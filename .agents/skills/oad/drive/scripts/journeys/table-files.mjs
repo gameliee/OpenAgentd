@@ -1,5 +1,6 @@
 // A .csv opens as a table: quoted cells, a header that stays, Find in a long
-// file, a wide file, and Source (where a cited line lands).
+// file, a wide file, Source (where a cited line lands), and Vim mode's keys
+// in the table (desktop).
 // Feature notes: ../../features/viewers.md
 import { writeFileSync } from "node:fs"
 
@@ -71,5 +72,51 @@ export default async function tableFiles({ page, expect, step, phone, newSession
     await openFile(wide)
     await expect(panel.getByRole("search", { name: "Find in file" })).toHaveCount(0)
     await expect(panel.getByText("Showing the first 100 of 150 columns. Source has them all.")).toBeVisible()
+  })
+
+  // Vim mode exists on a desktop only.
+  if (phone) return
+
+  await step("with Vim mode on, the table takes j, k, g g and G, and / then n steps matches", async () => {
+    await page.evaluate(() => {
+      const raw = JSON.parse(localStorage.getItem("oa.display.v1") ?? '{"state":{},"version":0}')
+      raw.state = { ...raw.state, vimMode: true }
+      localStorage.setItem("oa.display.v1", JSON.stringify(raw))
+    })
+    await page.reload()
+    const table = await openFile(long)
+    const scroller = panel.locator('[data-scroll-capture="true"]').first()
+    await scroller.focus()
+    await expect(scroller).toBeFocused()
+    const top = () => scroller.evaluate((el) => el.scrollTop)
+    await page.keyboard.press("g")
+    await page.keyboard.press("g")
+    await expect.poll(top).toBe(0)
+    await page.keyboard.press("j")
+    await expect.poll(top).toBeGreaterThan(0)
+    await page.keyboard.press("k")
+    await expect.poll(top).toBe(0)
+    await page.keyboard.press("Shift+G")
+    await expect.poll(() => scroller.evaluate((el) => el.scrollHeight - el.clientHeight - el.scrollTop)).toBeLessThan(2)
+    await page.keyboard.press("g")
+    await page.keyboard.press("g")
+    await expect.poll(top).toBe(0)
+
+    await page.keyboard.press("/")
+    const find = page.getByRole("search", { name: "Find in file" })
+    const box = find.getByRole("searchbox", { name: "Find in file" })
+    await expect(box).toBeFocused()
+    await box.fill("team-3")
+    const count = find.getByRole("status")
+    await expect(count).toHaveText("1 of 10000+")
+    await page.keyboard.press("Enter")
+    await expect(scroller).toBeFocused()
+    await page.keyboard.press("n")
+    await expect(count).toHaveText("2 of 10000+")
+    await expect(box).toHaveValue("team-3")
+    await expect(table).toBeVisible()
+    await page.keyboard.press("Escape")
+    await expect(find).toHaveCount(0)
+    await expect(scroller).toBeFocused()
   })
 }

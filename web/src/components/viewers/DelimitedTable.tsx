@@ -13,6 +13,7 @@ import { delimiterFor, parseDelimited } from '@/utils/delimited'
 import { LineWindow } from './LineWindow'
 import type { LineWindowHandle } from './LineWindow'
 import { findShortcut, ViewerFind } from './ViewerFind'
+import { handleViewerScrollKey } from './viewerScrollKeys'
 
 /** Rows read to tell a column of numbers. */
 const SAMPLE_ROWS = 300
@@ -121,10 +122,8 @@ export function DelimitedTable({ name, ext, content, scrollKey, findOpen, onFind
           texts={findTexts}
           root={findRoot}
           onReveal={reveal}
-          onClose={() => {
-            onFindOpenChange(false)
-            scrollEl.current?.focus()
-          }}
+          onClose={() => onFindOpenChange(false)}
+          returnFocus={() => scrollEl.current?.focus()}
           // Above the table, not over it: it would hide the header.
           className="m-2 shrink-0 self-end"
         />
@@ -139,6 +138,7 @@ export function DelimitedTable({ name, ext, content, scrollKey, findOpen, onFind
         className="min-h-0 flex-1 overflow-auto overscroll-contain text-xs text-(--color-text-2)"
         data-scroll-capture="true"
         tabIndex={-1}
+        onKeyDown={handleViewerScrollKey}
       >
         <div role="table" aria-label={name} aria-rowcount={rows.length} aria-colcount={total} className="w-max min-w-full">
           <div ref={headerEl} role="row" aria-rowindex={1} className="sticky top-0 z-10 flex border-b border-(--color-border) bg-(--bg-key) text-(--color-text)">
