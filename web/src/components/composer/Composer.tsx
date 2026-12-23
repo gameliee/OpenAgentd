@@ -277,7 +277,7 @@ export const Composer = memo(forwardRef<InputComposerHandle, ComposerProps>(func
 
   if (placement === 'inline' && !isMobile) {
     return (
-      <div ref={rootRef} data-testid="inline-inputbar-container" data-focus-region="composer" className="relative mx-auto w-full max-w-160">
+      <div ref={rootRef} data-testid="inline-inputbar-container" data-focus-region="composer" data-composer-surface="" className="relative mx-auto w-full max-w-160">
         {aboveComposer}
         {composer}
       </div>
@@ -294,7 +294,7 @@ export const Composer = memo(forwardRef<InputComposerHandle, ComposerProps>(func
       data-focus-region="composer"
       className={isMobile ? 'relative shrink-0 bg-(--bg-page) px-2 pb-safe pt-1.5' : 'relative shrink-0 bg-(--bg-page) px-3 pb-3 pt-1 sm:px-4'}
     >
-      <div ref={rootRef} className="relative mx-auto w-full max-w-3xl">
+      <div ref={rootRef} data-composer-surface="" className="relative mx-auto w-full max-w-3xl">
         {tray}
         {composer}
       </div>

@@ -1,7 +1,7 @@
 /**
  * The one field holding Vim mode's pending-prefix state, changed only by
  * moving the machine from ``vim-prefix-state.ts``. Listeners let the
- * next-keys strip redraw whenever the wait opens, changes level or ends.
+ * next-keys box redraw whenever the wait opens, changes level or ends.
  */
 import { VIM_PREFIX_IDLE, vimPrefixMachine, type VimPrefix, type VimPrefixEvent } from './vim-prefix-state'
 

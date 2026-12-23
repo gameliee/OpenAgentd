@@ -9,8 +9,8 @@ pick the canvas tab at that position (g9 the last), / opens find there with n
 and N stepping its matches, i and g i put the cursor in the composer, : opens
 the command palette, ? the keyboard shortcuts sheet, r reloads the preview
 page of the canvas tab in front and R the window, and the leader (Space by
-default, or the recorded leader key) opens a quiet next-keys strip at the
-bottom of the window. Esc closes an open menu, stops a running turn on a
+default, or the recorded leader key) opens a quiet next-keys box at the
+lower right of the window. Esc closes an open menu, stops a running turn on a
 double press and closes the top layer first; the last unused Esc moves focus
 out of the composer with the draft kept. Turned on in Settings → Keyboard
 shortcuts; mobile never shows Vim mode: the switch is hidden in the mobile
@@ -28,12 +28,12 @@ ignored there.
   handler`) is the only list of the mode's keys; the keyboard dispatcher, the
   shortcuts sheet and the preview page's forwarded keys all read it. A bare
   printable key outside a text field runs its entry, or is swallowed with the
-  quiet “Press i to write” strip. Modifier chords (⌘, Ctrl, Alt) are never
+  quiet “Press i to write” hint. Modifier chords (⌘, Ctrl, Alt) are never
   touched, keys during IME composition are left alone, and a focused widget's
   own handler runs first. Text fields, the terminal and the preview page's own
   inputs keep every key.
 - **Writing with i and g i:** i moves focus into the composer and dismisses
-  the strip; g i does the same from the g level. Both restore a maximized
+  the hint; g i does the same from the g level. Both restore a maximized
   canvas, as the Focus the message input chord does, and focus moves into the
   composer after the restored chat is no longer inert. A real field then types
   as usual.
@@ -119,21 +119,24 @@ ignored there.
   activation and Zed scopes Vim keys to the editor rather than workspace
   controls; a wait pending on Space ends there and the control acts. While
   the mode is on, Space no longer pages the transcript.
-- **The next-keys strip:** while a prefix waits, a quiet strip at the bottom
-  of the window lists the keys that may follow it, read from the key table so
-  a key another part adds appears with no second edit and a key the app does
-  not have is never listed. The leader opens the top level (every key the
-  mode has); a group key such as g or w opens its next level (g g, g i, g t,
-  g T, g 1–g 9; w h, w l and w w move between areas); Esc ends the wait
-  from any level; Backspace goes up one level and closes it at the top; a key the strip does not list ends it and
-  acts as itself. The strip takes no pointer and no focus, has no timer, and is
-  absent whenever no prefix waits.
+- **The next-keys box:** while a prefix waits, a box at the lower right of the
+  window lists what may follow, styled after which-key.nvim. Its title is the
+  keys pressed so far and each row is key ➜ label. Groups (+go to, +areas)
+  come last, letters and digits before symbols, then alphabetically with lower
+  case first. The leader's top level lists only commands and groups (r, R, /,
+  :, ?, g, w); motions, H, L, n, N and i still run from it. g 1 to g 9 share
+  one 1-9 row, and it, g t and g T are left out unless the canvas is open with
+  a tab. The footer shows esc close, and bs back below the leader. Where one
+  column does not fit above the message box it splits into two. The box and
+  the “Press i to write” hint sit in the lower right, above the message box
+  when that reaches under them. The box takes no pointer and no focus, has no
+  timer, and is absent whenever no prefix waits.
 - **The leader setting:** beside the Vim switch in Settings → Keyboard
   shortcuts, when the mode is on, a Leader key row shows the current key
   (Space by default) and a Change button that records one printable key with
   the page's recorder. Keys the mode already uses are refused, Escape cancels,
   and the recorded key is stored on this device and used by the key table, the
-  strip and the shortcut sheet.
+  box and the shortcut sheet.
 - **Dock viewers:** scroll-capture viewers stop counting as typing in the
   mode, so the gate and motions handle keys there; the file preview, diff tab
   and the dock's other scrolling views answer j, k, g g and G on their scroll
@@ -153,7 +156,7 @@ ignored there.
   Esc closes a menu, stops a run on a double press or closes the top layer
   first, and otherwise leaves the composer with the draft kept; w then h
   moves to the previous area and w then l or w to the next; the leader
-  (Space by default) opens the next-keys strip, where g and w open their
+  (Space by default) opens the next-keys box, where g and w open their
   levels, Backspace goes back and Esc closes it.
 - **Menu:** the Keyboard Shortcuts sheet (⌘/) names the mode's keys while it
   is on.
@@ -166,7 +169,7 @@ ignored there.
 - Settings dialog: the switch is `getByRole("switch", { name: "Vim keybindings" })`;
   the leader row's button is `getByRole("button", { name: "Change the leader key" })`
   and the page's status line says what it waits for and saved.
-- The next-keys strip is `getByRole("status", { name: "Next keys" })`; its
+- The next-keys box is `getByRole("status", { name: "Next keys" })`; its
   rows name the keys and labels from the key table. It is absent when no
   prefix waits.
 - The shortcuts sheet is the dialog "Keyboard shortcuts"; its Vim group is a
@@ -183,14 +186,14 @@ ignored there.
 - Canvas tab strip: the active tab is the canvas's `button[aria-current="true"]`;
   every tab button carries `data-dock-tab` with its id, in strip order.
 - Areas: the focused area is `document.activeElement.closest("[data-focus-region]")`;
-  after w the Next keys strip lists h, l and w, and w then h, w then l or
+  after w the Next keys box lists h, l and w, and w then h, w then l or
   w then w move focus between sidebar, transcript, composer, dock and status
   bar like Shift+F6 and F6.
 - Preview page: `iframe[title="Preview page of <file>"]`; focus the body for
   j/k, a page field for keeping keys, a page element with its own key handler
   for keeping the page's key.
 - Terminal: the textbox "Terminal input"; F6 leaves the dock area for the next area (the sidebar) and Shift+F6 returns to the terminal.
-- The swallowed-key strip is the text “Press i to write”.
+- The swallowed-key hint is the text “Press i to write”.
 - The composer is the textbox "Message input". With it focused, typing a
   draft and pressing Escape moves focus to the transcript, or to another
   visible area when no transcript is shown, while the field keeps the draft.
@@ -211,7 +214,7 @@ ignored there.
 
 - Shift+g is G (go to the last item), Shift+H and Shift+L step sessions and
   Shift+T goes to the previous canvas tab; other shifted letters are unbound
-  and swallowed with the write strip instead of typing.
+  and swallowed with the write hint instead of typing.
 - Modifier chords (Cmd, Ctrl, Alt) are never touched; the mode only owns bare
   keys.
 - A press in a field, the terminal's shell input or an input inside a dialog
@@ -245,7 +248,7 @@ ignored there.
   does, and a second g g reaches the very first turn.
 - g, w and the leader wait with no timeout; Esc ends the wait, Backspace goes
   up one level (and closes it at the top), and the next key otherwise acts as
-  itself. The strip reads the key table, so w lists h, l and w from it.
+  itself. The box reads the key table, so w lists h, l and w from it.
 - w then h, w then l and w then w do nothing while focus is in a text field
   (the composer included); F6 and Shift+F6 still leave the field.
 - Space on a focused control that Space activates presses it (or scrolls its

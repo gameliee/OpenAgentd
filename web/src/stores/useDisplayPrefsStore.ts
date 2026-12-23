@@ -34,7 +34,7 @@
  * phone layout and touch-first screens keep Vim mode off even if the stored
  * switch says on (``lib/keyboard/vim-key-table``).
  *
- * ``vimLeader``: the key that opens the next-keys strip and waits for the next
+ * ``vimLeader``: the key that opens the next-keys box and waits for the next
  * key, one printable character, Space by default (``lib/keyboard/vim-next-keys``).
  * Stored beside the switch on the same device.
  *

@@ -46,7 +46,7 @@ function stripRows(): { key: string; label: string }[] {
   if (!el) return []
   return [...el.querySelectorAll<HTMLElement>('[data-vim-next-key]')].map((row) => ({
     key: row.getAttribute('data-vim-next-key') ?? '',
-    label: row.querySelector('span')?.textContent ?? '',
+    label: row.lastElementChild?.textContent ?? '',
   }))
 }
 
