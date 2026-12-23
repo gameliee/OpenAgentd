@@ -586,6 +586,27 @@ export default async function vimMode({ page, expect, step, open, phone, sandbox
     await expect(transcript).toBeFocused()
   })
 
+  await step("Esc closes chat find during a running turn without starting to stop it", async () => {
+    await transcript.getByText(`Final turn ${run}`).click()
+    await page.keyboard.press("i")
+    await send(`drive:shell ${JSON.stringify({ command: "sleep 20", description: `Hold ${run}` })}`)
+    const stop = page.getByRole("button", { name: "Stop generation" })
+    await expect(stop).toBeVisible()
+    await transcript.getByText(`Final turn ${run}`).click()
+    await page.keyboard.press("/")
+    const find = page.getByRole("search", { name: "Find in session" })
+    await find.getByRole("searchbox", { name: "Find in session" }).fill("turn")
+    await expect(find.getByRole("status")).toHaveText(/^1 of \d+$/)
+    await page.keyboard.press("Enter")
+    await page.keyboard.press("Escape")
+    await expect(find).toHaveCount(0)
+    await expect(page.getByText("esc again to stop")).toHaveCount(0)
+    await expect(stop).toBeVisible()
+    await shot("chat-find-closed-running")
+    await stop.click()
+    await expect(stop).toHaveCount(0)
+  })
+
   await step("g i puts focus in the composer from the transcript", async () => {
     await transcript.getByText(`Final turn ${run}`).click()
     await expect(input).not.toBeFocused()
@@ -818,6 +839,12 @@ export default async function vimMode({ page, expect, step, open, phone, sandbox
     await expect(fileScroller).toBeFocused()
     await expect(input).toHaveValue("")
     await shot("file-find-closed")
+    // Esc from the find field itself also lands on the file.
+    await page.keyboard.press("/")
+    await expect(box).toBeFocused()
+    await page.keyboard.press("Escape")
+    await expect(find).toHaveCount(0)
+    await expect(fileScroller).toBeFocused()
     // A maximized canvas gives Esc to its open find bar first, then restores.
     await canvas.getByRole("button", { name: /^Maximize canvas/ }).click()
     await fileScroller.focus()
