@@ -146,6 +146,16 @@ describe('useSessionBootstrap type-to-focus', () => {
     expect(focus).not.toHaveBeenCalled()
   })
 
+  it('leaves a key without a draft while Vim mode is on and its key table is still loading', () => {
+    useDisplayPrefsStore.setState({ vimMode: true })
+    const insertText = mock((_text: unknown) => {})
+    const focus = mock(() => {})
+    render(<Harness isMobile={false} loadSession={mock(async () => {})} connectStream={() => new AbortController()} inputRef={composerRef({ insertText, focus })} />)
+    for (const key of ['w', 'l', 'i']) type(document.body, key)
+    expect(insertText).not.toHaveBeenCalled()
+    expect(focus).not.toHaveBeenCalled()
+  })
+
   it('keeps type-to-focus on a touch screen even when Vim mode is stored on', () => {
     useDisplayPrefsStore.setState({ vimMode: true })
     const realMatchMedia = window.matchMedia
