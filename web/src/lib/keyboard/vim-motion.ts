@@ -14,7 +14,7 @@
  * focused, gg/G ask it to go to the top or bottom instead; a control in the
  * dock keeps its own Home and End.
  */
-import { BACK_TO_CHAT_TO_WRITE, focusChatComposer } from '@/lib/focus/chat-input'
+import { focusChatComposer } from '@/lib/focus/chat-input'
 import { enterRegion, visibleRegions } from '@/lib/focus-regions'
 
 import { activeArea } from './vim-area'
@@ -42,10 +42,14 @@ export function pressIntoArea(key: VimMotionKey): boolean {
 
 /** Put focus in the composer so the next keys are words. */
 export function focusComposer(): void {
-  const chatInFront = window.dispatchEvent(new CustomEvent(BACK_TO_CHAT_TO_WRITE, { cancelable: true }))
-  // A covered chat stays inert until React commits the way back to it.
-  if (chatInFront) focusChatComposer()
-  else requestAnimationFrame(focusChatComposer)
+  // A canvas covering the chat leaves it inert; its strip's way back is inert otherwise.
+  const wayBack = document.querySelector<HTMLButtonElement>('[data-cover-chat] button')
+  if (!wayBack || wayBack.closest('[inert]')) {
+    focusChatComposer()
+    return
+  }
+  wayBack.click()
+  requestAnimationFrame(focusChatComposer)
 }
 
 /** Move focus out of the composer to another visible area, leaving its draft in place. */
