@@ -1,7 +1,8 @@
 /**
  * Vim mode's find keys over the area in front: `/` runs the registered find
  * opener for that area (or returns to the field of its open bar), `n` / `N`
- * click the step buttons of that bar, and Escape clicks its close button.
+ * click the step buttons of that bar, and Escape clicks its close button, from the message box area under the
+ * chat too.
  *
  * Kept apart from the registry in ``vim-find-target`` so only the lazy key
  * table imports this handler code.
@@ -30,17 +31,16 @@ function openFindBarIn(region: HTMLElement): HTMLElement | null {
   const own = region.querySelector<HTMLElement>('[data-find-bar]')
   if (own) return own
   // The transcript's find bar sits beside the transcript region under #main.
-  if (region.getAttribute('data-focus-region') === 'transcript') {
-    return region.closest('#main')?.querySelector<HTMLElement>('[data-find-bar]') ?? null
-  }
-  return null
+  return region.getAttribute('data-focus-region') === 'transcript' ? chatFindBar(region) : null
 }
 
-/** Press a button of the open find bar in the area in front; false without one. */
-function pressFindButton(label: 'Next match' | 'Previous match' | 'Close find'): boolean {
-  const area = activeArea()
-  if (!area) return false
-  const button = openFindBarIn(area.region)?.querySelector<HTMLButtonElement>(`[aria-label="${label}"]`)
+function chatFindBar(region: HTMLElement): HTMLElement | null {
+  return region.closest('#main')?.querySelector<HTMLElement>('[data-find-bar]') ?? null
+}
+
+/** Press a button of an open find bar; false without one. */
+function pressFindButton(bar: HTMLElement | null, label: 'Next match' | 'Previous match' | 'Close find'): boolean {
+  const button = bar?.querySelector<HTMLButtonElement>(`[aria-label="${label}"]`)
   if (!button || button.disabled) return false
   button.click()
   return true
@@ -48,10 +48,14 @@ function pressFindButton(label: 'Next match' | 'Previous match' | 'Close find'):
 
 /** Step the open find bar of the area in front to its next or previous match. */
 export function stepVimFind(delta: 1 | -1): boolean {
-  return pressFindButton(delta > 0 ? 'Next match' : 'Previous match')
+  const area = activeArea()
+  return !!area && pressFindButton(openFindBarIn(area.region), delta > 0 ? 'Next match' : 'Previous match')
 }
 
-/** Close the open find bar of the area in front. */
+/** Close the open find bar of the area in front, or the chat's from the message box area. */
 export function closeVimFind(): boolean {
-  return pressFindButton('Close find')
+  const region = activeArea()?.region
+  if (!region) return false
+  const messageBox = region.getAttribute('data-focus-region') === 'composer'
+  return pressFindButton(messageBox ? chatFindBar(region) : openFindBarIn(region), 'Close find')
 }
