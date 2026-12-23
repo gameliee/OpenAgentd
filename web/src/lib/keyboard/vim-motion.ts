@@ -15,9 +15,10 @@
  * dock keeps its own Home and End.
  */
 import { focusChatComposer } from '@/lib/focus/chat-input'
-import { adjacentRegion, enterRegion, enterRegionForCommands, visibleRegions } from '@/lib/focus-regions'
+import { adjacentRegion, enterRegion, visibleRegions } from '@/lib/focus-regions'
 
 import { activeArea } from './vim-area'
+import { enterRegionForCommands } from './vim-region-focus'
 import { VIM_SCROLL_LINES } from './scroll-step'
 import { vimPreviewTarget } from './vim-preview'
 

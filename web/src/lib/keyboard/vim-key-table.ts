@@ -25,6 +25,7 @@ import { MOBILE_QUERY } from '@/lib/page/mobile-query'
 import { reloadWindow } from '@/lib/page/reload'
 import { useDisplayPrefsStore } from '@/stores/useDisplayPrefsStore'
 import { useUIStore } from '@/stores/useUIStore'
+import { focusSelf } from '@/lib/focus-regions'
 
 import type { KeyChord } from './chord'
 import { isFrameForwardedKey, isVimModeAvailable } from './frames'
@@ -33,6 +34,7 @@ import { showVimWriteHint, hideVimWriteHint } from './vim-hint'
 import { vimCanvasTabActions } from './vim-canvas-tabs'
 import { focusComposer, leaveComposer, moveToArea, pressIntoArea, type VimMotionKey } from './vim-motion'
 import { vimSessionActions } from './vim-sessions'
+import { keepRegionFocus } from './vim-region-focus'
 import {
   backVimPrefix,
   beginVimPrefix,
@@ -122,7 +124,7 @@ function openCanvasTab(slot: number): (event: KeyboardEvent) => void {
 }
 
 function stepSession(delta: 1 | -1): (event: KeyboardEvent) => void {
-  return () => { vimSessionActions()?.stepSessions(delta) }
+  return () => { vimSessionActions()?.stepSessions(delta, keepRegionFocus) }
 }
 
 function canvasTabEntry(slot: number, label: string): VimKeyEntry {
@@ -368,6 +370,10 @@ export const vimKeyGate = {
     if (entry) entry.handler(event)
     else showVimWriteHint()
     return true
+  },
+
+  focusArea(region: HTMLElement): void {
+    focusSelf(region, { preventScroll: true })
   },
 
   /** Escape outside a text field closes the find bar of the area in front. */

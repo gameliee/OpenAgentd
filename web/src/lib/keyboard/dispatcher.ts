@@ -59,6 +59,8 @@ export interface BareKeyGate {
   abandonPrefix: (event: KeyboardEvent) => void
   /** Consume a bare printable key outside a text field; true when the gate took it. */
   bareKey: (event: KeyboardEvent) => boolean
+  /** Focus a focus area itself, leaving its scroll where it is. */
+  focusArea: (region: HTMLElement) => void
   /** Escape no layer took, before region and app keys: true when the gate consumed it. */
   areaEscape?: (event: KeyboardEvent) => boolean
   /** Escape no tile, layer, region or shortcut took: true when the gate consumed it. */

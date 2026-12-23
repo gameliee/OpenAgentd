@@ -13,7 +13,6 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 
 import { prefersReducedMotion } from '@/lib/motion'
 import { FindBar } from '@/components/ui/find-bar'
-import { focusSelf } from '@/lib/focus-regions'
 import { bareKeyGate } from '@/lib/keyboard/dispatcher'
 
 const MAX_MATCHES = 1000
@@ -67,7 +66,7 @@ function transcriptRoot(): Element | null {
 export function focusTranscriptInVimMode(): boolean {
   if (!bareKeyGate) return false
   const region = document.querySelector<HTMLElement>('#main [data-focus-region="transcript"]')
-  if (region) focusSelf(region, { preventScroll: true })
+  if (region) bareKeyGate.focusArea(region)
   return true
 }
 
