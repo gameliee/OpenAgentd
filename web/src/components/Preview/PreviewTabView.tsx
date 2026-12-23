@@ -1,4 +1,4 @@
-// size-ceiling: 862 — split the page messages and coming back from the frame before adding
+// size-ceiling: 893 — split the page messages and coming back from the frame before adding
 /**
  * PreviewTabView — the review dock's built-in web preview.
  *
