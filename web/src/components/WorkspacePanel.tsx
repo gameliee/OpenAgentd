@@ -281,8 +281,6 @@ export function WorkspacePanel({
       const request = ++tabFocusRequest.current
       requestAnimationFrame(() => {
         if (request !== tabFocusRequest.current) return
-        // A click outside the dock takes focus elsewhere before the frame runs.
-        if (document.activeElement?.closest('[data-review-dock]') == null) return
         const button = tabButtonRefs.current.get(id)
         if (button) focusQuietly(button)
       })

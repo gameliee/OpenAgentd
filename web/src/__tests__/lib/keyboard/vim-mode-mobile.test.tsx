@@ -2,7 +2,6 @@
  * Vim mode never runs on mobile: a phone layout, a touch screen and the
  * mobile app keep normal typing even when the stored switch is on, and
  * turning a window into the phone layout turns the mode off.
- * Source: the captain's reply on the fork card — "there should be NO vim mode on mobile".
  */
 import '@testing-library/jest-dom'
 import { afterEach, beforeEach, describe, expect, it } from 'bun:test'

@@ -320,6 +320,19 @@ describe('dock tab keys', () => {
     }
   })
 
+  // Focus that was in the dock follows the switch, also when the switch
+  // removes the focused content.
+  it('focuses the new tab when the switch removes the focused tab content', async () => {
+    await renderDock()
+    const content = (await screen.findByRole('region', { name: 'Changes' })).querySelector('button')!
+    act(() => content.focus())
+    expect(document.activeElement).toBe(content)
+    await press('3')
+    await frame()
+    expect(content.isConnected).toBe(false)
+    expect(document.activeElement).toBe(tab('Terminal 2'))
+  })
+
   it('keeps focus on the tab picked by gg when g9 was pressed in the same frame on the last tab', async () => {
     await renderDock({ terminals: 9 })
     const dispose = installVim()
