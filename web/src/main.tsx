@@ -8,10 +8,12 @@ import { AppErrorBoundary } from './components/AppErrorBoundary'
 import { installDesktopAuth } from './api/auth'
 import { enableSharedStreams } from './api/stream-hub'
 import { backgroundSuspendsSockets } from './hooks/use-platform'
-import { installAndroidBackButton } from './lib/back-button'
+import { installAndroidBackButton } from './lib/back/back-button'
 import { initBackgroundThrottle } from './lib/background-throttle'
 import { installDesktopShell } from './lib/desktop-shell'
 import { initTheme } from './lib/theme'
+// Side effect: watches for a hardware keyboard from the first key (Settings asks later).
+import './hooks/use-hardware-keyboard'
 import { lockViewportZoomInApp } from './lib/mobile-app'
 import { installSessionReadSync } from './stores/useUnreadStore'
 

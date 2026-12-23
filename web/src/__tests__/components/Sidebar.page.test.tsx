@@ -106,7 +106,7 @@ mock.module('@/components/ui/dialog', () => ({
   DialogTitle: ({ children }: { children: React.ReactNode }) => <h2>{children}</h2>,
 }))
 mock.module('@/components/ui/bottom-sheet', () => ({
-  BottomSheet: ({ open, children }: { open: boolean; children: React.ReactNode }) => (open ? <div data-bottom-sheet="">{children}</div> : null),
+  BottomSheet: ({ open, title, children }: { open: boolean; title?: React.ReactNode; children: React.ReactNode }) => (open ? <div data-bottom-sheet="">{title != null && <p data-sheet-title="">{title}</p>}{children}</div> : null),
 }))
 
 mock.module('@/queries/useSessionsQuery', () => ({
@@ -157,7 +157,7 @@ beforeEach(() => {
   deleteSessionMutate.mockClear()
   setSessionPinnedMutate.mockClear()
   useUnreadStore.setState({ ids: [], failed: [] })
-  useSidebarViewStore.setState({ groupBy: 'project', showDetails: true, pinnedCollapsed: false, collapsedGroups: [], groupFilter: null })
+  useSidebarViewStore.setState({ groupBy: 'project', showDetails: true, pinnedCollapsed: false, collapsedGroups: [] })
   useUIStore.setState({ uiOverlay: { kind: 'none' }, overlayRequest: { kind: 'none' } })
   useToastStore.setState({ toasts: [] })
   globalThis.fetch = mock(async (input: unknown) => {
@@ -310,8 +310,27 @@ describe('Sidebar page mode: the Sessions screen', () => {
     expect(within(card).getByText('Older chat')).toBeTruthy()
     const heading = screen.getByRole('button', { name: 'Actions for project' })
     expect(heading.querySelector('[data-workspace-status]')).toBeNull()
-    // The section's own chip still says how many wait.
-    expect(within(needsYou).getByText('1 waiting')).toBeTruthy()
+    // The section says how many wait, in plain words like Running: no chip.
+    expect(within(needsYou).getByText('1 waiting').closest('[data-slot="chip"]')).toBeNull()
+  })
+
+  it('says "needs you" once: the Dashboard row counts only what works, and the waiting rows sit in a card', async () => {
+    const waiting = session('w-1', 'Asks a question', { needs_input: true, updated_at: '2026-05-20T00:00:00Z' })
+    const working = session('r-1', 'Refactor auth', { running: true, updated_at: '2026-05-20T00:00:00Z' })
+    workspaceSessionsData = [waiting, working]
+    activeSessionsData = [waiting, working]
+    const { view } = await renderPage()
+
+    const dashboard = view.container.querySelector('[data-sessions-dashboard]') as HTMLElement
+    expect(within(dashboard).getByRole('button', { name: 'Dashboard. 1 working' })).toBeTruthy()
+    const list = within(screen.getByRole('region', { name: 'Needs you' })).getByRole('list')
+    expect(list.className).toContain('rounded-surface')
+  })
+
+  it('keeps no selected fill on the chat opened last: Sessions is a page, not a sidebar beside it', async () => {
+    workspaceSessionsData = [session('a', 'Older chat', { updated_at: '2026-05-10T00:00:00Z' })]
+    await renderPage({ currentSessionId: 'a' })
+    expect(document.querySelector('[aria-current="page"]')).toBeNull()
   })
 
   it('lists a running chat once, under Running, and shows the next latest in its workspace', async () => {
@@ -449,15 +468,6 @@ describe('Sidebar page mode: the Sessions screen', () => {
     expect(navigate).toHaveBeenCalledWith(expect.objectContaining({ to: '/', search: { workspace: '/repo/project' } }))
   })
 
-  it('taps a light haptic when ✎ pushes the draft', async () => {
-    await renderPage()
-    softHaptic.mockClear()
-
-    fireEvent.click(screen.getByRole('button', { name: 'New session' }))
-
-    expect(softHaptic).toHaveBeenCalledTimes(1)
-  })
-
   it('opens a draft in the current workspace from ✎ when the session has no handler', async () => {
     // A session is on screen, so the draft is a new screen (an empty draft already open stays).
     await renderPage({ currentSessionId: 's-1' })
@@ -491,6 +501,22 @@ describe('Sidebar page mode: search', () => {
     expect(screen.queryByPlaceholderText('Search sessions')).toBeNull()
     expect(screen.getByRole('heading', { level: 1 })).toBeTruthy()
     expect(view.container.querySelector('[data-sessions-page-bar]')?.hasAttribute('data-title-visible')).toBe(false)
+  })
+
+  it('closes the search on Android Back before Back leaves Sessions', async () => {
+    const { view } = await renderPage()
+    const bar = view.container.querySelector('[data-sessions-page-bar]') as HTMLElement
+    const { handleBackPress, registerBackHandler } = await import('@/lib/back/back-button')
+    const leave = mock(() => {})
+    const unregister = registerBackHandler(leave)
+    try {
+      fireEvent.click(within(bar).getByRole('button', { name: 'Search sessions' }))
+      act(() => { handleBackPress(false) })
+      expect(screen.queryByPlaceholderText('Search sessions')).toBeNull()
+      expect(leave).not.toHaveBeenCalled()
+    } finally {
+      unregister()
+    }
   })
 
   it('reveals the search field under the title on a short pull, without refreshing', async () => {
@@ -839,7 +865,7 @@ describe('Sidebar page mode: first run', () => {
   it('says one muted line, with no Start a session button, no Workspaces header and no View options', async () => {
     workspaceSessionsData = []
     await renderPage()
-    expect(screen.getByText('No sessions yet. Use the button below to start one.')).toBeTruthy()
+    expect(screen.getByText('No sessions yet. Tap New session to start one.')).toBeTruthy()
     expect(screen.queryByRole('button', { name: 'Start a session' })).toBeNull()
     expect(screen.queryByRole('heading', { name: 'Workspaces' })).toBeNull()
     expect(screen.queryByRole('button', { name: 'View options' })).toBeNull()
@@ -1049,13 +1075,13 @@ describe('Sidebar page mode: ✎ and its hold sheet', () => {
   }
   const rowLabels = () => [...(sheet() as HTMLElement).querySelectorAll('[data-action-sheet-item]')].map((row) => row.textContent)
 
-  it('holds ✎ to open "New session in…": Session, the recent projects and the current one last, with Cancel', async () => {
+  it('holds ✎ to open "New session in…": Session, the recent projects and the current one last, with no Cancel', async () => {
     await renderPage()
     await holdNew()
 
-    expect(within(sheet() as HTMLElement).getByText('New session in…')).toBeTruthy()
+    expect((sheet() as HTMLElement).closest('[data-bottom-sheet]')?.querySelector('[data-sheet-title]')?.textContent).toBe('New session in…')
     expect(rowLabels()).toEqual(['Chat', 'api', 'web', 'projectcurrent'])
-    expect(within(sheet() as HTMLElement).getByRole('button', { name: 'Cancel' })).toBeTruthy()
+    expect(within(sheet() as HTMLElement).queryByRole('button', { name: 'Cancel' })).toBeNull()
     expect(newButton().getAttribute('aria-expanded')).toBe('true')
     // The release that ended the hold started nothing.
     expect(navigate).not.toHaveBeenCalled()
@@ -1082,18 +1108,11 @@ describe('Sidebar page mode: ✎ and its hold sheet', () => {
     await renderPage()
     await holdNew()
 
-    // No press of its own: the release's echo, landing on the Cancel row.
-    fireEvent.click(within(sheet() as HTMLElement).getByRole('button', { name: 'Cancel' }))
+    // No press of its own: the release's echo, landing on the last row.
+    const rows = (sheet() as HTMLElement).querySelectorAll<HTMLElement>('[data-action-sheet-item]')
+    fireEvent.click(rows[rows.length - 1])
     expect(newButton().getAttribute('aria-expanded')).toBe('true')
-  })
-
-  it('closes from Cancel, starting nothing', async () => {
-    await renderPage()
-    await holdNew()
-
-    tap(within(sheet() as HTMLElement).getByRole('button', { name: 'Cancel' }))
-    await waitFor(() => expect(newButton().getAttribute('aria-expanded')).toBe('false'))
-    expect(navigate).not.toHaveBeenCalled()
+    expect(draftsIn()).toEqual([])
   })
 
   it('starts one draft in the current workspace on a short touch tap of ✎', async () => {

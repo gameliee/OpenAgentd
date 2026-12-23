@@ -19,15 +19,20 @@
 //! alone. sqlx keeps each statement's column list, so a running older
 //! server whose `SELECT *` gains a column panics on its next read: an app
 //! update starts the new server while the old one is still saving its turns.
+//!
+//! An upgrade first keeps a copy of the database as it was (see [`backup`]).
 
 use anyhow::{bail, Context, Result};
-use sqlx::{Connection, SqliteConnection, SqlitePool};
+use sqlx::sqlite::SqliteConnectOptions;
+use sqlx::{ConnectOptions, Connection, SqliteConnection, SqlitePool};
 
+mod backup;
+pub use backup::kept as copy_before_upgrade;
 mod lock;
 use lock::{hold_shared, migration_lock, wait_for_sole_use};
 
 /// Alembic head revision this build is schema-compatible with.
-pub const ALEMBIC_HEAD: &str = "00000044";
+pub const ALEMBIC_HEAD: &str = "00000045";
 
 /// `(revision, statements)` in upgrade order.
 ///
@@ -130,7 +135,11 @@ pub const ALEMBIC_HEAD: &str = "00000044";
 /// - 00000044: plan reviews older builds left open as held questions
 ///   (`payload.kind` `plan_review`) expire, their call told to submit again,
 ///   and the unread `chat_sessions.interaction_mode` column goes.
-pub const MIGRATIONS: [(&str, &str); 23] = [
+/// - 00000045: the sessions of scheduled runs older builds left unmarked
+///   (titled `[Scheduled Task: <name>]` and the run's header) take the task's
+///   name in `scheduled_task_name` and the title "Run N", so session lists
+///   fold them under their task (`agent::scheduler`).
+pub const MIGRATIONS: [(&str, &str); 24] = [
     ("00000022", include_str!("../resources/migrations/00000022.sql")),
     ("00000023", include_str!("../resources/migrations/00000023.sql")),
     ("00000024", include_str!("../resources/migrations/00000024.sql")),
@@ -154,6 +163,7 @@ pub const MIGRATIONS: [(&str, &str); 23] = [
     ("00000042", include_str!("../resources/migrations/00000042.sql")),
     ("00000043", include_str!("../resources/migrations/00000043.sql")),
     ("00000044", include_str!("../resources/migrations/00000044.sql")),
+    ("00000045", include_str!("../resources/migrations/00000045.sql")),
 ];
 
 /// The values each status column may hold (00000034). The machines that
@@ -299,21 +309,51 @@ pub async fn upgrade(conn: &mut SqliteConnection) -> Result<SchemaState> {
     })
 }
 
+/// A database file ready for [`run_migrations`]: this process holds the locks
+/// an upgrade needs, and a database about to be upgraded has been copied.
+pub(crate) struct Prepared {
+    file: std::path::PathBuf,
+    lock: std::fs::File,
+    alone: Option<std::fs::File>,
+    /// Open while there is nothing to upgrade: closing a database's only
+    /// connection checkpoints its log, which the start does not wait for.
+    conn: Option<SqliteConnection>,
+}
+
+/// Look at the database `opts` opens, before any pool does: the copy needs
+/// every connection of this process closed (see [`backup`]), and a pool
+/// reopens the ones it loses.
+pub(crate) async fn prepare(opts: &SqliteConnectOptions) -> Result<Prepared> {
+    let mut conn = opts.connect().await?;
+    let file: String =
+        sqlx::query_as("PRAGMA database_list").fetch_all(&mut conn).await?.into_iter().find(|r: &(i64, String, String)| r.1 == "main").map(|r| r.2).unwrap_or_default();
+    let file = std::path::PathBuf::from(file);
+    let lock = migration_lock(&file)?;
+    if at_head(&mut conn).await? {
+        return Ok(Prepared { file, lock, alone: None, conn: Some(conn) });
+    }
+    let alone = wait_for_sole_use(&file).await?;
+    let from = upgradable_from(&mut conn).await?;
+    conn.close().await?;
+    if let Some(from) = from {
+        backup::before_upgrade(&file, &from).await;
+    }
+    Ok(Prepared { file, lock, alone: Some(alone), conn: None })
+}
+
 /// `run_migrations()`: upgrade to head with `foreign_keys=OFF` on one pooled
-/// connection, serialised by the sibling `.migrate.lock` file.
-pub async fn run_migrations(pool: &SqlitePool) -> Result<SchemaState> {
-    let db_file: Option<std::path::PathBuf> = {
-        let rows: Vec<(i64, String, String)> = sqlx::query_as("PRAGMA database_list").fetch_all(pool).await?;
-        rows.into_iter().find(|r| r.1 == "main").map(|r| r.2).filter(|f| !f.is_empty()).map(Into::into)
-    };
-    let _lock = match &db_file {
-        Some(f) => Some(migration_lock(f)?),
-        None => None,
-    };
+/// connection, serialised by the sibling `.migrate.lock` file. `prepared` is
+/// `None` for an in-memory database.
+pub(crate) async fn run_migrations(pool: &SqlitePool, prepared: Option<Prepared>) -> Result<SchemaState> {
     let mut conn = pool.acquire().await?;
-    let alone = match &db_file {
-        Some(f) if !at_head(&mut conn).await? => Some(wait_for_sole_use(f).await?),
-        _ => None,
+    let (db_file, _lock, alone) = match prepared {
+        Some(p) => {
+            if let Some(first) = p.conn {
+                first.close().await?;
+            }
+            (Some(p.file), Some(p.lock), p.alone)
+        }
+        None => (None, None, None),
     };
     sqlx::raw_sql("PRAGMA foreign_keys=OFF").execute(&mut *conn).await?;
     let res = upgrade(&mut conn).await;
@@ -325,6 +365,9 @@ pub async fn run_migrations(pool: &SqlitePool) -> Result<SchemaState> {
     let state = res.inspect_err(|e| tracing::error!("auto_migrate_failed error={}", e))?;
     if state != SchemaState::Current {
         tracing::info!("auto_migrate_complete");
+    }
+    if let Some(f) = &db_file {
+        backup::at_head(f);
     }
     if db_file.is_some() {
         // Optimise SQLite (best-effort).
@@ -353,6 +396,16 @@ async fn optimize(conn: &mut SqliteConnection) {
     let _ = sqlx::query("PRAGMA wal_checkpoint(TRUNCATE)").execute(&mut *conn).await;
 }
 
+/// Join the processes using `db` without changing its schema: an error when
+/// it is at another revision than this build's.
+pub(crate) async fn join_at_head(db: &std::path::Path, conn: &mut SqliteConnection) -> Result<()> {
+    let _lock = migration_lock(db)?;
+    if !at_head(conn).await? {
+        bail!("the session database belongs to another version of OpenAgentd than this `agentd`; update both to the same version");
+    }
+    hold_shared(db)
+}
+
 /// Whether the database is stamped at [`ALEMBIC_HEAD`].
 async fn at_head(conn: &mut SqliteConnection) -> Result<bool> {
     if !table_exists(conn, "alembic_version").await? {
@@ -360,6 +413,15 @@ async fn at_head(conn: &mut SqliteConnection) -> Result<bool> {
     }
     let v: Option<String> = sqlx::query_scalar("SELECT version_num FROM alembic_version LIMIT 1").fetch_optional(&mut *conn).await?;
     Ok(v.as_deref() == Some(ALEMBIC_HEAD))
+}
+
+/// The revision [`upgrade`] would bring the database up from, if it is one of ours.
+async fn upgradable_from(conn: &mut SqliteConnection) -> Result<Option<String>> {
+    if !table_exists(conn, "alembic_version").await? {
+        return Ok(None);
+    }
+    let v: Option<String> = sqlx::query_scalar("SELECT version_num FROM alembic_version LIMIT 1").fetch_optional(&mut *conn).await?;
+    Ok(v.filter(|v| v != ALEMBIC_HEAD && MIGRATIONS.iter().any(|(r, _)| r == v)))
 }
 
 #[cfg(test)]
@@ -847,5 +909,43 @@ CREATE TRIGGER ck_inflight_turns_status_update BEFORE UPDATE OF status ON inflig
         let revs: Vec<(String, i64)> = sqlx::query_as("SELECT id, history_revision FROM chat_sessions ORDER BY id").fetch_all(&mut conn).await.unwrap();
         assert_eq!(revs, [("a".to_string(), 1), ("b".to_string(), 0)]);
         assert!(!column_names(&mut conn, "chat_sessions").await.unwrap().iter().any(|c| c == "interaction_mode"));
+    }
+
+    /// 00000045 marks the runs an older build left unmarked with their
+    /// task's name and titles them "Run N"; a task's own "auto" session (already
+    /// marked) and other sessions keep their titles.
+    #[tokio::test]
+    async fn old_scheduled_runs_are_marked_and_titled() {
+        let mut conn = SqliteConnection::connect("sqlite::memory:").await.unwrap();
+        for (rev, sql) in MIGRATIONS.iter().take_while(|(r, _)| *r <= "00000044") {
+            apply(&mut conn, rev, sql).await.unwrap();
+        }
+        let now = "2026-01-01 00:00:00.000000";
+        for (id, title, mark) in [
+            ("a", "[Scheduled Task: Nightly tests]\nRun 6 of task slug 'nightly-tests', due 2026-12-20 02:00 UTC.", "NULL"),
+            ("b", "[Scheduled Task: PR triage]\nRun 12 of 30 of task slug 'pr-triage', started", "NULL"),
+            ("c", "[Scheduled Task: Cut off]", "NULL"),
+            ("d", "[Scheduled Task: Auto one]\nRun 3 of task slug 'auto-one'.", "'Auto one'"),
+            ("e", "Fix the [Scheduled Task: x] parser", "NULL"),
+        ] {
+            exec(
+                &mut conn,
+                &format!(
+                    "INSERT INTO chat_sessions (id, created_at, updated_at, workspace, title, scheduled_task_name) VALUES ('{id}', '{now}', '{now}', '/w', '{}', {mark})",
+                    title.replace('\'', "''")
+                ),
+            )
+            .await
+            .unwrap();
+        }
+        assert_eq!(upgrade(&mut conn).await.unwrap(), SchemaState::Upgraded("00000044".into()));
+        let rows: Vec<(String, Option<String>, Option<String>)> =
+            sqlx::query_as("SELECT id, title, scheduled_task_name FROM chat_sessions ORDER BY id").fetch_all(&mut conn).await.unwrap();
+        let rows: Vec<(&str, Option<&str>, Option<&str>)> = rows.iter().map(|r| (r.0.as_str(), r.1.as_deref(), r.2.as_deref())).collect();
+        assert_eq!(rows[0], ("a", Some("Run 6"), Some("Nightly tests")));
+        assert_eq!(rows[1], ("b", Some("Run 12"), Some("PR triage")));
+        assert_eq!(rows[2], ("c", Some("Run"), Some("Cut off")));
+        assert_eq!(rows[3], ("d", Some("[Scheduled Task: Auto one]\nRun 3 of task slug 'auto-one'."), Some("Auto one")));
+        assert_eq!(rows[4], ("e", Some("Fix the [Scheduled Task: x] parser"), None));
     }
 }

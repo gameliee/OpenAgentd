@@ -52,7 +52,7 @@ async function renderFile(file: WorkspaceFileInfo, content: string, markdownView
   globalThis.fetch = mock(async () => new Response(content)) as unknown as typeof fetch
   const view = render(
     <div data-focus-region="dock">
-      <FilePreviewContent workspace="/w" file={file} markdownView={markdownView} />
+      <FilePreviewContent workspace="/w" file={file} view={markdownView} />
     </div>,
   )
   await waitFor(() => expect(view.container.querySelector('[data-scroll-capture]')).not.toBeNull())

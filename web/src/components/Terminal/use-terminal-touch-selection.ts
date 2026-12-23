@@ -40,9 +40,12 @@ export function useTerminalTouchSelection(sessionId: string): TerminalTouchSelec
   }, [touchSelection, term])
 
   // xterm dropped the selection (Clear, a trimmed scrollback): follow it.
+  // ``shownRef``: a selection or a hold's bar is on screen, which a tap drops.
   const selectedRef = useRef(false)
+  const shownRef = useRef(false)
   useEffect(() => {
     selectedRef.current = touchSelection.kind === 'selected'
+    shownRef.current = touchSelection.kind !== 'none'
   }, [touchSelection])
   const handleReady = getTerminalRuntime(sessionId)?.handle ?? null
   useEffect(() => {
@@ -67,12 +70,14 @@ export function useTerminalTouchSelection(sessionId: string): TerminalTouchSelec
       const range: CellRange | null = word ? { start: { col: word.start, row: cell.row }, end: { col: word.end, row: cell.row } } : null
       send({ type: 'hold', word: range, at: { x, y } })
     },
-    onHoldMove: (x, y) => {
-      const t = term()
-      if (t) send({ type: 'drag', cell: cellAt(cellGrid(t), x, y) })
-    },
+    // The held finger steers the cursor instead: the word it selected goes.
+    onSteerStart: () => send({ type: 'clear' }),
     onHoldEnd: () => send({ type: 'release' }),
-    onTap: () => send({ type: 'clear' }),
+    onTap: () => {
+      const shown = shownRef.current
+      send({ type: 'clear' })
+      return shown
+    },
   }), [term])
 
   const selectAll = useCallback(() => {

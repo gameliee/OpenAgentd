@@ -243,6 +243,7 @@ fn provider_error_type(e: &ProviderError) -> &'static str {
         ProviderError::Invalid(_) => "ValueError",
         ProviderError::Auth(_) => "ProviderAuthenticationError",
         ProviderError::Other(_) => "RuntimeError",
+        ProviderError::StreamCut(_) => "StreamCutError",
     }
 }
 
@@ -569,8 +570,9 @@ mod tests {
         let mut heard = crate::broadcaster::broadcaster().tap("title_update");
         let provider = Arc::new(MockProvider::new(vec![MockProvider::text("why does the build fail on CI")]));
         assert!(generate_and_save_title(id.clone(), "why does the build fail on CI".into(), provider, pool.clone()).await);
-        let event = heard.try_recv().expect("a title_update");
-        assert_eq!(event["session_id"].as_str().map(|s| s.replace('-', "")), Some(id.replace('-', "")));
+        // The broadcaster is the process's: tests that run beside this one publish their own titles.
+        let ours = |e: &serde_json::Value| e["session_id"].as_str().map(|s| s.replace('-', "")) == Some(id.replace('-', ""));
+        let event = std::iter::from_fn(|| heard.try_recv().ok()).find(ours).expect("a title_update for this session");
         assert_eq!(event["title"].as_str(), Some("why does the build fail on CI"));
     }
 

@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, mock } from 'bun:test'
 import { renderWithQuery, renderWithQueryAct } from '@/__tests__/helpers/comp-nz/render'
 import type React from 'react'
-import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 
 import { PreviewTabView } from '@/components/Preview/PreviewTabView'
@@ -103,6 +103,8 @@ async function renderView(
   target: PreviewTarget = { kind: 'url', url: 'http://localhost:5173/pricing' },
   onSendComments = mock((_text: unknown) => {}),
   onOpenTarget = mock((..._args: unknown[]) => {}),
+  onPageTitle = mock((..._args: unknown[]) => {}),
+  onSendText?: (...args: unknown[]) => void,
 ) {
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } })
   // happy-dom loads the iframe's page itself (answered by the interceptor
@@ -118,15 +120,18 @@ async function renderView(
     }
     document.addEventListener('load', onLoad, true)
   })
+  const view = (active: boolean) => (
+    <QueryClientProvider client={queryClient}>
+      <div data-focus-region="dock">
+        <PreviewTabView workspace={WS} tabId="preview:1" target={target} navKey={0} onSendComments={onSendComments} onOpenTarget={onOpenTarget} onPageTitle={onPageTitle} onSendText={onSendText} active={active} />
+      </div>
+    </QueryClientProvider>
+  )
+  let rerender: (ui: React.ReactNode) => void = () => {}
   await act(async () => {
-    render(
-      <QueryClientProvider client={queryClient}>
-        <div data-focus-region="dock">
-          <PreviewTabView workspace={WS} tabId="preview:1" target={target} navKey={0} onSendComments={onSendComments} onOpenTarget={onOpenTarget} />
-        </div>
-      </QueryClientProvider>,
-    )
+    rerender = render(view(true)).rerender
   })
+  const setActive = (active: boolean) => act(() => rerender(view(active)))
   const iframe = await waitFor(() => {
     const el = document.querySelector('iframe')
     if (!el) throw new Error('no iframe yet')
@@ -136,7 +141,7 @@ async function renderView(
   const frameWindow = iframe.contentWindow as Window
   const commands: Record<string, unknown>[] = []
   frameWindow.postMessage = ((data: Record<string, unknown>) => commands.push(data)) as typeof frameWindow.postMessage
-  return { iframe, frameWindow, commands, onSendComments, onOpenTarget }
+  return { iframe, frameWindow, commands, onSendComments, onOpenTarget, onPageTitle, setActive }
 }
 
 // A loaded page has 0.8 s to answer before it counts as having no script.
@@ -494,15 +499,25 @@ describe('PreviewTabView', () => {
   it('counts console errors from the page', async () => {
     const { frameWindow } = await renderView()
     fromPage(frameWindow, { type: 'console', entries: [{ level: 'error', message: 'boom', url: '/', ts: 0 }, { level: 'log', message: 'hi', url: '/', ts: 0 }] })
-    const button = await screen.findByRole('button', { name: 'Console (1 errors)' })
+    const button = await screen.findByRole('button', { name: 'Console (1 error)' })
     fireEvent.click(button)
-    // The panel opens on what the badge counted.
+    // The panel opens on what the chip counted.
     expect(screen.getByRole('radio', { name: 'Errors 1' }).getAttribute('aria-checked')).toBe('true')
     expect(screen.getByText('boom')).toBeTruthy()
     expect(screen.queryByText('hi')).toBeNull()
     fireEvent.click(screen.getByRole('radio', { name: 'All 2' }))
     expect(screen.getByText('hi')).toBeTruthy()
     expect(screen.getByText('boom')).toBeTruthy()
+  })
+
+  it("opens the console from the address bar's error chip, and sends the errors with the page's address to the chat", async () => {
+    const onSendText = mock((..._args: unknown[]) => {})
+    const { frameWindow } = await renderView(undefined, undefined, undefined, undefined, onSendText)
+    fromPage(frameWindow, { type: 'ready', path: '/pricing', title: 'Pricing', status: 'ok' })
+    fromPage(frameWindow, { type: 'console', entries: [{ level: 'error', message: 'TypeError: x is undefined', url: '/', ts: 0 }, { level: 'log', message: 'hi', url: '/', ts: 0 }] })
+    fireEvent.click(await screen.findByRole('button', { name: 'Open the console: 1 error' }))
+    fireEvent.click(within(screen.getByRole('region', { name: 'Preview console' })).getByRole('button', { name: 'Send to agent' }))
+    expect(onSendText).toHaveBeenCalledWith('The page http://localhost:5173/pricing in the Preview tab logged this error:\n\n```text\nTypeError: x is undefined\n```')
   })
 
   it('opens the console on All when the page logged no error, and filters to warnings', async () => {
@@ -550,7 +565,7 @@ describe('PreviewTabView', () => {
     fromPage(frameWindow, { type: 'console', entries: [{ level: 'error', message: 'boom', url: '/', ts: 0 }] })
     // The same page answering hello keeps its output.
     fromPage(frameWindow, { type: 'ready', path: '/pricing', title: 'Pricing', status: 'ok', doc: 'a' })
-    expect(await screen.findByRole('button', { name: 'Console (1 errors)' })).toBeTruthy()
+    expect(await screen.findByRole('button', { name: 'Console (1 error)' })).toBeTruthy()
     fromPage(frameWindow, { type: 'ready', path: '/pricing', title: 'Pricing', status: 'ok', doc: 'b' })
     expect(await screen.findByRole('button', { name: 'Console' })).toBeTruthy()
   })
@@ -583,6 +598,69 @@ describe('PreviewTabView', () => {
     fromPage(frameWindow, { type: 'ready', path: '/pricing', title: 'Pricing', status: 'ok' })
     await waitFor(() => expect(screen.queryByText('Nothing is running on localhost:5173 yet')).toBeNull())
     expect((screen.getByRole('button', { name: /^Comment on an element/ }) as HTMLButtonElement).disabled).toBe(false)
+  })
+
+  it("names the tab after the page's title as it loads and navigates, not after the server's waiting page", async () => {
+    const { frameWindow, onPageTitle } = await renderView()
+    fromPage(frameWindow, { type: 'ready', path: '/pricing', title: 'Waiting for localhost:5173', status: 'down' })
+    fromPage(frameWindow, { type: 'location', path: '/pricing', title: 'Waiting for localhost:5173' })
+    expect(onPageTitle).not.toHaveBeenCalled()
+    fromPage(frameWindow, { type: 'ready', path: '/pricing', title: 'Pricing', status: 'ok' })
+    await waitFor(() => expect(onPageTitle).toHaveBeenLastCalledWith('preview:1', 'Pricing', '/pricing'))
+    fromPage(frameWindow, { type: 'location', path: '/about', title: 'About us' })
+    await waitFor(() => expect(onPageTitle).toHaveBeenLastCalledWith('preview:1', 'About us', '/about'))
+  })
+
+  it('leads the address with the host at rest, the path muted after it', async () => {
+    const { frameWindow } = await renderView()
+    fromPage(frameWindow, { type: 'ready', path: '/pricing', title: 'Pricing', status: 'ok' })
+    const rest = await waitFor(() => {
+      const el = document.querySelector('[data-address-at-rest]')
+      if (!el) throw new Error('no address')
+      return el
+    })
+    expect([...rest.children].map((c) => c.textContent)).toEqual(['localhost:5173', '/pricing'])
+    // The field keeps the whole address for assistive tech.
+    expect((screen.getByRole('textbox', { name: 'Preview address' }) as HTMLInputElement).value).toBe('localhost:5173/pricing')
+  })
+
+  it('stops retrying a server that is down while the tab is out of sight, and retries again when it shows', async () => {
+    const { frameWindow, setActive } = await renderView()
+    fromPage(frameWindow, { type: 'ready', path: '/', title: 'Waiting for localhost:5173', status: 'down' })
+    await screen.findByText('Nothing is running on localhost:5173 yet')
+    // The proxy's waiting page reloads itself every 2 s; out of sight it is unloaded.
+    setActive(false)
+    expect(document.querySelector('iframe')).toBeNull()
+    setActive(true)
+    expect(document.querySelector('iframe')).not.toBeNull()
+  })
+
+  it('keeps a page that loaded framed while the tab is out of sight', async () => {
+    const { frameWindow, setActive } = await renderView()
+    fromPage(frameWindow, { type: 'ready', path: '/', title: 'Pricing', status: 'ok' })
+    setActive(false)
+    expect(document.querySelector('iframe')).not.toBeNull()
+  })
+
+  it('with no page to offer, asks the agent to start the server instead of leaving a dead end', async () => {
+    workspacePages = []
+    const onSendText = mock((..._args: unknown[]) => {})
+    const { frameWindow } = await renderView(undefined, undefined, undefined, undefined, onSendText)
+    fromPage(frameWindow, { type: 'ready', path: '/', title: 'Waiting for localhost:5173', status: 'down' })
+    await screen.findByText('Nothing is running on localhost:5173 yet')
+    // Another path on the same server is down too: not offered.
+    expect(screen.queryByRole('navigation', { name: 'Pages to open' })).toBeNull()
+    fireEvent.click(await screen.findByRole('button', { name: 'Ask the agent to start it' }))
+    expect(onSendText).toHaveBeenCalledWith('Start the dev server for localhost:5173 and open it in the Preview tab.')
+  })
+
+  it('offers pages to open when nothing runs at the address, and opens the one chosen', async () => {
+    workspacePages = ['docs/site.html']
+    const { frameWindow, onOpenTarget } = await renderView()
+    fromPage(frameWindow, { type: 'ready', path: '/pricing', title: 'Waiting for localhost:5173', status: 'down' })
+    const pages = await screen.findByRole('navigation', { name: 'Pages to open' })
+    fireEvent.click(await within(pages).findByRole('button', { name: 'Open docs/site.html' }))
+    await waitFor(() => expect(onOpenTarget).toHaveBeenCalledWith({ kind: 'file', path: 'docs/site.html' }))
   })
 
   it('a coming back whose listener never answers does not block the next one', async () => {
@@ -623,7 +701,7 @@ describe('PreviewTabView', () => {
     expect(screen.getByRole('button', { name: /^Comment on an element/ }).getAttribute('aria-pressed')).toBe('false')
   })
 
-  it('on a phone, folds Console and Open in your browser into a More menu that counts the errors', async () => {
+  it('on a phone, folds Console and Open in your browser into a More menu', async () => {
     isMobile = true
     const { frameWindow } = await renderView()
     fromPage(frameWindow, { type: 'console', entries: [{ level: 'error', message: 'boom', url: '/', ts: 0 }] })
@@ -632,19 +710,34 @@ describe('PreviewTabView', () => {
     expect(screen.queryByRole('button', { name: 'Open in your browser' })).toBeNull()
     expect(screen.getByRole('textbox', { name: 'Preview address' })).toBeTruthy()
 
-    // The number the desktop's badge shows, not a bare dot.
-    const more = screen.getByRole('button', { name: 'More preview actions' })
-    expect(more.querySelector('[data-console-errors]')?.textContent).toBe('1')
-    fireEvent.click(more)
+    // The address bar's chip counts them; the menu lists the console with its count.
+    expect(screen.getByRole('button', { name: 'Open the console: 1 error' }).textContent).toBe('1 error')
+    fireEvent.click(screen.getByRole('button', { name: 'More preview actions' }))
     expect(screen.queryByRole('menuitem', { name: /^Comment/ })).toBeNull()
     expect(screen.getByRole('menuitem', { name: 'Open in your browser' })).toBeTruthy()
-    fireEvent.click(await screen.findByRole('menuitem', { name: 'Console (1 errors)' }))
+    fireEvent.click(await screen.findByRole('menuitem', { name: 'Console (1 error)' }))
     expect(screen.getByText('boom')).toBeTruthy()
 
     // Open, the row says what a tap does now.
     fireEvent.click(screen.getByRole('button', { name: 'More preview actions' }))
     fireEvent.click(await screen.findByRole('menuitem', { name: 'Hide console' }))
     expect(screen.queryByText('boom')).toBeNull()
+  })
+
+  it("on a phone, shrinks the bar to one line while the page scrolls down, back on scroll up or a tap", async () => {
+    isMobile = true
+    const { frameWindow } = await renderView()
+    fromPage(frameWindow, { type: 'ready', path: '/pricing', title: 'Pricing', status: 'ok' })
+    fromPage(frameWindow, { type: 'console', entries: [{ level: 'error', message: 'boom', url: '/', ts: 0 }] })
+    fromPage(frameWindow, { type: 'scroll', dir: 'down' })
+    const slim = await screen.findByRole('button', { name: 'Show the preview tools: localhost:5173, 1 error' })
+    expect(screen.queryByRole('textbox', { name: 'Preview address' })).toBeNull()
+    fromPage(frameWindow, { type: 'scroll', dir: 'up' })
+    await screen.findByRole('textbox', { name: 'Preview address' })
+    fromPage(frameWindow, { type: 'scroll', dir: 'down' })
+    fireEvent.click(await screen.findByRole('button', { name: /^Show the preview tools/ }))
+    expect(screen.getByRole('textbox', { name: 'Preview address' })).toBeTruthy()
+    expect(slim.isConnected).toBe(false)
   })
 
   it('on a phone, Comment is a button on the bar, and a line says commenting is on', async () => {
@@ -656,7 +749,9 @@ describe('PreviewTabView', () => {
       if (button.disabled) throw new Error('not ready')
       return button
     })
-    expect(comment.className).toMatch(/(^|\s)size-11!(\s|$)/)
+    // 44px, and it says what it does in words.
+    expect(comment.className).toMatch(/(^|\s)h-11!(\s|$)/)
+    expect(comment.textContent).toBe('Comment')
     fireEvent.click(comment)
     expect(screen.getByRole('button', { name: 'Stop commenting' }).getAttribute('aria-pressed')).toBe('true')
     const line = screen.getByText('Tap an element to comment').closest('[role="status"]') as HTMLElement

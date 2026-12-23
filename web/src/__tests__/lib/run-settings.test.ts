@@ -59,8 +59,12 @@ describe('accountChoices', () => {
     expect(accountChoices(provider({}))?.map((c) => c.id)).toEqual(['a', 'b'])
   })
 
-  it('offers no choice for one account, an environment key, or a single-key provider', () => {
-    expect(accountChoices(provider({ stored_credentials: [credential('a')] }))).toBeNull()
+  it('lists a single account too, so the menu can show its limits and reset times', () => {
+    expect(accountChoices(provider({ stored_credentials: [credential('a')] }))?.map((c) => c.id)).toEqual(['a'])
+  })
+
+  it('offers nothing with no enabled account, an environment key, or a single-key provider', () => {
+    expect(accountChoices(provider({ stored_credentials: [credential('a', { disabled: true })] }))).toBeNull()
     expect(accountChoices(provider({ env_pinned: true }))).toBeNull()
     expect(accountChoices(provider({ supports_multiple_credentials: false }))).toBeNull()
   })
@@ -72,6 +76,12 @@ describe('accountChoices', () => {
 })
 
 describe('accountInUse', () => {
+  it('offers the hosted model the signed-in OpenAgentd account, and nothing when signed out', () => {
+    const hosted = { id: 'agentd', kind: 'account', hosted_account: 'acct-7f', stored_credentials: [] } as unknown as ProviderInfo
+    expect(accountChoices(hosted)?.map((c) => [c.id, c.label])).toEqual([['acct-7f', 'OpenAgentd account']])
+    expect(accountChoices({ ...hosted, hosted_account: null })).toBeNull()
+  })
+
   const work = credential('work', { label: 'Work' })
   const home = credential('home', { label: 'Home', in_use: true })
   const spare = credential('spare', { label: 'Spare' })
@@ -125,6 +135,18 @@ describe('quotaSegments', () => {
     expect(tones(u)).toEqual(['muted', 'muted'])
   })
 
+  it('names an allowance in tokens left, with its end in the detail', () => {
+    const u = usage({ primary: { used_percent: 38 }, tokens: { total: 100_000_000, used: 38_000_000, left: 62_000_000 }, period_end_at: NOW / 1000 + 3 * 86_400 })
+    expect(texts(u)).toEqual(['62M of 100M left'])
+    expect(quotaSegments(u, NOW)?.detail).toBe('About 62M of 100M tokens left · Ends in 3d')
+    const spent = usage({ primary: { used_percent: 100 }, tokens: { total: 100_000_000, used: 100_000_000, left: 0 } })
+    expect(tones(spent)).toEqual(['error'])
+    // As the hosted model sends it: a 5-hour window, then the month's allowance.
+    const both = usage({ primary: { used_percent: 20, window_minutes: 300 } }, { limit_name: 'Free month', primary: { used_percent: 38 }, tokens: { total: 100_000_000, used: 38_000_000, left: 62_000_000 } })
+    expect(texts(both)).toEqual(['5h 20%', '62M of 100M left'])
+    expect(quotaSegments(both, NOW)?.detail).not.toContain('Free month')
+  })
+
   it('colours the limit that was hit red and one at 90% or more orange', () => {
     const u = usage({ primary: { used_percent: 100, window_minutes: 300 }, secondary: { used_percent: 91.2, window_minutes: 10_080 } })
     expect(texts(u)).toEqual(['5h 100%', '7d 91%'])
@@ -165,10 +187,20 @@ describe('quotaSegments', () => {
     expect(quotaSegments(usage({ limit_id: 'a', plan_type: 'enterprise' }))).toBeNull()
   })
 
-  it('shows a spend cap used, in the currency when it is known', () => {
-    expect(texts(usage(spend({ currency: 'USD', limit: 50, used: 38, remaining: 12, used_percent: 76 })))).toEqual(['$38.00 of $50.00 used'])
-    expect(texts(usage(spend({ limit: 700, remaining: 449.5 })))).toEqual(['250.5 of 700 used'])
+  it('shows a spend cap used in short form, in the currency when it is known, the exact amounts in the tooltip', () => {
+    const usd = usage(spend({ currency: 'USD', limit: 50, used: 38, remaining: 12, used_percent: 76 }))
+    expect(texts(usd)).toEqual(['$38/$50'])
+    expect(quotaSegments(usd, NOW)?.detail).toBe('Spend cap $38.00 of $50.00 used')
+    expect(texts(usage(spend({ limit: 700, remaining: 449.5 })))).toEqual(['251/700'])
     expect(texts(usage(spend({ used_percent: 60 })))).toEqual(['Spend 60%'])
+  })
+
+  it('writes thousands with k and keeps the cents of a small amount', () => {
+    const big = usage(spend({ currency: 'USD', limit: 3000, used: 2423.73 }))
+    expect(texts(big)).toEqual(['$2.4k/$3k'])
+    expect(quotaSegments(big, NOW)?.detail).toBe('Spend cap $2,423.73 of $3,000.00 used')
+    expect(texts(usage(spend({ currency: 'USD', limit: 250, used: 50.64 })))).toEqual(['$51/$250'])
+    expect(texts(usage(spend({ currency: 'USD', limit: 5, used: 0.4 })))).toEqual(['$0.4/$5'])
   })
 
   it('warns as a spend cap runs low, and is red once reached', () => {
@@ -182,7 +214,7 @@ describe('quotaSegments', () => {
       ...credits({ has_credits: true, balance: '$84.50' }),
       ...spend({ currency: 'USD', limit: 50, used: 45, used_percent: 90 }),
     })
-    expect(texts(u)).toEqual(['5h 30%', '$45.00 of $50.00 used', '$84.50 left'])
+    expect(texts(u)).toEqual(['5h 30%', '$45/$50', '$84.50 left'])
     expect(tones(u)).toEqual(['muted', 'warning', 'muted'])
   })
 

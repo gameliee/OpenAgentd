@@ -13,11 +13,11 @@
  * The card is the first thing a newcomer reads, so it says "model", never
  * "provider"; each group is named once instead of a tag on every tile.
  */
-import { useMemo, useRef, useState, type FormEvent } from 'react'
+import { useMemo, useRef, useState, type FormEvent, type ReactNode } from 'react'
 import { useQueryClient } from '@tanstack/react-query'
 import { CheckCircle2 } from 'lucide-react'
 
-import { configureDefaultModel, listProviderModels, saveProvider, type ProviderInfo } from '@/api/client'
+import { configureDefaultModel, listProviderModels, saveProvider, type ProviderInfo, type ProviderModelsResponse } from '@/api/client'
 import { Button } from '@/components/ui/button'
 import { ErrorDetails } from '@/components/ui/error-details'
 import { Input } from '@/components/ui/input'
@@ -35,6 +35,10 @@ import { cn } from '@/lib/utils'
 import { inlineFailure } from '@/lib/inline-failure'
 import { CHECKING, modelSetupMachine, pendingOf, SETUP_IDLE, setupError, type ModelSetupEvent } from './model-setup-state'
 import { useGettingStartedStore } from '@/stores/useGettingStartedStore'
+import { useSettingsStore } from '@/stores/useSettingsStore'
+
+// Loaded only when the server has the hosted model.
+const HostedModelOption = lazySurface(() => import('./HostedModelOption'), 'HostedModelOption')
 
 // Opened only to sign in with a subscription.
 const OAuthLoginDialog = lazySurface(
@@ -55,6 +59,18 @@ function detectedText({ provider, source }: DetectedProvider): { title: string; 
       : { title: `Found ${name} credentials`, detail: 'Exported in your environment' }
   }
   return { title: `${name} is connected`, detail: 'Saved earlier on this machine' }
+}
+
+/**
+ * The sentence for an empty model list. The server says which failure it
+ * is (a refused key, a provider that could not be reached), and the card
+ * says that one instead of blaming the key every time.
+ */
+function connectFailureSentence(label: string, listed: ProviderModelsResponse): string {
+  if (listed.reason_kind === 'unreachable') return `Couldn't reach ${label}. Check your connection and try again.`
+  const reason = listed.reason?.trim()
+  if (listed.reason_kind !== 'key_rejected' && reason) return `Couldn't connect to ${label}. ${reason}`
+  return `${label} did not accept this key. Check it and try again.`
 }
 
 export function ModelSetupCard({
@@ -119,6 +135,10 @@ export function ModelSetupCard({
     }
   }
 
+  // The hosted model, when the server has it on: its own offer, which also signs in.
+  const hosted = providers.find((provider) => provider.kind === 'account')
+  const openSettings = useSettingsStore((state) => state.openSettings)
+
   const handleConnect = async (event: FormEvent) => {
     event.preventDefault()
     const key = apiKey.trim()
@@ -127,7 +147,7 @@ export function ModelSetupCard({
     try {
       const listed = await listProviderModels(selected.id, { api_key: key })
       if (listed.models.length === 0) {
-        move({ type: 'failed', error: { sentence: `${shortLabel(selected)} did not accept this key. Check it and try again.`, raw: null } })
+        move({ type: 'failed', error: { sentence: connectFailureSentence(shortLabel(selected), listed), raw: null } })
         return
       }
       await saveProvider(selected.id, { api_key: key })
@@ -201,7 +221,7 @@ export function ModelSetupCard({
     </div>
   )
 
-  return (
+  const card = (offer: ReactNode) => (
     <section
       aria-label="Connect a model"
       data-testid="model-setup-card"
@@ -209,6 +229,8 @@ export function ModelSetupCard({
     >
       <h2 className="text-xs font-semibold text-(--color-text)">{title}</h2>
       <p className="mt-0.5 text-xs text-(--color-text-muted)">{subtitle}</p>
+
+      {offer}
 
       {detected.length > 0 && (
         <ul className="mt-3 flex flex-col gap-1.5" aria-label="Ready to use">
@@ -336,5 +358,20 @@ export function ModelSetupCard({
         />
       )}
     </section>
+  )
+  if (!hosted || (needsProvider && needsProvider.id !== hosted.id)) return card(null)
+  return (
+    <HostedModelOption
+      provider={hosted}
+      fillsDefault={!needsProvider}
+      disabled={pending !== null}
+      onChosen={() => {
+        announce()
+        return invalidateModelSetup(queryClient)
+      }}
+      onOpenAccount={() => openSettings('account_devices')}
+    >
+      {card}
+    </HostedModelOption>
   )
 }

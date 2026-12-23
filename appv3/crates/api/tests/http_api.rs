@@ -137,7 +137,6 @@ async fn http_api_end_to_end() {
     let s = appv3_core::settings();
     std::fs::create_dir_all(s.database_path.parent().unwrap()).unwrap();
     let pool = appv3_db::create_pool(&s.database_path).await.unwrap();
-    appv3_db::migrations::run_migrations(&pool).await.unwrap();
     appv3_api::startup::startup(&pool).await.unwrap();
     let c = Client::new(create_app(AppState { pool: pool.clone() }, Policy::from_env()));
 
@@ -449,7 +448,13 @@ async fn http_api_end_to_end() {
     let (st, v) = c.json("GET", "/api/agent/sessions?active=true", None).await;
     assert_eq!(st, StatusCode::OK);
     assert_eq!(v, json!({"data": [], "next_cursor": null, "has_more": false}));
-    appv3_db::create_pending_question(&pool, &sid, "call-active", &[json!({"question": "Which?", "options": []})]).await.unwrap();
+    let asked = appv3_db::create_pending_question(&pool, &sid, "call-active", &[json!({"question": "Which?", "options": []})]).await.unwrap();
+    // Both ways a client reloads an open question carry the event's deadline.
+    let deadline = appv3_agent::question_expiry::expires_at(&asked).expect("a plain question expires");
+    let (_, v) = c.json("GET", &format!("/api/agent/{sid}/question"), None).await;
+    assert_eq!(v["question"]["expires_at"], json!(deadline), "{v}");
+    let (_, v) = c.json("GET", &format!("/api/agent/{sid}/history"), None).await;
+    assert_eq!(v["pending_question"]["expires_at"], json!(deadline), "{v}");
     let (st, v) = c.json("GET", "/api/agent/sessions?active=true&limit=1", None).await;
     assert_eq!(st, StatusCode::OK);
     assert_eq!(v["data"].as_array().map(Vec::len), Some(1), "{v}");
@@ -501,6 +506,9 @@ async fn http_api_end_to_end() {
     let (st, v) = c.json("GET", "/api/agent/workspace/tree", None).await;
     assert_eq!(st, StatusCode::OK, "{v}");
     assert!(v["repositories"].as_array().unwrap().iter().any(|r| r["path"] == json!(sid_ws)), "{v}");
+    // Each repository says when its sessions were last active.
+    let repo = v["repositories"].as_array().unwrap().iter().find(|r| r["path"] == json!(sid_ws)).unwrap();
+    assert!(repo["last_activity_at"].as_str().is_some_and(|at| at.ends_with('Z')), "{v}");
 
     // Workspace groups: tags on repositories, a worktree
     // tagging its repository, Chat refused, and the tree carrying them.
@@ -646,6 +654,7 @@ async fn http_api_end_to_end() {
     history_first_page_flow(&c, &pool, &ws).await;
     history_etag_flow(&c, &pool, &ws).await;
     tool_result_on_demand_flow(&c, &pool, &ws).await;
+    tool_result_rules_stripped(&c, &pool, &ws).await;
     mcp_app_panel_flow(&pool, &ws).await;
     tool_arguments_on_demand_flow(&c, &pool, &ws).await;
     files_revalidate_flow(&c, &pool, &ws).await;
@@ -1840,6 +1849,39 @@ async fn tool_result_on_demand_flow(c: &Client, pool: &appv3_db::DbPool, ws: &st
     assert!(st == StatusCode::NO_CONTENT || st == StatusCode::NOT_FOUND, "{st}");
 }
 
+/// The folder rules a read's result carries are for the model, not the
+/// reader: the endpoint shows the result without them, using the row's own
+/// record. A result whose content carries the marker text without the
+/// record is shown as it is — nothing is hidden without the record.
+async fn tool_result_rules_stripped(c: &Client, pool: &appv3_db::DbPool, ws: &std::path::Path) {
+    let lead = appv3_db::create_session(pool, appv3_db::NewSession { workspace: ws.display().to_string(), ..Default::default() }).await.unwrap();
+    let rules = "\n\n<project_instructions source=\"crates/AGENTS.md\">\nCrates rule.\n</project_instructions>";
+    let mut extra = serde_json::Map::new();
+    extra.insert("nested_rules".into(), json!(["crates/AGENTS.md"]));
+    extra.insert("nested_rules_bytes".into(), json!(rules.len()));
+    appv3_db::save_message(pool, &lead.id, appv3_db::NewMessage { extra: Some(extra), ..appv3_db::NewMessage::tool("call_rules", "read", format!("[1-1/1]\nhello{rules}")) })
+        .await
+        .unwrap();
+    appv3_db::save_message(
+        pool,
+        &lead.id,
+        appv3_db::NewMessage::tool("call_marker", "read", "[1-1/1]\nsee <project_instructions source=\"x/AGENTS.md\">docs</project_instructions> inside"),
+    )
+    .await
+    .unwrap();
+    let lid = appv3_db::codec::api_uuid(&lead.id);
+
+    let (st, body) = c.json("GET", &format!("/api/agent/{lid}/tool-results/call_rules"), None).await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(body["content"], "[1-1/1]\nhello");
+    let (st, body) = c.json("GET", &format!("/api/agent/{lid}/tool-results/call_marker"), None).await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(body["content"], "[1-1/1]\nsee <project_instructions source=\"x/AGENTS.md\">docs</project_instructions> inside");
+
+    let (st, _) = c.json("DELETE", &format!("/api/agent/sessions/{lid}"), None).await;
+    assert!(st == StatusCode::NO_CONTENT || st == StatusCode::NOT_FOUND, "{st}");
+}
+
 /// History sends a described shell call without its command; opening the
 /// call fetches the full arguments, from the session or one of its members.
 async fn tool_arguments_on_demand_flow(c: &Client, pool: &appv3_db::DbPool, ws: &std::path::Path) {
@@ -2343,6 +2385,7 @@ async fn confirm_change_flow(c: &Client, pool: &appv3_db::DbPool, ws: &std::path
     let qid = open("call-confirm-1").await;
     let (_, v) = c.json("GET", &format!("/api/agent/{csid}/question"), None).await;
     assert_eq!(v["question"]["kind"], json!("confirm_change"), "{v}");
+    assert!(v["question"].get("expires_at").is_none(), "a confirmation waits for the person: {v}");
     let answer_uri = format!("/api/agent/{csid}/question/{qid}/answer");
     let (st, v) = c.json("POST", &answer_uri, Some(json!({"answers": [["Apply", "Cancel"]]}))).await;
     assert_eq!(st, StatusCode::UNPROCESSABLE_ENTITY, "{v}");

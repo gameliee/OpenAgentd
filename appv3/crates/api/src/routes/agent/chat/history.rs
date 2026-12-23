@@ -25,7 +25,11 @@ pub(super) async fn tool_result(State(st): State<AppState>, AxPath((raw, tool_ca
     let Some(row) = db::find_tool_message_in_tree(&st.pool, &sid, &tool_call_id).await? else {
         return Err(ApiError::not_found("Tool result not found."));
     };
-    Ok(json(json!({"tool_call_id": tool_call_id, "name": row.name, "content": row.content.unwrap_or_default()})))
+    // The folder rules a read's result carries are for the model, not the
+    // reader: the row's own record says what was appended, and only that.
+    let extra = row.extra_json();
+    let content = appv3_agent::workspace_note::content_without_nested_rules(row.content.as_deref().unwrap_or_default(), extra.as_ref());
+    Ok(json(json!({"tool_call_id": tool_call_id, "name": row.name, "content": content})))
 }
 
 /// A tool call's full arguments, which history sends short for a few tools
@@ -89,6 +93,11 @@ struct HistoryBody<'a, M> {
     next_cursor: Option<String>,
     truncated: bool,
     pending_question: Option<Value>,
+    /// A tool call waits for the user's approval right now (the in-memory
+    /// queue), so a client's sidebar row keeps its needs-input mark: the
+    /// history page is the client's word on the row after a load, and the
+    /// stream replays an open card only after it lands.
+    approval_open: bool,
     /// First page only, and only when the run since the latest prompt is
     /// longer than the page: that prompt, for the client to pin above it.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -224,6 +233,7 @@ async fn agent_history_page(State(st): State<AppState>, AxPath(raw): AxPath<Stri
         return Err(ApiError::unprocessable("Pass either 'before' or 'since', not both."));
     }
     let pool = &st.pool;
+    let approval_open = appv3_agent::approvals::open(&sid).is_some();
     if let Some(since) = since {
         let since_id = py_uuid(&since).ok_or_else(|| ApiError::unprocessable(format!("Invalid since cursor: {since}")))?;
         let Some(root) = db::get_session(pool, &sid).await? else { return Err(ApiError::not_found("The main agent's session was not found.")) };
@@ -234,7 +244,10 @@ async fn agent_history_page(State(st): State<AppState>, AxPath(raw): AxPath<Stri
         let totals = usage_totals(pool, &root, &subs).await?;
         let lead = lead_part(&root, MessagesView(&lead_rows), Some(&totals), sender_of(pool, &root).await?);
         let members = subs.iter().map(|sub| member_part(sub, &totals)).collect();
-        return Ok(json_status(StatusCode::OK, &HistoryBody { lead, members, has_more: false, next_cursor: None, truncated, pending_question: None, latest_prompt: None }));
+        return Ok(json_status(
+            StatusCode::OK,
+            &HistoryBody { lead, members, has_more: false, next_cursor: None, truncated, pending_question: None, approval_open, latest_prompt: None },
+        ));
     }
 
     let mut cursor: Option<(i64, Option<String>)> = None;
@@ -257,7 +270,10 @@ async fn agent_history_page(State(st): State<AppState>, AxPath(raw): AxPath<Stri
             futures::future::try_join(async { Ok::<_, ApiError>(db::history_page(pool, &sid, cursor.clone()).await?) }, ensure_agent_ready(&root)).await?;
         let next_cursor = boundary.map(|b| format!("{}|{}", b.seq, db::codec::api_uuid(&b.id)));
         let lead = lead_part(&root, MessagesView(&rows), None, None);
-        return Ok(json_status(StatusCode::OK, &HistoryBody { lead, members: vec![], has_more, next_cursor, truncated: false, pending_question: None, latest_prompt: None }));
+        return Ok(json_status(
+            StatusCode::OK,
+            &HistoryBody { lead, members: vec![], has_more, next_cursor, truncated: false, pending_question: None, approval_open, latest_prompt: None },
+        ));
     }
     // The newest page reaches back to the latest prompt (see
     // `first_history_page`). Its reads are independent, so they run at once:
@@ -270,7 +286,7 @@ async fn agent_history_page(State(st): State<AppState>, AxPath(raw): AxPath<Stri
     };
     let (page, (), (subs, totals), pending) =
         futures::future::try_join4(async { Ok::<_, ApiError>(db::first_history_page(pool, &root).await?) }, ensure_agent_ready(&root), members, async {
-            Ok::<_, ApiError>(db::get_pending_question(pool, &sid).await?.map(|q| db::api::pending_question_response(&q)))
+            Ok::<_, ApiError>(db::get_pending_question(pool, &sid).await?.map(|q| appv3_agent::question_expiry::response(&q)))
         })
         .await?;
     let db::FirstHistoryPage { rows: lead_rows, rendered, has_more, boundary, latest_prompt } = page;
@@ -279,7 +295,7 @@ async fn agent_history_page(State(st): State<AppState>, AxPath(raw): AxPath<Stri
     let members = subs.iter().map(|sub| member_part(sub, &totals)).collect();
     let lead = lead_part(&root, RenderedMessages(&rendered), Some(&totals), sender_of(pool, &root).await?);
     let latest_prompt = latest_prompt.as_ref().map(MessageView);
-    Ok(json_status(StatusCode::OK, &HistoryBody { lead, members, has_more, next_cursor, truncated: false, pending_question: pending, latest_prompt }))
+    Ok(json_status(StatusCode::OK, &HistoryBody { lead, members, has_more, next_cursor, truncated: false, pending_question: pending, approval_open, latest_prompt }))
 }
 
 #[cfg(test)]

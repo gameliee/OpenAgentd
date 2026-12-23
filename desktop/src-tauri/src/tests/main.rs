@@ -3,12 +3,12 @@
 use super::*;
 use std::collections::HashMap as StdHashMap;
 use std::path::Path;
-use tauri_plugin_dialog::MessageDialogResult;
 use crate::window::{
     backend_unavailable_init_script, frontend_init_script, new_window_init_script,
 };
 use crate::servers::{current_server, ServerId};
-use crate::updater::{dialog_result_is_accept, format_update_prompt, format_download_progress, should_emit_progress, silent_check_is_due, validate_install_preconditions};
+use crate::update_install::validate_install_preconditions;
+use crate::updater::{format_download_progress, should_emit_progress};
 use crate::config::AppBackendConfig;
 
 #[test]
@@ -135,50 +135,6 @@ fn a_builtin_that_never_started_opens_the_window_not_connected() {
     assert!(script.contains("__OAD_BACKEND_UNAVAILABLE__"));
 }
 
-// ── dialog_result_is_accept ──────────────────────────────────────────────
-//
-// Guards the OkCancelCustom mapping. rfd surfaces the user's choice as
-// ``Custom("Install")`` on macOS/Linux but the underlying system dialog
-// may report ``Ok``/``Yes`` instead — both must count as accept, and
-// every other variant (including a ``Custom`` with a different label)
-// must count as cancel.
-
-#[test]
-fn dialog_result_custom_with_matching_label_accepts() {
-    assert!(dialog_result_is_accept(
-        &MessageDialogResult::Custom("Install".into()),
-        "Install"
-    ));
-}
-
-#[test]
-fn dialog_result_custom_with_other_label_rejects() {
-    assert!(!dialog_result_is_accept(
-        &MessageDialogResult::Custom("Later".into()),
-        "Install"
-    ));
-}
-
-#[test]
-fn dialog_result_ok_and_yes_accept() {
-    assert!(dialog_result_is_accept(&MessageDialogResult::Ok, "Install"));
-    assert!(dialog_result_is_accept(
-        &MessageDialogResult::Yes,
-        "Install"
-    ));
-}
-
-#[test]
-fn dialog_result_cancel_and_no_reject() {
-    assert!(!dialog_result_is_accept(
-        &MessageDialogResult::Cancel,
-        "Install"
-    ));
-    assert!(!dialog_result_is_accept(
-        &MessageDialogResult::No,
-        "Install"
-    ));
-}
 
 #[test]
 fn frontend_init_script_allows_runtime_backend_switches() {
@@ -250,47 +206,6 @@ fn backend_log_path_is_available_before_sidecar_state() {
 #[test]
 fn first_run_sidecar_handshake_allows_cold_security_scans() {
     assert_eq!(SIDECAR_HANDSHAKE_TIMEOUT, Duration::from_secs(60));
-}
-
-// ── silent_check_is_due ─────────────────────────────────────────────────
-//
-// `UpdateCard.tsx` keeps its 6h schedule in component refs that reseed to
-// "now" on every mount, so each window/reload/foreground event fired a
-// fresh check: several GitHub requests per hour.
-// This gate is the process-wide backstop.
-
-const ONE_HOUR: i64 = 60 * 60;
-
-#[test]
-fn the_first_automatic_check_of_a_launch_is_always_due() {
-    // `LAST_SILENT_CHECK` starts at 0, so a fresh process never waits.
-    assert!(silent_check_is_due(1_760_000_000, 0));
-}
-
-#[test]
-fn a_second_automatic_check_inside_the_gap_is_skipped() {
-    let last = 1_760_000_000;
-
-    // The startup double-fire seen in production: two checks one second apart.
-    assert!(!silent_check_is_due(last + 1, last));
-    assert!(!silent_check_is_due(last + ONE_HOUR - 1, last));
-}
-
-#[test]
-fn an_automatic_check_is_due_again_once_the_gap_elapses() {
-    let last = 1_760_000_000;
-
-    assert!(silent_check_is_due(last + ONE_HOUR, last));
-}
-
-#[test]
-fn a_backwards_clock_step_does_not_wedge_automatic_checks() {
-    // Saturating arithmetic: a clock that jumped backwards must not
-    // produce a huge positive gap and let every check through, nor
-    // underflow. It simply reads as "not due yet".
-    let last = 1_760_000_000;
-
-    assert!(!silent_check_is_due(last - ONE_HOUR, last));
 }
 
 // ── should_emit_progress ────────────────────────────────────────────────
@@ -374,67 +289,6 @@ fn macos_bundle_explains_local_network_access() {
     );
 }
 
-// ── format_update_prompt ────────────────────────────────────────────────
-//
-// The prompt is the only thing the user reads before deciding to install,
-// so it must (a) always show both version numbers, (b) handle a missing
-// body without printing literal "None" or doubled blank lines, and
-// (c) bound the length so a runaway changelog doesn't blow out the modal.
-
-#[test]
-fn update_prompt_without_notes_omits_notes_paragraph() {
-    let prompt = format_update_prompt("1.2.0", "1.1.0", None);
-    assert!(prompt.contains("1.2.0"));
-    assert!(prompt.contains("1.1.0"));
-    assert!(prompt.contains("Download now?"));
-    // Exactly one blank line between the version line and the call to
-    // action — i.e. no orphan ``\n\n\n`` from an empty body.
-    assert!(!prompt.contains("\n\n\n"));
-}
-
-#[test]
-fn update_prompt_with_empty_string_body_treated_as_no_notes() {
-    let with_empty = format_update_prompt("1.2.0", "1.1.0", Some(""));
-    let with_none = format_update_prompt("1.2.0", "1.1.0", None);
-    assert_eq!(with_empty, with_none);
-}
-
-#[test]
-fn update_prompt_with_whitespace_only_body_treated_as_no_notes() {
-    let prompt = format_update_prompt("1.2.0", "1.1.0", Some("   \n\t  "));
-    let baseline = format_update_prompt("1.2.0", "1.1.0", None);
-    assert_eq!(prompt, baseline);
-}
-
-#[test]
-fn update_prompt_includes_short_notes_verbatim() {
-    let prompt = format_update_prompt("1.2.0", "1.1.0", Some("Fixed crash on launch"));
-    assert!(prompt.contains("Fixed crash on launch"));
-}
-
-#[test]
-fn update_prompt_truncates_long_notes_with_ellipsis() {
-    let long = "x".repeat(2000);
-    let prompt = format_update_prompt("1.2.0", "1.1.0", Some(&long));
-    // The xxxxx body itself must be capped well below the original
-    // length and end with an ellipsis. Total prompt length is body +
-    // surrounding template, so it stays under ~1000 chars.
-    assert!(prompt.contains('…'));
-    assert!(prompt.len() < 1000);
-    assert!(prompt.contains("1.2.0"));
-    assert!(prompt.contains("Download now?"));
-}
-
-#[test]
-fn update_prompt_truncation_respects_char_boundaries() {
-    // A body of 700 multi-byte chars (3 bytes each in UTF-8) would
-    // panic on a naive ``&body[..N]`` slice. ``chars().take`` keeps
-    // us safe — assert we don't panic and produce a valid String.
-    let multibyte_body: String = "✦".repeat(700);
-    let prompt = format_update_prompt("1.2.0", "1.1.0", Some(&multibyte_body));
-    assert!(prompt.contains('…'));
-    assert!(prompt.is_char_boundary(prompt.len()));
-}
 
 // ── format_download_progress ────────────────────────────────────────────
 //
@@ -628,4 +482,48 @@ fn preconditions_ok_when_patch_version_is_correct() {
     let result = validate_install_preconditions(Some(&cached), Some("1.83.1"));
     let _ = std::fs::remove_file(&path);
     assert!(result.is_ok(), "patch-version install should pass preconditions");
+}
+
+#[test]
+fn the_first_teardown_claim_owns_it_and_a_second_does_nothing() {
+    let flag = AtomicBool::new(false);
+    // The first Quit (or restart) owns the teardown.
+    assert!(claim_teardown(&flag));
+    // A second Quit, or a force reload under the quit, does nothing: no
+    // second shutdown, and no relaunch over an app that is exiting.
+    assert!(!claim_teardown(&flag));
+    assert!(flag.load(Ordering::SeqCst));
+}
+
+#[test]
+fn an_explicit_teardown_makes_the_exit_event_skip_its_wait() {
+    let flag = AtomicBool::new(false);
+    // No explicit path yet: the exit event stops the server itself.
+    assert!(!teardown_owns_stop(&flag));
+    // A restart or an update claims the teardown…
+    assert!(claim_teardown(&flag));
+    // …and the exit event still skips its wait, so the relaunch is not
+    // stalled on a second stop.
+    assert!(teardown_owns_stop(&flag));
+}
+
+#[tokio::test]
+async fn the_exit_waits_for_the_server_stop() {
+    let order = Arc::new(StdMutex::new(Vec::<&str>::new()));
+    let (release_tx, release_rx) = tokio::sync::oneshot::channel::<()>();
+    let recorded = order.clone();
+    let stop = async move {
+        let _ = release_rx.await;
+        recorded.lock().unwrap().push("stop");
+    };
+    let recorded = order.clone();
+    let task = tokio::spawn(stop_before_exit(stop, move || recorded.lock().unwrap().push("exit")));
+    // The task reaches the stop's await and no further while the stop is out.
+    for _ in 0..3 {
+        tokio::task::yield_now().await;
+    }
+    assert!(order.lock().unwrap().is_empty(), "no exit may run while the stop is pending");
+    release_tx.send(()).unwrap();
+    task.await.unwrap();
+    assert_eq!(*order.lock().unwrap(), ["stop", "exit"]);
 }

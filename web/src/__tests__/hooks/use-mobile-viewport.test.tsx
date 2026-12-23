@@ -51,6 +51,7 @@ function installVisualViewport(height: number, offsetTop = 0): FakeVV {
 beforeEach(() => {
   platform = { isTauri: true, os: 'ios', isMacOverlay: false }
   Object.defineProperty(window, 'innerHeight', { value: 800, configurable: true, writable: true })
+  Object.defineProperty(window, 'innerWidth', { value: 400, configurable: true, writable: true })
   Object.defineProperty(navigator, 'maxTouchPoints', { value: 5, configurable: true, writable: true })
 })
 
@@ -59,6 +60,7 @@ afterEach(() => {
   document.documentElement.removeAttribute('data-mobile-shell')
   document.documentElement.removeAttribute('data-keyboard-open')
   document.documentElement.removeAttribute('data-vp-anim')
+  document.documentElement.removeAttribute('data-vp-short')
   document.documentElement.style.removeProperty('--app-vh')
   document.documentElement.style.removeProperty('--app-vt')
 })
@@ -119,6 +121,35 @@ describe('useMobileViewportGuards', () => {
 
     expect(root.style.getPropertyValue('--app-vh')).toBe('460px')
     expect(root.hasAttribute('data-keyboard-open')).toBe(true)
+  })
+
+  // Audit N7: a phone held sideways with the keyboard up shows ~122px, and
+  // the chat's header pushed Send under the keyboard. ``data-vp-short`` lets
+  // the header step aside while it lasts (index.css).
+  it('flags a short screen while the keyboard leaves little room, and clears it as it goes', () => {
+    Object.defineProperty(window, 'innerHeight', { value: 411, configurable: true, writable: true })
+    Object.defineProperty(window, 'innerWidth', { value: 914, configurable: true, writable: true })
+    const vv = installVisualViewport(411, 0)
+    renderHook(() => useMobileViewportGuards())
+    const root = document.documentElement
+    expect(root.hasAttribute('data-vp-short')).toBe(false)
+
+    vv.height = 122
+    vv.emit('resize')
+    expect(root.hasAttribute('data-vp-short')).toBe(true)
+
+    vv.height = 411
+    vv.emit('resize')
+    expect(root.hasAttribute('data-vp-short')).toBe(false)
+  })
+
+  it('does not flag an upright phone with the keyboard up as short', () => {
+    const vv = installVisualViewport(800, 0)
+    renderHook(() => useMobileViewportGuards())
+
+    vv.height = 460
+    vv.emit('resize')
+    expect(document.documentElement.hasAttribute('data-vp-short')).toBe(false)
   })
 
   it('tracks offsetTop on scroll for the pinned/scrolled case', () => {
@@ -311,6 +342,81 @@ describe('useMobileViewportGuards', () => {
     vv.emit('resize')
     expect(root.style.getPropertyValue('--app-vh')).toBe(full)
     expect(root.style.getPropertyValue('--app-vt')).toBe('0px')
+  })
+
+  function rotate(vv: FakeVV, width: number, height: number) {
+    Object.defineProperty(window, 'innerWidth', { value: width, configurable: true, writable: true })
+    Object.defineProperty(window, 'innerHeight', { value: height, configurable: true, writable: true })
+    vv.height = height
+    vv.emit('resize')
+  }
+
+  it('takes a rotated screen as the new full height, not as a keyboard', () => {
+    const vv = installVisualViewport(800, 0)
+    renderHook(() => useMobileViewportGuards())
+    const root = document.documentElement
+
+    rotate(vv, 800, 360)
+    expect(root.style.getPropertyValue('--app-vh')).toBe('360px')
+    expect(root.hasAttribute('data-keyboard-open')).toBe(false)
+
+    // The keyboard in landscape is still a keyboard.
+    vv.height = 180
+    vv.emit('resize')
+    expect(root.hasAttribute('data-keyboard-open')).toBe(true)
+
+    vv.height = 360
+    vv.emit('resize')
+    rotate(vv, 400, 800)
+    expect(root.style.getPropertyValue('--app-vh')).toBe('800px')
+    expect(root.hasAttribute('data-keyboard-open')).toBe(false)
+  })
+
+  it('follows a rotation right after the keyboard went away', () => {
+    const vv = installVisualViewport(460, 0)
+    renderHook(() => useMobileViewportGuards())
+    const root = document.documentElement
+    dismissKeyboard()
+
+    rotate(vv, 800, 360)
+    expect(root.style.getPropertyValue('--app-vh')).toBe('360px')
+    expect(root.hasAttribute('data-vp-anim')).toBe(false)
+  })
+
+  it('lets a tap that blurs the field land before the keyboard height goes', async () => {
+    const vv = installVisualViewport(800, 0)
+    renderHook(() => useMobileViewportGuards())
+    const root = document.documentElement
+    const field = document.body.appendChild(document.createElement('input'))
+    field.focus()
+    vv.height = 460
+    vv.emit('resize')
+    expect(root.hasAttribute('data-keyboard-open')).toBe(true)
+
+    // A finger's tap on a sheet's button: the blur comes just before its click.
+    document.dispatchEvent(new Event('pointerdown'))
+    document.dispatchEvent(new Event('pointerup'))
+    field.blur()
+    expect(root.style.getPropertyValue('--app-vh')).toBe('460px')
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    expect(root.hasAttribute('data-keyboard-open')).toBe(false)
+    expect(root.style.getPropertyValue('--app-vh')).toBe('800px')
+    field.remove()
+  })
+
+  it('keeps the landscape height when focus leaves after a sheet closes', () => {
+    const vv = installVisualViewport(800, 0)
+    renderHook(() => useMobileViewportGuards())
+    const root = document.documentElement
+    rotate(vv, 800, 360)
+    const field = document.body.appendChild(document.createElement('input'))
+    field.focus()
+    vv.height = 180
+    vv.emit('resize')
+
+    field.blur()
+    field.remove()
+    expect(root.style.getPropertyValue('--app-vh')).toBe('360px')
   })
 
   it('does nothing on a non-touch desktop platform', () => {

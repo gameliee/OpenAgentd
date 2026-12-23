@@ -47,8 +47,9 @@ pub fn sandbox(cmd: &mut Command, root: &Path) {
         "LOG_LEVEL",
         "OPENAGENTD_LOG_LEVEL",
         "OPENAI_API_KEY",
-        // A test run from an agent's shell inherits the agent marker.
+        // A test run from an agent's shell inherits the agent marker and its session.
         "AGENTD_AGENT",
+        "AGENTD_SESSION_ID",
     ] {
         cmd.env_remove(k);
     }
@@ -59,7 +60,7 @@ pub fn sandbox(cmd: &mut Command, root: &Path) {
 /// keychain: reading the keychain costs every `agentd` process 0.1 to 3 s,
 /// and these tests only reach local plain-HTTP servers. The roots stay real
 /// (`rustls-native-certs` honours `SSL_CERT_FILE`), so HTTPS would still work.
-pub fn quick_tls_roots(cmd: &mut Command) {
+fn quick_tls_roots(cmd: &mut Command) {
     const BUNDLE: &str = "/etc/ssl/cert.pem";
     if cfg!(target_os = "macos") && Path::new(BUNDLE).is_file() {
         cmd.env("SSL_CERT_FILE", BUNDLE);

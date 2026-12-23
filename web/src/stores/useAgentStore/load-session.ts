@@ -13,7 +13,7 @@ import type { OrphanToolResult } from '@/utils/messages'
 import { applyFailure } from './failure-state'
 import { createDefaultAgentStream } from './defaults'
 import { memberStreamKey, revokeBlobUrlsFromBlocks, splitAtBoundary } from './helpers'
-import { applyQuestion, applyQuestionResolution, openQuestion } from './question-state'
+import { EXPIRED_RESULT_PREFIX, applyQuestion, applyQuestionResolution, openQuestion } from './question-state'
 import { settingsMovedSince } from './run-settings-state'
 import { applyRevert } from './revert-state'
 import { applyHistoryPaging } from './history-paging-state'
@@ -241,12 +241,21 @@ async function loadSessionImpl(
       const liveQuestionChanged = (shownQuestion?.id ?? null) !== questionIdAtFetch
       const restoredQuestion = liveQuestionChanged ? shownQuestion : historyQuestion
       const awaitingAnswer = restoredQuestion !== null
+      // The page's word on an open approval, so the row verdict below leaves
+      // the row alone while one waits. A prefetched page can predate an
+      // approval that opened since the fetch: the verdict then marks the row
+      // running, and the stream's ``approval_requested`` replay — which
+      // follows this page — puts the needs-input mark back.
+      const approvalOpen = history.approval_open === true
       if (!liveQuestionChanged) {
         // The server closed the card this client showed (another window, a
         // stop or dismissal whose event it missed): record that, or the card
         // would fall back to its persisted placeholder and "wait" for good.
+        // An expiry it slept through (a phone in the background) says so in
+        // the call's result.
         if (shownQuestion && shownQuestion.id !== historyQuestion?.id) {
-          applyQuestionResolution(draft, shownQuestion.id, null, 'resolved_elsewhere')
+          const saved = history.lead.messages.find((row) => row.role === 'tool' && row.tool_call_id === shownQuestion.toolCallId)
+          applyQuestionResolution(draft, shownQuestion.id, null, saved?.content?.startsWith(EXPIRED_RESULT_PREFIX) ? 'expired' : 'resolved_elsewhere')
         }
         applyQuestion(draft, { type: 'restore', question: historyQuestion })
       }
@@ -260,6 +269,7 @@ async function loadSessionImpl(
       const verdict = reconcileSnapshot({
         leadRunning: turnStillRunning,
         awaitingAnswer,
+        approvalOpen,
         leadKeepsLive: leadHadNewerActivity,
         believedRunning,
         leadStatus: (leadName ? draft.agentStreams[leadName]?.status : undefined) ?? 'idle',
@@ -399,7 +409,8 @@ async function loadSessionImpl(
       // running, and one this store took for running is cleared when the page
       // says the turn is over: with the event feed down, this page is the
       // only word of that. A session waiting on an answer is left alone: the
-      // patch would clear the row's needs-input mark.
+      // patch would clear the row's needs-input mark. So is one waiting on a
+      // tool approval, whose card the server's list already marks.
       if (verdict.row === 'running') markRowRunning(draft)
       else if (verdict.row === 'stopped') markRowStopped(draft, sessionId)
     })

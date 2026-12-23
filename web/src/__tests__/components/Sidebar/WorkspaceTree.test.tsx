@@ -124,8 +124,6 @@ describe('Sidebar workspace tree', () => {
       workspace: '/data/worktrees/project/task-a',
     })
 
-    // The row's tag is gone (the worktree is in its tooltip), so wait on the
-    // row itself and the repository's worktree pill.
     await waitFor(() => expect(screen.getByText('Worktree session')).toBeTruthy())
     expect(worktreeChip()).toBeTruthy()
     await new Promise((resolve) => setTimeout(resolve, 0))
@@ -135,9 +133,8 @@ describe('Sidebar workspace tree', () => {
     // No nested worktree row: its sessions sit in the repository list, tagged.
     expect(screen.queryByLabelText(/(Expand|Collapse) worktree/)).toBeNull()
     const row = screen.getByText('Worktree session').closest('[data-session-row]')
-    // The worktree is in the row's tooltip, not drawn on the row at rest.
-    expect(row?.querySelector('[data-checkout-tag]')).toBeNull()
-    expect(screen.getByText('Worktree session').closest('button')?.getAttribute('title')).toContain('worktree task-a')
+    expect(row?.querySelector('[data-checkout-tag]')?.textContent).toBe('task-a')
+    expect(screen.getByText('Worktree session').closest('button')?.getAttribute('title')).toContain('task-a')
     // The repository's guide sits at the tree's one indent, the same constant
     // a session's subagent rows are inset by.
     expect(row).toBeTruthy()
@@ -231,6 +228,44 @@ describe('Sidebar workspace tree', () => {
     expect(screen.getByLabelText('Actions for gone-b')).toBeTruthy()
   })
 
+  it('folds workspaces idle for 14 days into one row, never the open one', async () => {
+    const user = userEvent.setup()
+    seedSessions()
+    const daysAgo = (days: number) => new Date(Date.now() - days * 86_400_000).toISOString()
+    globalThis.fetch = mock(async (input: unknown) => {
+      const url = String(input)
+      if (url.includes('/api/agent/workspace/tree')) {
+        return new Response(JSON.stringify({
+          repositories: [
+            { path: '/repo/project', name: 'project', worktrees: [], last_activity_at: daysAgo(30) },
+            { path: '/repo/fresh', name: 'fresh', worktrees: [], last_activity_at: daysAgo(2) },
+            { path: '/repo/old-a', name: 'old-a', worktrees: [], last_activity_at: daysAgo(15) },
+            { path: '/repo/old-b', name: 'old-b', worktrees: [], last_activity_at: daysAgo(40) },
+            { path: '/repo/unknown', name: 'unknown', worktrees: [] },
+          ],
+        }))
+      }
+      if (url.startsWith('/api/agent/workspace/worktrees')) return new Response(JSON.stringify([]))
+      return new Response(null, { status: 404 })
+    }) as typeof fetch
+
+    await renderSidebarWithProps({ workspace: '/repo/project' })
+
+    const fold = await waitFor(() => screen.getByRole('button', { name: '2 older workspaces' }))
+    expect(fold.getAttribute('aria-expanded')).toBe('false')
+    expect(screen.queryByLabelText('Open workspace old-a')).toBeNull()
+    // The open workspace, a recent one and one with no date stay in the list.
+    for (const name of ['project', 'fresh', 'unknown']) {
+      const row = screen.getByLabelText(`Open workspace ${name}`)
+      expect(row.compareDocumentPosition(fold) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    }
+
+    await user.click(fold)
+    expect(fold.getAttribute('aria-expanded')).toBe('true')
+    expect(screen.getByLabelText('Open workspace old-a')).toBeTruthy()
+    expect(screen.getByLabelText('Open workspace old-b')).toBeTruthy()
+  })
+
   it('marks a folded workspace whose session waits on you, and drops the mark when unfolded', async () => {
     const user = userEvent.setup()
     seedSessions(codingSession('session-q', 'Asks a question', { needs_input: true }, '2026-05-12T00:00:00Z'))
@@ -273,24 +308,27 @@ describe('Sidebar workspace tree', () => {
     expect(screen.getAllByText('Worktree session').length).toBeGreaterThan(0)
   })
 
-  it('marks grouped repositories and narrows the tree to one group', async () => {
+  it('lists each workspace group as a section that folds, then Other', async () => {
     const user = userEvent.setup()
     seedSessions(codingSession('session-1', 'Feature'), codingSession('session-2', 'Other', { workspace: '/repo/other' }))
-    fx.workspaceGroupsData = [{ id: 'g-acme', name: 'acme', brief: 'project = app' }]
-    fx.groupIdsByRepo = { '/repo/project': ['g-acme'] }
+    fx.workspaceGroupsData = [{ id: 'g-acme', name: 'acme', brief: 'project = app' }, { id: 'g-ops', name: 'ops', brief: null }]
+    fx.groupIdsByRepo = { '/repo/project': ['g-acme', 'g-ops'] }
 
     await renderSidebarForSessions('session-1')
 
-    expect(screen.getByRole('img', { name: 'Groups: acme' })).toBeTruthy()
-    expect(screen.getByLabelText('Open workspace other')).toBeTruthy()
+    const acme = screen.getByRole('region', { name: 'acme, 1 workspace' })
+    expect(within(acme).getByLabelText('Open workspace project')).toBeTruthy()
+    // Under its first group; the row's dots name only the others.
+    expect(within(acme).getByRole('img', { name: 'Groups: ops' })).toBeTruthy()
+    expect(screen.queryByRole('region', { name: /^ops,/ })).toBeNull()
+    expect(within(screen.getByRole('region', { name: 'Other, 1 workspace' })).getByLabelText('Open workspace other')).toBeTruthy()
 
-    await act(async () => { useSidebarViewStore.getState().setGroupFilter('g-acme') })
-    expect(screen.queryByLabelText('Open workspace other')).toBeNull()
-    expect(screen.getByLabelText('Open workspace project')).toBeTruthy()
-
-    await user.click(screen.getByRole('button', { name: 'Show all workspaces' }))
-    expect(useSidebarViewStore.getState().groupFilter).toBeNull()
-    expect(screen.getByLabelText('Open workspace other')).toBeTruthy()
+    const heading = within(acme).getByRole('button', { name: /^acme/ })
+    expect(heading.getAttribute('aria-expanded')).toBe('true')
+    await user.click(heading)
+    expect(heading.getAttribute('aria-expanded')).toBe('false')
+    expect(useSidebarViewStore.getState().collapsedGroups).toContain('workspace-group:g-acme')
+    await user.click(heading)
   })
 
   it('pins the chat workspace and keeps repository actions off it', async () => {

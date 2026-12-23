@@ -1,11 +1,17 @@
 //! The agent loop. Running one tool call lives in `dispatch`.
 
+pub(crate) mod attribution;
 mod dispatch;
 mod gate;
 mod images;
+pub mod limits;
+pub mod notes;
 mod pause;
+mod retry;
 use dispatch::ToolProgress;
+use notes::{dropped_tool_call_note, hidden_note, THINKING_ONLY_NOTICE, TRUNCATED_REPLY_NOTICE, TRUNCATED_TOOL_CALL_NOTICE};
 use pause::Pause;
+use retry::RetryBudget;
 
 use crate::checkpointer::Checkpointer;
 use crate::errors::AgentError;
@@ -131,15 +137,6 @@ fn opens_confirm(call: &ToolCall) -> bool {
     crate::confirm::opens(&call.function.name, &call.function.arguments)
 }
 
-/// Hidden notes after a reply hit `max_tokens`, with and without a tool call.
-pub const TRUNCATED_TOOL_CALL_NOTICE: &str = "Error: Your tool call was truncated and could not be executed because you exceeded the maximum output token limit (max_tokens). Retry in smaller steps, for example several smaller `patch` calls instead of one large one.";
-pub const TRUNCATED_REPLY_NOTICE: &str =
-    "Error: Your response was cut off because you exceeded the maximum output token limit (max_tokens). Please continue your response from where you left off.";
-/// A tool call that streaming could not assemble: its name or JSON arguments
-/// were incomplete. Reasoning alone is not an answer, so this goes back to the
-/// model as a hidden note and the turn continues.
-pub const DROPPED_TOOL_CALL_NOTICE: &str = "Error: Your tool call could not be executed because it was incomplete or its arguments were not valid JSON. Retry the call with a tool name and complete, valid JSON arguments.";
-
 /// Tool names only the session injects; an agent config cannot claim them.
 const RESERVED_TOOLS: [&str; 2] = [ASK_HUMAN, PLAN];
 
@@ -158,6 +155,8 @@ pub struct Agent {
     pub max_iterations: usize,
     pub source_path: Option<PathBuf>,
     pub config_stamp: Vec<(PathBuf, Option<i128>)>,
+    /// The same value as the session's stored attribution note.
+    pub(crate) commit_co_author: bool,
 }
 
 impl Agent {
@@ -183,12 +182,15 @@ impl Agent {
             max_iterations: MAX_AGENT_ITERATIONS,
             source_path: None,
             config_stamp: vec![],
+            commit_co_author: true,
         }
     }
 }
 
 pub struct RunOptions<'a> {
     pub session_id: Option<String>,
+    /// The id the turn's plugin hooks and spans share; `None` starts one.
+    pub run_id: Option<String>,
     pub mode: RunMode,
     pub metadata: Map<String, Value>,
     pub hooks: Vec<HookRef>,
@@ -200,6 +202,8 @@ pub struct RunOptions<'a> {
     pub model_id: Option<String>,
     pub paths: Arc<WorkspacePaths>,
     pub workspace: Option<String>,
+    /// `agentd run`'s time limit and final check, for the lead of that run.
+    pub one_shot: Option<Arc<limits::OneShotLimits>>,
 }
 
 #[derive(Debug, Default)]
@@ -258,38 +262,6 @@ fn has_payload(a: &AssistantMessage) -> bool {
 
 fn tool_msg(tc: &ToolCall, content: &str) -> ChatMessage {
     ChatMessage::Tool { content: Some(content.to_string()), tool_call_id: tc.id.clone(), name: Some(tc.function.name.clone()), parts: None, meta: MessageMeta::default() }
-}
-
-/// A user message the model reads and the transcript hides: a note from the
-/// loop itself, with any extra marker keys.
-fn hidden_note(content: &str, markers: &[&str]) -> ChatMessage {
-    let mut e = Map::from_iter([("hidden_from_user".to_string(), json!(true))]);
-    for m in markers {
-        e.insert((*m).to_string(), json!(true));
-    }
-    ChatMessage::User { content: Some(content.to_string()), parts: None, meta: MessageMeta { extra: Some(e), ..MessageMeta::default() } }
-}
-
-/// Back-to-back retries of one kind in a run (an empty reply, a tool call
-/// streaming could not assemble). Progress resets it; the turn fails once
-/// [`Self::CAP`] retries in a row are spent.
-#[derive(Default)]
-struct RetryBudget {
-    used: u32,
-}
-
-impl RetryBudget {
-    const CAP: u32 = 3;
-
-    /// Counts one retry; `false` when it is over the cap.
-    fn take(&mut self) -> bool {
-        self.used += 1;
-        self.used <= Self::CAP
-    }
-
-    fn reset(&mut self) {
-        self.used = 0;
-    }
 }
 
 /// The provider and model a run calls. A steer sent with other settings
@@ -423,9 +395,8 @@ impl Agent {
             if let Some((o, span)) = &model_span {
                 o.record_request(span, ctx, &system_prompt, tool_defs, &messages);
             }
-            // Kept for one call without images, should the provider refuse them.
-            let mut without_images = images::has_images(&messages).then(|| messages.clone());
-            let mut refused = None;
+            let mut fallbacks = images::fallbacks(&messages, model);
+            let (mut refused, mut without) = (None, None);
             loop {
                 let result = stream_and_assemble(StreamArgs {
                     ctx,
@@ -442,21 +413,21 @@ impl Agent {
                     agent_id: &self.id,
                 })
                 .await;
-                match (result, without_images.take()) {
-                    (Err(e @ ModelError::Agent(AgentError::Request { status: Some(400), .. })), Some(mut retry)) => {
-                        tracing::warn!("llm_images_refused model={label}: retrying once without images");
-                        images::replace_images(&mut retry, model);
-                        messages = retry;
-                        refused = Some(e);
+                match result {
+                    Err(e) => {
+                        // Refused with less in it too: the media was not the cause.
+                        let Some(next) = fallbacks.find(|f| f.without.answers(&e)) else { break Err(refused.unwrap_or(e)) };
+                        tracing::warn!("llm_media_refused model={label}: retrying once without {}", next.without.name());
+                        messages = next.messages;
+                        without = Some(next.without);
+                        refused.get_or_insert(e);
                     }
-                    (Ok(done), _) => {
-                        if let (Some(_), Some(m)) = (&refused, model) {
-                            appv3_providers::registry::mark_text_only(m);
+                    Ok(done) => {
+                        if let Some(w) = without {
+                            w.remember(model);
                         }
                         break Ok(done);
                     }
-                    // Refused without images too: the images were not the cause.
-                    (Err(e), _) => break Err(refused.unwrap_or(e)),
                 }
             }
         })
@@ -464,7 +435,7 @@ impl Agent {
         if let Some((o, span)) = &model_span {
             use crate::hooks::otel::ModelOutcome;
             match &call {
-                Ok((a, _, timing)) => o.end_model_span(span, ModelOutcome::Ok(a, *timing)),
+                Ok((a, _, timing)) => o.end_model_span(span, ModelOutcome::Ok(a, timing.clone())),
                 Err(ModelError::Agent(AgentError::Cancelled)) => {
                     span.exit_with_exception(crate::errors::CANCELLED, "");
                 }
@@ -503,6 +474,9 @@ impl Agent {
     ) -> Dispatch {
         let interrupted = || opts.interrupt.as_ref().is_some_and(|e| e.is_set());
         tracing::info!("tool_dispatch agent={} count={}", self.name, tc_list.len());
+        // Before any call runs, so a server killed during one keeps the reply,
+        // and a question's own row comes after the assistant row.
+        Self::sync(opts.checkpointer, ctx, state).await;
         // Calls that wait on a person run one at a time: `ask_human`
         // first, so its card is open while the others work, and the rest
         // last (a submitting `plan` ends the turn after the step). In a
@@ -522,15 +496,12 @@ impl Agent {
             base_ctx.messages = Some(Arc::new(state.messages_for_llm()));
         }
         let base_ctx = &base_ctx;
-        // The question opens now and the turn pauses on it only after the
-        // other calls finish; an answer given meanwhile is in its row by
-        // then. Saved first, so the assistant row precedes the row the
-        // question writes.
+        // The question opens now; the turn pauses on it only after the other
+        // calls finish, when an answer given meanwhile is in its row.
         let mut asked_early: Option<(ToolCall, Result<ToolRunResult, Suspension>)> = None;
         if let Some(first) = user_asks.first() {
             let mut primary = first.clone();
             merge_question_calls(&mut primary, &user_asks[1..]);
-            Self::sync(opts.checkpointer, ctx, state).await;
             let asked = self.run_tool(ctx, &meta, hooks, run_tools, base_ctx, &primary, sem, None).await;
             asked_early = Some((primary, asked));
         }
@@ -575,7 +546,7 @@ impl Agent {
                     // Only `ask_human` suspends, and it never runs here.
                     tracing::error!("tool_gather_error error=unexpected suspension tool={}", tc.function.name);
                 }
-                Some(Ok(r)) => state.messages.push(dispatch::result_msg(tc, r)),
+                Some(Ok(r)) => dispatch::push_result(state, tc, r, base_ctx),
             }
         }
         if interrupted() {
@@ -632,7 +603,12 @@ impl Agent {
         }
         crate::tool_registry::order_block(&mut run_tools);
         let messages: Vec<ChatMessage> = history.into_iter().filter(|m| !matches!(m, ChatMessage::System { .. })).collect();
-        let ctx = RunContext { session_id: opts.session_id.clone(), run_id: uuid::Uuid::now_v7().to_string(), agent_name: self.name.clone(), workspace: opts.workspace.clone() };
+        let ctx = RunContext {
+            session_id: opts.session_id.clone(),
+            run_id: opts.run_id.clone().unwrap_or_else(|| uuid::Uuid::now_v7().to_string()),
+            agent_name: self.name.clone(),
+            workspace: opts.workspace.clone(),
+        };
         let mut state = AgentState::new(messages, self.system_prompt.clone());
         state.mode = opts.mode;
         let base_ctx = ToolContext {
@@ -681,6 +657,7 @@ impl Agent {
         let mut empty_retries = RetryBudget::default();
         let mut dropped_retries = RetryBudget::default();
         let mut truncated_retries = RetryBudget::default();
+        let mut thinking_only_how: Option<&str> = None;
         // The last message is a hidden note the loop added (a cut-off reply,
         // a dropped call, a plugin's stop steer), so a reply that answers
         // nothing is retried as it is after a tool result.
@@ -697,6 +674,14 @@ impl Agent {
             }
             iteration += 1;
             let iter_start = Instant::now();
+            // The time left, for the lead of a one-shot run with a limit.
+            if let Some(one_shot) = &opts.one_shot {
+                if let Some(note) = one_shot.time_note() {
+                    tracing::info!("agent_time_left_note agent={} iteration={}", self.name, iteration);
+                    state.messages.push(hidden_note(&note, &[]));
+                    after_note = true;
+                }
+            }
             let mut req = ModelRequest { messages: state.messages_for_llm(), system_prompt: state.system_prompt.clone() };
             let mut hook_updated = false;
             for h in &hooks {
@@ -726,9 +711,19 @@ impl Agent {
             // A name the model meant plainly (`bash` for `shell`) becomes that
             // tool's before history, mode checks, hooks or plugins see it.
             for tc in assistant.tool_calls.iter_mut().flatten() {
-                if let Some(to) = appv3_tools::resolve_tool_alias(&run_tools, &tc.function.name, &tc.function.arguments) {
-                    tracing::info!("tool_alias_resolved agent={} from={} to={} id={}", self.name, tc.function.name, to, tc.id);
-                    tc.function.name = to;
+                if let Some(fix) = appv3_tools::repair_tool_call(&run_tools, &opts.paths, &tc.function.name, &tc.function.arguments) {
+                    tracing::info!(
+                        "tool_alias_resolved agent={} from={} to={} id={} arguments_rewritten={}",
+                        self.name,
+                        tc.function.name,
+                        fix.name,
+                        tc.id,
+                        fix.arguments.is_some()
+                    );
+                    tc.function.name = fix.name;
+                    if let Some(arguments) = fix.arguments {
+                        tc.function.arguments = arguments;
+                    }
                 }
             }
             let tc_list = assistant.tool_calls.clone().unwrap_or_default();
@@ -783,12 +778,38 @@ impl Agent {
                 tracing::info!("agent_iteration_interrupted agent={} iteration={}", self.name, iteration);
                 break;
             }
+            // The error a thinking-only reply ends the turn with, once its
+            // thinking is saved.
+            let mut give_up: Option<AgentError> = None;
             if !has_payload(&assistant) && !dropped && !truncated && !interrupted() {
                 let aborted = !extra.get("finish_reason").map(crate::util::truthy).unwrap_or(false);
                 let prev_tool = matches!(state.messages.last(), Some(ChatMessage::Tool { .. }));
-                if aborted || prev_tool || after_note {
+                // A report the runtime sent is not asking for an answer.
+                let prev_user = matches!(state.messages.last(), Some(m @ ChatMessage::User { .. }) if !notes::is_system_report(m));
+                if aborted || prev_tool || after_note || prev_user {
+                    let how = if aborted {
+                        "each time disconnecting before signalling end-of-turn"
+                    } else if prev_tool {
+                        "after a tool result"
+                    } else if after_note {
+                        "after being asked to continue"
+                    } else {
+                        "after the user's message"
+                    };
                     if empty_retries.take() {
                         let n = empty_retries.used;
+                        // Thinking alone resent unchanged gets the same reply, so add a note; a disconnect is resent as it was.
+                        if thought && !aborted {
+                            tracing::warn!("agent_thinking_only_note agent={} iteration={} attempt={}/{}", self.name, iteration, n, RetryBudget::CAP);
+                            if let Some(one_shot) = &opts.one_shot {
+                                one_shot.log_note("thinking_only", THINKING_ONLY_NOTICE);
+                            }
+                            thinking_only_how.get_or_insert(how);
+                            state.messages.push(hidden_note(THINKING_ONLY_NOTICE, &[]));
+                            after_note = true;
+                            Self::sync(opts.checkpointer, &ctx, &mut state).await;
+                            continue;
+                        }
                         tracing::warn!("agent_empty_response_retry agent={} iteration={} attempt={}/{} aborted={}", self.name, iteration, n, RetryBudget::CAP, aborted);
                         // Back off 0.5 s, 1 s, 2 s: an instant retry resends the
                         // same request into the same state. Stop ends the wait.
@@ -809,21 +830,21 @@ impl Agent {
                         continue;
                     }
                     let who = effective.clone().or_else(|| active.model.clone()).unwrap_or_else(|| "The model".into());
-                    let how = if aborted {
-                        "each time disconnecting before signalling end-of-turn"
-                    } else if prev_tool {
-                        "after a tool result"
-                    } else {
-                        "after being asked to continue"
-                    };
-                    return Err(AgentError::Request {
+                    // After a note, what the first thinking-only reply was answering.
+                    let how = if aborted { how } else { thinking_only_how.unwrap_or(how) };
+                    give_up = Some(AgentError::Request {
                         message: format!("{who} returned an empty response {} times in a row, {how}.", empty_retries.used),
                         status: None,
                         provider: active.model.clone(),
                     });
+                    // Nothing to keep: end the turn here.
+                    if !thought {
+                        return Err(give_up.take().unwrap());
+                    }
                 }
             } else if has_payload(&assistant) {
                 empty_retries.reset();
+                thinking_only_how = None;
             }
             let mut extra = extra;
             extra.insert("duration_ms".into(), json!(round3(run_start.elapsed().as_secs_f64() * 1000.0)));
@@ -852,6 +873,10 @@ impl Agent {
             state.messages.push(ChatMessage::Assistant(assistant.clone()));
             after_note = false;
             last_assistant = Some(assistant.clone());
+            if let Some(e) = give_up {
+                Self::sync(opts.checkpointer, &ctx, &mut state).await;
+                return Err(e);
+            }
 
             // ── _handle_finish_reason ──
             let finish = assistant.meta.extra.as_ref().and_then(|e| e.get("finish_reason")).and_then(|v| v.as_str()).map(String::from);
@@ -893,7 +918,16 @@ impl Agent {
                         });
                     }
                     tracing::warn!("agent_dropped_tool_call_retry agent={} iteration={} attempt={}/{}", self.name, iteration, dropped_retries.used, RetryBudget::CAP);
-                    state.messages.push(hidden_note(DROPPED_TOOL_CALL_NOTICE, &[]));
+                    state.messages.push(hidden_note(&dropped_tool_call_note(assistant.meta.extra.as_ref()), &[]));
+                    after_note = true;
+                    Self::sync(opts.checkpointer, &ctx, &mut state).await;
+                    continue;
+                }
+                // The first text answer of a run asked to check its work:
+                // one note, then the next text-only reply ends the run.
+                if let Some(note) = opts.one_shot.as_ref().and_then(|l| l.final_check_note()) {
+                    tracing::info!("agent_final_check_note agent={} iteration={}", self.name, iteration);
+                    state.messages.push(hidden_note(&note, &[]));
                     after_note = true;
                     Self::sync(opts.checkpointer, &ctx, &mut state).await;
                     continue;

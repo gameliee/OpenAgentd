@@ -17,7 +17,7 @@ import { useCantAddMessage } from '@/components/phone/useCantAddMessage'
 import { CANT_ADD_DEVICES } from '@/components/settings/pages/remote-copy'
 import { INVITE_PREFIX } from '@/components/settings/pages/join-with-link'
 import { pickReachableUrl } from '@/hooks/useConnectLink'
-import { parseConnectLink } from '@/lib/connect-link'
+import { parseConnectLink } from '@/lib/links/connect-link'
 import { scanQrCode } from '@/lib/qr-scan'
 import { usePhoneCloudStatus, usePhoneJoinInvite } from '@/queries/phone-cloud'
 import { qrScanMachine, SCAN_IDLE, type QrScanEvent } from './qr-scan-state'
@@ -31,6 +31,8 @@ export const ADD_NOT_HERE = 'Adding devices is not available on this phone.'
 /** An invitation the account would not take: the shell's words go behind Details. */
 export const JOIN_FAILED = "Couldn't join with this code. Ask for a new code on the computer, then scan it."
 export const SIGN_IN_TO_ADD = 'Sign in on this phone before adding a device. If this is your first device, sign in on the computer instead.'
+/** The camera could not scan: the scanner's words go behind Details. */
+export const SCAN_FAILED = "Couldn't scan. Try again."
 
 /** A sign-in on its way: the phone can finish it, then add the computer. */
 const SIGNING_IN = new Set(['signing_in', 'recovery', 'joining', 'invited'])
@@ -67,6 +69,10 @@ export function useScanAnyCode({ onConnect, onJoining, onAddComputer, onAddAfter
     const outcome = await scanQrCode().finally(() => move({ type: 'closed' }))
     if (outcome.kind === 'denied') {
       setError(CAMERA_OFF)
+      return
+    }
+    if (outcome.kind === 'failed') {
+      move({ type: 'failed', error: SCAN_FAILED, detail: outcome.error })
       return
     }
     if (outcome.kind !== 'scanned') return
@@ -106,7 +112,9 @@ export function useScanAnyCode({ onConnect, onJoining, onAddComputer, onAddAfter
     scan,
     scanning: view.kind === 'scanning',
     error: error === CANT_ADD_DEVICES ? cantAdd : error,
-    detail: error === JOIN_FAILED ? detail : null,
+    detail: error === JOIN_FAILED || error === SCAN_FAILED ? detail : null,
+    /** What the detail is the error of, for its Details button. */
+    detailOf: error === SCAN_FAILED ? 'scanning' : 'joining',
     clearError: () => move({ type: 'clear' }),
   }
 }

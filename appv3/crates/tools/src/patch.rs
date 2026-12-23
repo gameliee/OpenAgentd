@@ -4,17 +4,29 @@ use crate::args::Args;
 use crate::paths::WorkspacePaths;
 use crate::{Tool, ToolContext, ToolError, ToolOutput, ToolResult};
 use async_trait::async_trait;
-use regex::Regex;
 use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::OnceLock;
+
+mod matching;
+use matching::{adjust_indent, find_above_cursor, find_blank_tolerant, find_indent_tolerant, find_matches, strip_line_numbers};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Kind {
     Add,
     Update,
     Delete,
+    /// The whole file, byte for byte, replacing any file there. Only
+    /// [`write_file`] makes one; no envelope can say it.
+    Write,
+}
+
+/// A hunk line's kind: unchanged context, removed (`-`) or added (`+`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Op {
+    Keep,
+    Del,
+    Add,
 }
 
 #[derive(Debug, Default, Clone)]
@@ -26,6 +38,8 @@ pub struct Chunk {
     pub scope_anchor: Option<String>,
     pub scope_is_literal: bool,
     pub context_pairs: Vec<(usize, usize)>,
+    /// Each hunk line's kind, in the order written.
+    pub ops: Vec<Op>,
     /// Lines that came with no `@@` line above them.
     pub headerless: bool,
 }
@@ -37,6 +51,11 @@ pub struct FilePatch {
     pub move_to: Option<String>,
     pub contents: Vec<String>,
     pub chunks: Vec<Chunk>,
+    /// The bytes of a [`Kind::Write`].
+    pub exact: String,
+    /// Whether a [`Kind::Write`] must replace a file that is there (true) or
+    /// create one where none is (false).
+    pub replace: bool,
 }
 
 fn verr(s: impl Into<String>) -> ToolError {
@@ -119,12 +138,30 @@ pub fn parse_patch(patch_text: &str) -> Result<Vec<FilePatch>, ToolError> {
             }
         };
     }
-    for line in &lines[first..end] {
-        let line = *line;
+    let body = &lines[first..end];
+    let mut i = 0;
+    while i < body.len() {
+        let line = body[i];
+        i += 1;
+        // A model that closes each file's section with the closing line and
+        // then starts the next file means a section break. Read as a context
+        // line, it would make the hunk above it unfindable.
+        if line.trim_end() == "*** End Patch" {
+            let blanks_from = |at: usize| body[at..].iter().take_while(|l| l.trim().is_empty()).count();
+            let next = i + blanks_from(i);
+            if next < body.len() && (is_file_op(body[next]) || body[next].trim() == "*** Begin Patch") {
+                finish!();
+                i = next;
+                if body[i].trim() == "*** Begin Patch" {
+                    i += 1 + blanks_from(i + 1);
+                }
+                continue;
+            }
+        }
         let header = FILE_OPS.iter().find_map(|(p, k)| line.strip_prefix(p).map(|rest| (*k, rest.trim().to_string())));
         if let Some((kind, path)) = header {
             finish!();
-            patches.push(FilePatch { kind, path, move_to: None, contents: vec![], chunks: vec![] });
+            patches.push(FilePatch { kind, path, move_to: None, contents: vec![], chunks: vec![], exact: String::new(), replace: false });
             continue;
         }
         let Some(cur) = patches.last_mut() else {
@@ -168,18 +205,21 @@ pub fn parse_patch(patch_text: &str) -> Result<Vec<FilePatch>, ToolError> {
                 continue;
             }
             Kind::Delete => return Err(verr("Delete file operations must not include content.")),
-            Kind::Update => {}
+            Kind::Update | Kind::Write => {}
         }
         // Hunk lines with no `@@` above them are one hunk with an empty header.
         let c = chunk.get_or_insert_with(|| Chunk { headerless: true, ..Default::default() });
         if let Some(r) = line.strip_prefix('+') {
+            c.ops.push(Op::Add);
             c.new.push(r.into());
             c.raw_new.push(r.into());
         } else if let Some(r) = line.strip_prefix('-') {
+            c.ops.push(Op::Del);
             c.old.push(r.into());
             c.raw_old.push(r.into());
         } else {
             let text = line.strip_prefix(' ').unwrap_or(line);
+            c.ops.push(Op::Keep);
             c.context_pairs.push((c.old.len(), c.new.len()));
             c.old.push(text.into());
             c.new.push(text.into());
@@ -217,68 +257,6 @@ fn lines_to_text(lines: &[String]) -> String {
     } else {
         lines.join("\n") + "\n"
     }
-}
-
-fn strip_line_numbers(lines: &[String]) -> Option<Vec<String>> {
-    static RX: OnceLock<Regex> = OnceLock::new();
-    let rx = RX.get_or_init(|| Regex::new(r"^\s*\d+:\s?").unwrap());
-    if lines.is_empty() {
-        return None;
-    }
-    lines.iter().map(|l| rx.find(l).map(|m| l[m.end()..].to_string())).collect()
-}
-
-fn find_matches(content: &[String], old: &[String], trimmed: bool) -> Vec<usize> {
-    if old.is_empty() || old.len() > content.len() {
-        return vec![];
-    }
-    let target: Vec<&str> = old.iter().map(|l| if trimmed { l.trim_end() } else { l.as_str() }).collect();
-    (0..=content.len() - old.len()).filter(|&i| content[i..i + old.len()].iter().zip(&target).all(|(c, t)| if trimmed { c.trim_end() == *t } else { c == t })).collect()
-}
-
-fn indent_len(s: &str) -> usize {
-    s.len() - s.trim_start().len()
-}
-
-fn find_indent_tolerant(content: &[String], old: &[String]) -> Vec<usize> {
-    if old.is_empty() || old.len() > content.len() {
-        return vec![];
-    }
-    let st: Vec<&str> = old.iter().map(|l| l.trim()).collect();
-    if !st.iter().any(|s| !s.is_empty()) {
-        return vec![];
-    }
-    let mut out = vec![];
-    for i in 0..=content.len() - old.len() {
-        let w = &content[i..i + old.len()];
-        if w.iter().map(|l| l.trim()).collect::<Vec<_>>() != st {
-            continue;
-        }
-        let deltas: std::collections::HashSet<i64> =
-            w.iter().zip(old).filter(|(c, e)| !c.trim().is_empty() && !e.trim().is_empty()).map(|(c, e)| indent_len(c) as i64 - indent_len(e) as i64).collect();
-        if deltas.len() == 1 {
-            out.push(i);
-        }
-    }
-    out
-}
-
-fn adjust_indent(window: &[String], old: &[String], new: &[String]) -> Vec<String> {
-    for (c, o) in window.iter().zip(old) {
-        if !c.trim().is_empty() && !o.trim().is_empty() {
-            let delta = indent_len(c) as i64 - indent_len(o) as i64;
-            if delta > 0 {
-                let pad = " ".repeat(delta as usize);
-                return new.iter().map(|l| if l.trim().is_empty() { l.clone() } else { format!("{pad}{l}") }).collect();
-            }
-            if delta < 0 {
-                let trim = " ".repeat((-delta) as usize);
-                return new.iter().map(|l| l.strip_prefix(trim.as_str()).map(String::from).unwrap_or_else(|| l.clone())).collect();
-            }
-            break;
-        }
-    }
-    new.to_vec()
 }
 
 fn lines_str(starts: &[usize]) -> String {
@@ -333,11 +311,26 @@ fn sample(old: &[String]) -> String {
 
 fn miss_error(path: &str, content: &[String], old: &[String]) -> ToolError {
     let mut hint = String::new();
-    if let Some(first) = old.iter().map(|l| l.trim()).find(|l| !l.is_empty()) {
+    if let Some((k, first)) = old.iter().map(|l| l.trim()).enumerate().find(|(_, l)| !l.is_empty()) {
         let cands: Vec<usize> = content.iter().enumerate().filter(|(_, l)| l.contains(first)).map(|(i, _)| i + 1).collect();
         if !cands.is_empty() {
             let s = cands.iter().take(3).map(|i| format!("line {i}")).collect::<Vec<_>>().join(", ");
             hint = format!("\nNote: Similar text found at {s} in {path}, but surrounding context differed.");
+            // The file's current lines where the block most likely starts:
+            // the candidate whose lines agree with the most block lines.
+            let agree = |start: usize| (0..old.len()).filter(|n| content.get(start + n).is_some_and(|l| l.trim() == old[*n].trim())).count();
+            let mut best = (cands[0] - 1).saturating_sub(k);
+            for c in &cands[1..] {
+                let start = (c - 1).saturating_sub(k);
+                if agree(start) > agree(best) {
+                    best = start;
+                }
+            }
+            // Long lines are cut as the read tool cuts them.
+            let cap = crate::read::MAX_LINE_CHARS;
+            let shown = |l: &String| if l.chars().count() > cap { format!("{}… (line truncated to {cap} chars)", l.chars().take(cap).collect::<String>()) } else { l.clone() };
+            let window = content[best..content.len().min(best + 8)].iter().map(|l| format!("  | {}", shown(l))).collect::<Vec<_>>().join("\n");
+            hint.push_str(&format!("\nCurrent lines of {path} from line {}:\n{window}", best + 1));
         }
     }
     verr(format!(
@@ -355,7 +348,31 @@ fn ambiguous_error(path: &str, starts: &[usize], old: &[String]) -> ToolError {
     ))
 }
 
-pub fn apply_chunks(content: &str, chunks: &[Chunk], path: &str) -> Result<(String, Vec<Value>), ToolError> {
+/// `name:count` for each rule that placed a hunk, for the `patch_applied`
+/// log line: how often a looser rule decided where an edit went.
+fn rule_counts(rules: &[&str]) -> String {
+    let mut counts = std::collections::BTreeMap::new();
+    for r in rules {
+        *counts.entry(*r).or_insert(0usize) += 1;
+    }
+    counts.iter().map(|(r, n)| format!("{r}:{n}")).collect::<Vec<_>>().join(",")
+}
+
+/// Lines an applied hunk wrote, in current-line coordinates, and how many
+/// lines it added (negative when it removed lines).
+struct Written {
+    start: usize,
+    end: usize,
+    delta: i64,
+}
+
+fn shift(at: usize, d: i64) -> usize {
+    (at as i64 + d) as usize
+}
+
+/// The new text, the hunk line numbers for the diff view, and the rule that
+/// placed each hunk.
+pub fn apply_chunks(content: &str, chunks: &[Chunk], path: &str) -> Result<(String, Vec<Value>, Vec<&'static str>), ToolError> {
     let crlf = content.contains("\r\n");
     let norm = content.replace("\r\n", "\n").replace('\r', "\n");
     let trailing = norm.ends_with('\n') || norm.is_empty();
@@ -363,9 +380,9 @@ pub fn apply_chunks(content: &str, chunks: &[Chunk], path: &str) -> Result<(Stri
     if trailing && lines.last().map(|l| l.is_empty()).unwrap_or(false) {
         lines.pop();
     }
-    let mut delta: i64 = 0;
     let mut cursor = 0usize;
-    let mut hunks = vec![];
+    let mut written: Vec<Written> = vec![];
+    let mut rules = vec![];
     for c in chunks {
         let (mut old, mut new) = (c.old.clone(), c.new.clone());
         let mut scope_start = cursor;
@@ -379,9 +396,22 @@ pub fn apply_chunks(content: &str, chunks: &[Chunk], path: &str) -> Result<(Stri
                 cursor = scope_start;
                 continue;
             }
-            let mut starts = or_else(in_scope(find_matches(&lines, &old, false)), &|| in_scope(find_matches(&lines, &old, true)));
+            let mut rule = "exact";
+            let mut starts = in_scope(find_matches(&lines, &old, false));
+            if starts.is_empty() {
+                rule = "trailing_whitespace";
+                starts = in_scope(find_matches(&lines, &old, true));
+            }
             if starts.is_empty() && c.raw_old != c.old {
+                rule = "raw";
                 starts = or_else(in_scope(find_matches(&lines, &c.raw_old, false)), &|| in_scope(find_matches(&lines, &c.raw_old, true)));
+            }
+            if starts.is_empty() {
+                if let Some((_, end, _)) = find_blank_tolerant(&lines, c, scope_start) {
+                    cursor = end;
+                    rules.push("blank_lines");
+                    continue;
+                }
             }
             if starts.is_empty() {
                 return Err(miss_error(path, &lines, &old));
@@ -390,6 +420,7 @@ pub fn apply_chunks(content: &str, chunks: &[Chunk], path: &str) -> Result<(Stri
                 return Err(ambiguous_error(path, &starts, &old));
             }
             cursor = starts[0] + old.len();
+            rules.push(rule);
             continue;
         }
         let start;
@@ -397,14 +428,18 @@ pub fn apply_chunks(content: &str, chunks: &[Chunk], path: &str) -> Result<(Stri
         if old.is_empty() {
             start = scope_start;
             actual_new = new.clone();
+            rules.push("insert");
         } else {
+            let mut rule = "exact";
             let mut starts = in_scope(find_matches(&lines, &old, false));
             if starts.is_empty() {
+                rule = "trailing_whitespace";
                 starts = in_scope(find_matches(&lines, &old, true));
             }
             if starts.is_empty() && c.raw_old != c.old {
                 starts = or_else(in_scope(find_matches(&lines, &c.raw_old, false)), &|| in_scope(find_matches(&lines, &c.raw_old, true)));
                 if !starts.is_empty() {
+                    rule = "raw";
                     old = c.raw_old.clone();
                     new = c.raw_new.clone();
                 }
@@ -413,6 +448,7 @@ pub fn apply_chunks(content: &str, chunks: &[Chunk], path: &str) -> Result<(Stri
                 if let Some(bare) = strip_line_numbers(&old) {
                     let bs = or_else(in_scope(find_matches(&lines, &bare, false)), &|| in_scope(find_matches(&lines, &bare, true)));
                     if !bs.is_empty() {
+                        rule = "line_numbers";
                         starts = bs;
                         old = bare;
                         new = strip_line_numbers(&new).unwrap_or(new);
@@ -422,34 +458,72 @@ pub fn apply_chunks(content: &str, chunks: &[Chunk], path: &str) -> Result<(Stri
             if starts.is_empty() {
                 let is = in_scope(find_indent_tolerant(&lines, &old));
                 if is.len() == 1 {
+                    rule = "indent";
                     starts = is;
                     old = lines[starts[0]..starts[0] + old.len()].to_vec();
                     new = adjust_indent(&old, &c.old, &new);
                 }
             }
-            if starts.is_empty() {
-                return Err(miss_error(path, &lines, &c.old));
-            }
-            if starts.len() > 1 {
-                return Err(ambiguous_error(path, &starts, &c.old));
-            }
-            start = starts[0];
-            let window = lines[start..start + old.len()].to_vec();
-            let mut an = new.clone();
-            for (oi, ni) in &c.context_pairs {
-                if *oi < window.len() && *ni < an.len() {
-                    an[*ni] = window[*oi].clone();
+            let blank = if starts.is_empty() { find_blank_tolerant(&lines, c, scope_start) } else { None };
+            if blank.is_none() && starts.is_empty() && c.scope_anchor.is_none() {
+                if let Some((s, o, n)) = find_above_cursor(&lines, c, &written) {
+                    rule = "above_cursor";
+                    starts = vec![s];
+                    old = o;
+                    new = n;
                 }
             }
-            actual_new = an;
+            if let Some((s, end, out)) = blank {
+                rules.push("blank_lines");
+                start = s;
+                old = lines[s..end].to_vec();
+                actual_new = out;
+            } else {
+                if starts.is_empty() {
+                    return Err(miss_error(path, &lines, &c.old));
+                }
+                if starts.len() > 1 {
+                    return Err(ambiguous_error(path, &starts, &c.old));
+                }
+                rules.push(rule);
+                start = starts[0];
+                let window = lines[start..start + old.len()].to_vec();
+                let mut an = new.clone();
+                for (oi, ni) in &c.context_pairs {
+                    if *oi < window.len() && *ni < an.len() {
+                        an[*ni] = window[*oi].clone();
+                    }
+                }
+                actual_new = an;
+            }
         }
-        let new_start = start as i64 + 1;
-        hunks.push(json!({"old_start": new_start - delta, "new_start": new_start}));
-        delta += actual_new.len() as i64 - old.len() as i64;
-        let n = actual_new.len();
-        lines.splice(start..start + old.len(), actual_new);
-        cursor = start + n;
+        let (end, n) = (start + old.len(), actual_new.len());
+        let d = n as i64 - old.len() as i64;
+        lines.splice(start..end, actual_new);
+        // Ranges below the splice move with it; an insert (an empty splice)
+        // moves only those strictly below it.
+        for w in &mut written {
+            if w.start >= end.max(start + 1) {
+                (w.start, w.end) = (shift(w.start, d), shift(w.end, d));
+            }
+        }
+        written.push(Written { start, end: start + n, delta: d });
+        // A hunk applied above the cursor moves it by its line change, so
+        // later hunks still search below the earlier ones.
+        cursor = if cursor >= end { shift(cursor, d) } else { cursor.max(start + n) };
     }
+    // Diff-view line numbers in patch order, from where each hunk's lines
+    // ended up. A hunk is above another when it starts earlier, or at the
+    // same line and came first in the patch.
+    let hunks = written
+        .iter()
+        .enumerate()
+        .map(|(i, w)| {
+            let above: i64 = written.iter().enumerate().filter(|(j, o)| o.start < w.start || (o.start == w.start && *j < i)).map(|(_, o)| o.delta).sum();
+            let new_start = w.start as i64 + 1;
+            json!({"old_start": new_start - above, "new_start": new_start})
+        })
+        .collect();
     let mut next = lines.join("\n");
     if trailing && !lines.is_empty() {
         next.push('\n');
@@ -457,7 +531,7 @@ pub fn apply_chunks(content: &str, chunks: &[Chunk], path: &str) -> Result<(Stri
     if crlf {
         next = next.replace('\n', "\r\n");
     }
-    Ok((next, hunks))
+    Ok((next, hunks, rules))
 }
 
 #[derive(Clone)]
@@ -541,11 +615,23 @@ pub const MAX_MEMORY_PAGE_BYTES: usize = 256 * 1024;
 
 /// Synchronous apply (caller holds path locks). Returns (result text, changed paths).
 pub fn apply_patch(paths: &WorkspacePaths, patch_text: &str) -> Result<(String, Vec<PathBuf>), ToolError> {
-    let patches = parse_patch(patch_text)?;
+    apply_file_patches(paths, &parse_patch(patch_text)?)
+}
+
+/// Write `content` to `path` exactly as given, with `patch`'s all-or-nothing
+/// writes: `replace` replaces the file there (keeping its mode) and fails when
+/// none is; otherwise it creates the file and fails when one is there.
+/// Caller holds the path lock.
+pub fn write_file(paths: &WorkspacePaths, path: &str, content: &str, replace: bool) -> Result<(String, Vec<PathBuf>), ToolError> {
+    apply_file_patches(paths, &[FilePatch { kind: Kind::Write, path: path.into(), move_to: None, contents: vec![], chunks: vec![], exact: content.into(), replace }])
+}
+
+fn apply_file_patches(paths: &WorkspacePaths, patches: &[FilePatch]) -> Result<(String, Vec<PathBuf>), ToolError> {
     let mut original: HashMap<PathBuf, Option<Snap>> = HashMap::new();
     let mut virt: HashMap<PathBuf, Option<VFile>> = HashMap::new();
     let mut touched: Vec<PathBuf> = vec![];
     let mut metadata: Vec<Value> = vec![];
+    let mut rules: Vec<&'static str> = vec![];
     let load =
         |p: &PathBuf, original: &mut HashMap<PathBuf, Option<Snap>>, virt: &mut HashMap<PathBuf, Option<VFile>>, touched: &mut Vec<PathBuf>| -> Result<Option<VFile>, ToolError> {
             if !virt.contains_key(p) {
@@ -556,7 +642,7 @@ pub fn apply_patch(paths: &WorkspacePaths, patch_text: &str) -> Result<(String, 
             }
             Ok(virt[p].clone())
         };
-    for fp in &patches {
+    for fp in patches {
         let resolved = paths.resolve_input(&fp.path)?;
         let target = match &fp.move_to {
             Some(m) => Some(paths.resolve_input(m)?),
@@ -569,6 +655,19 @@ pub fn apply_patch(paths: &WorkspacePaths, patch_text: &str) -> Result<(String, 
                     return Err(verr(format!("Path already exists: {}", paths.display_path(&resolved))));
                 }
                 virt.insert(resolved.clone(), Some(VFile { content: lines_to_text(&fp.contents).into_bytes(), mode: DEFAULT_FILE_MODE }));
+                metadata.push(json!({"path": fp.path, "hunks": [{"old_start": 1, "new_start": 1}]}));
+                continue;
+            }
+            Kind::Write => {
+                if current.is_some() != fp.replace {
+                    return Err(if fp.replace {
+                        verr(format!("File not found: {}{}", paths.display_path(&resolved), paths.absolute_path_hint(&fp.path)))
+                    } else {
+                        verr(format!("Path already exists: {}", paths.display_path(&resolved)))
+                    });
+                }
+                let mode = current.map_or(DEFAULT_FILE_MODE, |c| c.mode);
+                virt.insert(resolved.clone(), Some(VFile { content: fp.exact.clone().into_bytes(), mode }));
                 metadata.push(json!({"path": fp.path, "hunks": [{"old_start": 1, "new_start": 1}]}));
                 continue;
             }
@@ -585,7 +684,8 @@ pub fn apply_patch(paths: &WorkspacePaths, patch_text: &str) -> Result<(String, 
             return Err(verr(format!("File not found: {}{}", paths.display_path(&resolved), paths.absolute_path_hint(&fp.path))));
         };
         let content = String::from_utf8(cur.content.clone()).map_err(|e| verr(format!("'utf-8' codec can't decode byte: {e}")))?;
-        let (new_content, hunks) = apply_chunks(&content, &fp.chunks, &fp.path)?;
+        let (new_content, hunks, placed) = apply_chunks(&content, &fp.chunks, &fp.path)?;
+        rules.extend(placed);
         let updated = VFile { content: new_content.into_bytes(), mode: cur.mode };
         match target {
             None => {
@@ -707,14 +807,56 @@ pub fn apply_patch(paths: &WorkspacePaths, patch_text: &str) -> Result<(String, 
         }
         return Err(e);
     }
-    tracing::info!("patch_applied files={}", changed.len());
+    tracing::info!("patch_applied files={} rules={}", changed.len(), rule_counts(&rules));
     let summary = changed.iter().map(|p| paths.display_path(p)).collect::<Vec<_>>().join("\n");
     let meta = appv3_core::pyjson::dumps_compact(&json!({"files": metadata}));
     let notes: String = memory_notes.iter().map(|n| format!("\n{n}")).collect();
     Ok((format!("@@ openagentd-diff-meta {meta}\nPatch applied successfully. Updated paths:\n{summary}{notes}"), changed))
 }
 
+/// The argument of a `patch` call that stands for a whole-file write, set
+/// only by `repair_tool_call`: `{path, content}`. The `patch_text` beside it
+/// is what permission checks, cards and labels read, and is not run; the
+/// write runs only when that text is [`write_stub`] for the same path and for
+/// the file's state when it runs (a file that exists needs the delete and add,
+/// so an ask-before-delete rule has asked), so a model cannot show one file
+/// and write another, or overwrite a file under a card that says "add".
+pub const WRITE_ARGUMENT: &str = "write";
+
+/// The `patch_text` of a repaired whole-file write: an add, preceded by a
+/// delete when the file already exists (an overwrite asks like a delete).
+pub fn write_stub(path: &str, exists: bool) -> String {
+    let delete = if exists { format!("*** Delete File: {path}\n") } else { String::new() };
+    format!("*** Begin Patch\n{delete}*** Add File: {path}\n*** End Patch")
+}
+
 pub struct PatchTool;
+
+impl PatchTool {
+    async fn write(&self, ctx: &ToolContext, w: &Value, patch_text: Option<&str>) -> ToolResult {
+        let (Some(path), Some(content)) = (w.get("path").and_then(Value::as_str), w.get("content").and_then(Value::as_str)) else {
+            return Err(verr("A whole-file write needs a path and content."));
+        };
+        // The card shows the path trimmed, one line.
+        if path != path.trim() || path.contains(['\n', '\r']) {
+            return Err(verr("The write path must have no surrounding whitespace or line breaks."));
+        }
+        let resolved = ctx.paths.resolve_input(path)?;
+        let _guard = appv3_core::acquire_all_locks(std::slice::from_ref(&resolved)).await;
+        let exists = resolved.exists();
+        let text = patch_text.unwrap_or_default();
+        if text != write_stub(path, exists) {
+            if text == write_stub(path, !exists) {
+                let now = if exists { "now exists" } else { "no longer exists" };
+                return Err(verr(format!("{path} {now} since this write was approved; send the write again.")));
+            }
+            return Err(verr("The patch_text does not describe this write."));
+        }
+        let (paths, path, content) = (ctx.paths.clone(), path.to_string(), content.to_string());
+        let (out, _changed) = tokio::task::spawn_blocking(move || write_file(&paths, &path, &content, exists)).await.map_err(ToolError::exec)??;
+        Ok(ToolOutput::Text(out))
+    }
+}
 
 #[async_trait]
 impl Tool for PatchTool {
@@ -725,6 +867,10 @@ impl Tool for PatchTool {
         crate::ToolEffect::Edits
     }
     async fn run(&self, ctx: &ToolContext, args: Value) -> ToolResult {
+        // A `write {path, content}` call repaired to run here (`repair_tool_call`).
+        if let Some(w) = args.get(WRITE_ARGUMENT) {
+            return self.write(ctx, w, args.get("patch_text").and_then(Value::as_str)).await;
+        }
         let mut a = Args::new("patch", &args);
         let text = match a.raw(&["patch_text", "patch", "text", "content", "diff"]) {
             None => {

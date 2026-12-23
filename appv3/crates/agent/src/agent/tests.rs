@@ -3,6 +3,9 @@ use appv3_providers::{ChunkStream, Kwargs, ProviderResult, ToolSpec};
 use std::path::Path;
 use std::sync::Mutex;
 
+mod media;
+mod replies;
+
 #[test]
 fn merged_question_calls_keep_non_ascii_text_verbatim() {
     let mut primary = ToolCall::new("a", "ask_human", r#"{"questions":[{"question":"Chọn màu?"}]}"#);
@@ -95,6 +98,7 @@ async fn stop_during_a_model_call_is_not_an_empty_response() {
     let root = tempfile::tempdir().unwrap();
     let opts = RunOptions {
         session_id: None,
+        run_id: None,
         mode: Default::default(),
         metadata: Map::new(),
         hooks: vec![],
@@ -106,6 +110,7 @@ async fn stop_during_a_model_call_is_not_an_empty_response() {
         model_id: None,
         paths: Arc::new(WorkspacePaths::new(root.path(), None)),
         workspace: None,
+        one_shot: None,
     };
 
     agent.run(vec![ChatMessage::user("hi")], opts).await.unwrap();
@@ -134,6 +139,7 @@ async fn stop_keeps_the_thinking_streamed_so_far() {
 fn run_opts(root: &Path, interrupt: Option<Event>) -> RunOptions<'_> {
     RunOptions {
         session_id: None,
+        run_id: None,
         mode: Default::default(),
         metadata: Map::new(),
         hooks: vec![],
@@ -145,6 +151,7 @@ fn run_opts(root: &Path, interrupt: Option<Event>) -> RunOptions<'_> {
         model_id: None,
         paths: Arc::new(WorkspacePaths::new(root, None)),
         workspace: None,
+        one_shot: None,
     }
 }
 
@@ -207,161 +214,6 @@ fn bad_json_tool_call() -> appv3_providers::mock::MockTurn {
     ])
 }
 
-/// Reasoning is not an answer. A model that stops after only thinking, after
-/// a tool result, used to end the turn with nothing visible to the user.
-#[tokio::test(start_paused = true)]
-async fn reasoning_only_answer_after_a_tool_retries_instead_of_ending() {
-    use appv3_providers::mock::MockProvider;
-    let provider = Arc::new(MockProvider::new(vec![MockProvider::tool_call("c1", "missing_tool", "{}"), reasoning_only_stop(), MockProvider::text("Recovered.")]));
-    let agent = Agent::new(provider.clone(), "code", "You help.", vec![], Some("mock:mock".into()));
-    let root = tempfile::tempdir().unwrap();
-
-    let out = agent.run(vec![ChatMessage::user("check CI")], run_opts(root.path(), None)).await.unwrap();
-
-    assert_eq!(provider.calls.lock().unwrap().len(), 3, "the reasoning-only answer is retried");
-    assert!(matches!(out.messages.last(), Some(ChatMessage::Assistant(a)) if a.content.as_deref() == Some("Recovered.")), "{:?}", out.messages.last());
-}
-
-/// A thinking model that spends its whole output limit on reasoning, right
-/// after a tool result, was resent the same request with no note.
-#[tokio::test(start_paused = true)]
-async fn reasoning_cut_off_at_the_output_limit_continues_with_a_note() {
-    use appv3_providers::mock::MockProvider;
-    let provider = Arc::new(MockProvider::new(vec![MockProvider::tool_call("c1", "missing_tool", "{}"), reasoning_only("length"), MockProvider::text("Continued.")]));
-    let agent = Agent::new(provider.clone(), "code", "You help.", vec![], Some("mock:mock".into()));
-    let root = tempfile::tempdir().unwrap();
-
-    let out = agent.run(vec![ChatMessage::user("check CI")], run_opts(root.path(), None)).await.unwrap();
-
-    let calls = provider.calls.lock().unwrap();
-    assert_eq!(calls.len(), 3);
-    let sent = &calls[2].0;
-    assert!(matches!(sent.last(), Some(ChatMessage::User { content: Some(c), .. }) if c == TRUNCATED_REPLY_NOTICE), "{:?}", sent.last());
-    let kept = out.messages.iter().any(|m| matches!(m, ChatMessage::Assistant(a) if a.reasoning_content.as_deref() == Some("Thinking it through, but not answering.")));
-    assert!(kept, "the cut-off reasoning stays in the transcript: {:?}", out.messages);
-    assert!(matches!(out.messages.last(), Some(ChatMessage::Assistant(a)) if a.content.as_deref() == Some("Continued.")), "{:?}", out.messages.last());
-}
-
-/// A model that always hits the output limit ends with an error instead of
-/// looping until the iteration limit.
-#[tokio::test(start_paused = true)]
-async fn replies_cut_off_four_times_in_a_row_end_the_turn_with_an_error() {
-    use appv3_providers::mock::MockProvider;
-    let provider = Arc::new(MockProvider::new((0..4).map(|_| reasoning_only("length")).collect()));
-    let agent = Agent::new(provider.clone(), "code", "You help.", vec![], Some("mock:mock".into()));
-    let root = tempfile::tempdir().unwrap();
-
-    let err = agent.run(vec![ChatMessage::user("prove it")], run_opts(root.path(), None)).await.unwrap_err();
-
-    assert_eq!(provider.calls.lock().unwrap().len(), 4);
-    assert!(err.to_string().contains("output token limit 4 times in a row"), "{err}");
-}
-
-/// After one of the loop's own notes, a reply that is only thinking used to
-/// end the turn: the retry only followed tool results.
-#[tokio::test(start_paused = true)]
-async fn reasoning_only_answer_after_a_hidden_note_retries_instead_of_ending() {
-    use appv3_providers::mock::MockProvider;
-    let provider = Arc::new(MockProvider::new(vec![reasoning_only("length"), reasoning_only_stop(), MockProvider::text("Done.")]));
-    let agent = Agent::new(provider.clone(), "code", "You help.", vec![], Some("mock:mock".into()));
-    let root = tempfile::tempdir().unwrap();
-
-    let out = agent.run(vec![ChatMessage::user("prove it")], run_opts(root.path(), None)).await.unwrap();
-
-    assert_eq!(provider.calls.lock().unwrap().len(), 3, "the thinking-only reply after the note is retried");
-    assert!(matches!(out.messages.last(), Some(ChatMessage::Assistant(a)) if a.content.as_deref() == Some("Done.")), "{:?}", out.messages.last());
-}
-
-/// Bad JSON arguments are dropped while streaming, which used to leave the
-/// turn with no tool to run and no message: it ended on `done`.
-#[tokio::test(start_paused = true)]
-async fn a_dropped_bad_json_tool_call_gets_a_hidden_notice_and_continues() {
-    use appv3_providers::mock::MockProvider;
-    let provider = Arc::new(MockProvider::new(vec![bad_json_tool_call(), MockProvider::text("Retried with valid JSON.")]));
-    let agent = Agent::new(provider.clone(), "code", "You help.", vec![], Some("mock:mock".into()));
-    let root = tempfile::tempdir().unwrap();
-
-    let out = agent.run(vec![ChatMessage::user("edit a file")], run_opts(root.path(), None)).await.unwrap();
-
-    assert_eq!(provider.calls.lock().unwrap().len(), 2, "the dropped call is followed by another model call");
-    let notices: Vec<&str> = out
-        .messages
-        .iter()
-        .filter_map(|m| match m {
-            ChatMessage::User { content: Some(content), meta, .. } if meta.extra.as_ref().and_then(|e| e.get("hidden_from_user")).and_then(Value::as_bool) == Some(true) => {
-                Some(content.as_str())
-            }
-            _ => None,
-        })
-        .collect();
-    assert_eq!(notices.len(), 1, "{:?}", out.messages);
-    assert!(notices[0].contains("valid JSON"), "{}", notices[0]);
-    assert!(matches!(out.messages.last(), Some(ChatMessage::Assistant(a)) if a.content.as_deref() == Some("Retried with valid JSON.")), "{:?}", out.messages.last());
-}
-
-/// A model that keeps sending broken calls stops after 3 notices instead of
-/// looping until the iteration limit.
-#[tokio::test(start_paused = true)]
-async fn dropped_tool_calls_stop_after_three_retries() {
-    use appv3_providers::mock::MockProvider;
-    let provider = Arc::new(MockProvider::new((0..4).map(|_| bad_json_tool_call()).collect()));
-    let agent = Agent::new(provider.clone(), "code", "You help.", vec![], Some("mock:mock".into()));
-    let root = tempfile::tempdir().unwrap();
-
-    let err = agent.run(vec![ChatMessage::user("edit a file")], run_opts(root.path(), None)).await.unwrap_err();
-
-    assert_eq!(provider.calls.lock().unwrap().len(), 4);
-    assert!(err.to_string().contains("incomplete tool call 4 times in a row"), "{err}");
-}
-
-/// After a tool result the model kept answering empty; the turn used to
-/// end with nothing shown and no error.
-#[tokio::test(start_paused = true)]
-async fn empty_answers_after_a_tool_end_the_turn_with_an_error() {
-    use appv3_providers::mock::MockProvider;
-    let provider = Arc::new(MockProvider::new(vec![MockProvider::tool_call("c1", "missing_tool", "{}"), empty_stop(), empty_stop(), empty_stop(), empty_stop()]));
-    let agent = Agent::new(provider.clone(), "code", "You help.", vec![], Some("mock:mock".into()));
-    let root = tempfile::tempdir().unwrap();
-
-    let err = agent.run(vec![ChatMessage::user("check CI")], run_opts(root.path(), None)).await.unwrap_err();
-
-    assert!(err.to_string().contains("empty response 4 times"), "{err}");
-    assert_eq!(provider.calls.lock().unwrap().len(), 5);
-}
-
-#[tokio::test(start_paused = true)]
-async fn empty_answer_retries_back_off() {
-    use appv3_providers::mock::MockProvider;
-    let provider = Arc::new(MockProvider::new(vec![MockProvider::tool_call("c1", "missing_tool", "{}"), empty_stop(), empty_stop(), MockProvider::text("CI is green.")]));
-    let agent = Agent::new(provider.clone(), "code", "You help.", vec![], Some("mock:mock".into()));
-    let root = tempfile::tempdir().unwrap();
-    let start = tokio::time::Instant::now();
-
-    agent.run(vec![ChatMessage::user("check CI")], run_opts(root.path(), None)).await.unwrap();
-
-    // Two retries: 0.5 s, then 1 s.
-    assert!(start.elapsed() >= Duration::from_millis(1500), "{:?}", start.elapsed());
-    assert_eq!(provider.calls.lock().unwrap().len(), 4);
-}
-
-#[tokio::test(start_paused = true)]
-async fn stop_during_an_empty_answer_backoff_ends_the_turn() {
-    use appv3_providers::mock::MockProvider;
-    let provider = Arc::new(MockProvider::new(vec![MockProvider::tool_call("c1", "missing_tool", "{}"), empty_stop(), MockProvider::text("late")]));
-    let agent = Agent::new(provider.clone(), "code", "You help.", vec![], Some("mock:mock".into()));
-    let root = tempfile::tempdir().unwrap();
-    let stop = Event::new();
-    let s = stop.clone();
-    tokio::spawn(async move {
-        tokio::time::sleep(Duration::from_millis(100)).await;
-        s.set();
-    });
-
-    agent.run(vec![ChatMessage::user("check CI")], run_opts(root.path(), Some(stop))).await.unwrap();
-
-    assert_eq!(provider.calls.lock().unwrap().len(), 2);
-}
-
 /// A stand-in for a real tool: answers with its own name and arguments,
 /// under the real tool's schema (its name picks the contract definition).
 struct Echo(&'static str);
@@ -400,6 +252,35 @@ async fn an_aliased_call_runs_the_tool_it_means() {
     assert_eq!(names, ["shell"]);
     assert_eq!(results.len(), 1);
     assert!(results[0].starts_with("ran shell with"), "{results:?}");
+}
+
+/// A model with no `write` tool calls one anyway: the call runs as a
+/// `patch` that writes the file, over an existing one too.
+#[tokio::test]
+async fn a_write_call_writes_the_file_through_patch() {
+    let root = tempfile::tempdir().unwrap();
+    std::fs::write(root.path().join("old.txt"), "before\n").unwrap();
+    let tools: Vec<appv3_tools::ToolRef> = vec![Arc::new(appv3_tools::patch::PatchTool)];
+    let (new, old) = (r#"{"path": "new.txt", "content": "hello\n"}"#, r#"{"path": "old.txt", "content": "after\n"}"#);
+
+    let out = run_step(tools, &[("c1", "write", new), ("c2", "write", old)], root.path(), None).await;
+
+    assert_eq!(std::fs::read_to_string(root.path().join("new.txt")).unwrap(), "hello\n", "{:?}", tool_results(&out.messages));
+    assert_eq!(std::fs::read_to_string(root.path().join("old.txt")).unwrap(), "after\n", "{:?}", tool_results(&out.messages));
+    let names: Vec<_> =
+        out.messages.iter().filter_map(|m| if let ChatMessage::Assistant(a) = m { a.tool_calls.clone() } else { None }).flatten().map(|tc| tc.function.name).collect();
+    assert_eq!(names, ["patch", "patch"], "history names the tool that ran");
+}
+
+/// `web=query` is the tool's name and a parameter run together.
+#[tokio::test]
+async fn a_name_joined_to_a_parameter_runs_the_tool() {
+    let root = tempfile::tempdir().unwrap();
+
+    let out = run_step(vec![Arc::new(Echo("web"))], &[("c1", "web=query", r#"{"query": "rust"}"#)], root.path(), None).await;
+
+    let results = tool_results(&out.messages);
+    assert!(results[0].starts_with("ran web with"), "{results:?}");
 }
 
 /// The results of a step's calls, in the order the model wrote them.
@@ -663,4 +544,171 @@ async fn a_request_refused_with_and_without_images_keeps_the_model_able_to_see()
     assert!(matches!(err, AgentError::Request { status: Some(400), .. }), "{err:?}");
     assert_eq!(provider.calls.lock().unwrap().len(), 2);
     assert!(appv3_providers::registry::may_take_images(Some(model)));
+}
+
+/// Run options for the lead of a one-shot run with these options.
+fn lead_opts(root: &Path, time_limit: Option<u64>, final_check: bool) -> RunOptions<'_> {
+    let mut opts = run_opts(root, None);
+    opts.one_shot = limits::OneShotLimits::new(time_limit.map(Duration::from_secs), final_check);
+    opts
+}
+
+/// A tool that takes `0` seconds of (paused) time.
+struct Slow(u64);
+
+#[async_trait::async_trait]
+impl appv3_tools::Tool for Slow {
+    fn name(&self) -> &str {
+        "shell"
+    }
+    async fn run(&self, _: &appv3_tools::ToolContext, _: Value) -> appv3_tools::ToolResult {
+        tokio::time::sleep(Duration::from_secs(self.0)).await;
+        Ok(appv3_tools::ToolOutput::text("ok"))
+    }
+}
+
+/// The hidden notes a request ends with, newest last.
+fn hidden_notes_sent(provider: &appv3_providers::mock::MockProvider, call: usize) -> Vec<String> {
+    let calls = provider.calls.lock().unwrap();
+    calls[call]
+        .0
+        .iter()
+        .filter_map(|m| match m {
+            ChatMessage::User { content: Some(c), meta, .. } if meta.extra.as_ref().is_some_and(|e| e.contains_key("hidden_from_user")) => Some(c.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
+/// With a time limit the model is told how much is left at 50%, 75% and 90%
+/// of it, before the call that follows; a jump past two marks sends the
+/// later one only.
+#[tokio::test(start_paused = true)]
+async fn a_time_limit_adds_remaining_time_notes_before_model_calls() {
+    use appv3_providers::mock::MockProvider;
+    let calls = [("c1", "shell", "{}")];
+    let provider =
+        Arc::new(MockProvider::new(vec![MockProvider::tool_calls(&calls), MockProvider::tool_calls(&calls), MockProvider::tool_calls(&calls), MockProvider::text("Done.")]));
+    let agent = Agent::new(provider.clone(), "code", "You help.", vec![Arc::new(Slow(660))], Some("mock:mock".into()));
+    let root = tempfile::tempdir().unwrap();
+
+    agent.run(vec![ChatMessage::user("build it")], lead_opts(root.path(), Some(1200), false)).await.unwrap();
+
+    assert!(hidden_notes_sent(&provider, 0).is_empty());
+    // 660 s of 1200 s: past 50%.
+    let second = hidden_notes_sent(&provider, 1);
+    assert_eq!(second.len(), 1, "{second:?}");
+    assert!(second[0].contains("55%") && second[0].contains("9 minutes left of 20 minutes"), "{}", second[0]);
+    assert!(second[0].contains("every required output exists"), "{}", second[0]);
+    // 1320 s: past the limit; the last mark, once.
+    let third = hidden_notes_sent(&provider, 2);
+    assert_eq!(third.len(), 2, "{third:?}");
+    assert!(third[1].contains("over the time limit of 20 minutes") && !third[1].contains("minutes left"), "{}", third[1]);
+    assert_eq!(hidden_notes_sent(&provider, 3).len(), 2, "a mark is not sent twice");
+}
+
+/// A run with no time limit gets no notes.
+#[tokio::test(start_paused = true)]
+async fn no_time_limit_no_remaining_time_notes() {
+    use appv3_providers::mock::MockProvider;
+    let calls = [("c1", "shell", "{}")];
+    let provider = Arc::new(MockProvider::new(vec![MockProvider::tool_calls(&calls), MockProvider::text("Done.")]));
+    let agent = Agent::new(provider.clone(), "code", "You help.", vec![Arc::new(Slow(100_000))], Some("mock:mock".into()));
+    let root = tempfile::tempdir().unwrap();
+
+    agent.run(vec![ChatMessage::user("build it")], lead_opts(root.path(), None, false)).await.unwrap();
+
+    assert!(hidden_notes_sent(&provider, 1).is_empty());
+}
+
+/// The first text answer of a run with a final check is followed by one
+/// note; the next text-only reply ends the run.
+#[tokio::test(start_paused = true)]
+async fn the_first_text_answer_gets_a_final_check_once() {
+    use appv3_providers::mock::MockProvider;
+    let provider = Arc::new(MockProvider::new(vec![MockProvider::text("Done."), MockProvider::text("Checked, done."), MockProvider::text("never asked")]));
+    let agent = Agent::new(provider.clone(), "code", "You help.", vec![], Some("mock:mock".into()));
+    let root = tempfile::tempdir().unwrap();
+
+    let out = agent.run(vec![ChatMessage::user("build it")], lead_opts(root.path(), None, true)).await.unwrap();
+
+    assert_eq!(provider.calls.lock().unwrap().len(), 2);
+    let notes = hidden_notes_sent(&provider, 1);
+    assert_eq!(notes.len(), 1, "{notes:?}");
+    assert!(notes[0].contains("how the tests will run them") && notes[0].contains("services left running"), "{}", notes[0]);
+    assert!(matches!(out.messages.last(), Some(ChatMessage::Assistant(a)) if a.content.as_deref() == Some("Checked, done.")), "{:?}", out.messages.last());
+}
+
+/// The notes a run was given stay in a log the caller can read, so a harness
+/// can show why the agent acted (the notes are hidden from the user).
+#[tokio::test(start_paused = true)]
+async fn the_notes_a_run_was_given_are_logged() {
+    use appv3_providers::mock::MockProvider;
+    let calls = [("c1", "shell", "{}")];
+    let provider = Arc::new(MockProvider::new(vec![MockProvider::tool_calls(&calls), MockProvider::text("Done."), MockProvider::text("Checked.")]));
+    let agent = Agent::new(provider.clone(), "code", "You help.", vec![Arc::new(Slow(660))], Some("mock:mock".into()));
+    let root = tempfile::tempdir().unwrap();
+    let opts = lead_opts(root.path(), Some(1200), true);
+    let limits = opts.one_shot.clone().unwrap();
+
+    agent.run(vec![ChatMessage::user("build it")], opts).await.unwrap();
+
+    let notes = limits.take_notes();
+    let kinds: Vec<_> = notes.iter().map(|n| n.kind).collect();
+    assert_eq!(kinds, ["time_left", "final_check"]);
+    assert!(notes[0].text.contains("9 minutes left of 20 minutes"), "{}", notes[0].text);
+    assert!(notes[1].text.contains("services left running"), "{}", notes[1].text);
+    assert!(limits.take_notes().is_empty(), "taken once");
+}
+
+/// A reply that calls a tool is not an answer: the check waits for the first
+/// text-only one.
+#[tokio::test(start_paused = true)]
+async fn the_final_check_waits_for_a_reply_with_no_tool_call() {
+    use appv3_providers::mock::MockProvider;
+    let calls = [("c1", "shell", "{}")];
+    let provider = Arc::new(MockProvider::new(vec![MockProvider::tool_calls(&calls), MockProvider::text("Done."), MockProvider::text("Checked.")]));
+    let agent = Agent::new(provider.clone(), "code", "You help.", vec![Arc::new(Slow(1))], Some("mock:mock".into()));
+    let root = tempfile::tempdir().unwrap();
+
+    agent.run(vec![ChatMessage::user("build it")], lead_opts(root.path(), None, true)).await.unwrap();
+
+    assert!(hidden_notes_sent(&provider, 1).is_empty());
+    assert_eq!(hidden_notes_sent(&provider, 2).len(), 1);
+}
+
+/// Off unless asked for.
+#[tokio::test(start_paused = true)]
+async fn no_final_check_by_default() {
+    use appv3_providers::mock::MockProvider;
+    let provider = Arc::new(MockProvider::new(vec![MockProvider::text("Done.")]));
+    let agent = Agent::new(provider.clone(), "code", "You help.", vec![], Some("mock:mock".into()));
+    let root = tempfile::tempdir().unwrap();
+
+    agent.run(vec![ChatMessage::user("build it")], lead_opts(root.path(), None, false)).await.unwrap();
+
+    assert_eq!(provider.calls.lock().unwrap().len(), 1);
+}
+
+/// The options belong to one run: another run in the same process, with
+/// none or with its own, neither gets this one's notes nor uses them up.
+#[tokio::test(start_paused = true)]
+async fn runs_in_one_process_keep_their_own_final_check() {
+    use appv3_providers::mock::MockProvider;
+    let root = tempfile::tempdir().unwrap();
+    let run = |final_check: bool| {
+        let provider = Arc::new(MockProvider::new(vec![MockProvider::text("Done."), MockProvider::text("Checked.")]));
+        let agent = Agent::new(provider.clone(), "code", "You help.", vec![], Some("mock:mock".into()));
+        let opts = lead_opts(root.path(), None, final_check);
+        async move {
+            agent.run(vec![ChatMessage::user("build it")], opts).await.unwrap();
+            provider
+        }
+    };
+
+    let (checked, plain, also_checked) = tokio::join!(run(true), run(false), run(true));
+
+    assert_eq!(checked.calls.lock().unwrap().len(), 2);
+    assert_eq!(plain.calls.lock().unwrap().len(), 1);
+    assert_eq!(also_checked.calls.lock().unwrap().len(), 2);
 }

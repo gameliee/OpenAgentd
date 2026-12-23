@@ -56,7 +56,9 @@ export function DockPreviewPages({
   tabs,
   activeTabId,
   onPreviewId: handlePreviewId,
+  onPageTitle,
   onSendComments: onSendPreviewComments,
+  onSendText,
   onOpenTarget: openPreviewTarget,
   onRequestClose: closeTab,
 }: {
@@ -66,7 +68,10 @@ export function DockPreviewPages({
   tabs: readonly DockTab[]
   activeTabId: string
   onPreviewId: (tabId: string, previewId: string) => void
+  /** The page named itself: the tab shows its title. */
+  onPageTitle: (tabId: string, title: string, path: string) => void
   onSendComments?: (feedback: DesignFeedback) => void
+  onSendText?: (text: string) => void
   onOpenTarget: (target: PreviewTarget) => void
   onRequestClose: (tabId: string) => void
 }) {
@@ -92,7 +97,9 @@ export function DockPreviewPages({
                 target={tab.target}
                 navKey={tab.navKey}
                 onPreviewId={handlePreviewId}
+                onPageTitle={onPageTitle}
                 onSendComments={onSendPreviewComments}
+                onSendText={onSendText}
                 onOpenTarget={openPreviewTarget}
                 active={open && showing}
                 onRequestClose={closeTab}

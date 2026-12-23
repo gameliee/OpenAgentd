@@ -43,6 +43,8 @@ export interface MessageResponse {
   result_bytes?: number
   /** What a ``script`` call's closed row says, when ``result_omitted``. */
   script_run?: ScriptRunSummary
+  /** A failed ``shell`` call's exit code, when ``result_omitted``. */
+  exit_code?: number
 }
 
 /** A finished ``script`` call in short: what its row shows before its result is fetched. */
@@ -97,6 +99,12 @@ export interface SessionResponse {
    * model switches. Read it through ``sessionActivityTime``.
    */
   last_message_at?: string | null
+  /**
+   * The active list only: when the person wrote what this session works on
+   * (an agent's: the message its lead held when it sent the task). The
+   * Dashboard's clock.
+   */
+  prompted_at?: string | null
   scheduled_task_name?: string | null
   mode?: string
   workspace?: string | null
@@ -111,6 +119,12 @@ export interface SessionResponse {
    * without any): how many, and whether one works or waits on the user.
    */
   agents?: { count: number; running?: boolean; needs_you?: boolean }
+  /**
+   * On a list that folds automation runs (``fold_runs``), the row that
+   * stands for an automation's runs (its newest run): the automation's
+   * name, how many runs it has, and whether one works or waits on the user.
+   */
+  automation?: { name: string; runs: number; running?: boolean; needs_you?: boolean }
   /**
    * What the session is doing (see ``SessionActivity``). Read it through
    * ``sessionActivity``, which falls back to the flags on older servers.
@@ -225,6 +239,12 @@ export interface SessionHistoryResponse {
    */
   pending_question?: PendingQuestionResponse | null
   /**
+   * A tool call waits for the user's approval right now. Every page carries
+   * it, a delta (`?since=`) included; absence means an older server, which
+   * reads as none open.
+   */
+  approval_open?: boolean
+  /**
    * First page only: the latest prompt the user wrote, set when the run since
    * it is longer than the page, so the page starts after it.
    */
@@ -264,6 +284,12 @@ export interface ContentBlock {
   toolResultBytes?: number
   /** With ``toolResultBytes``, on a ``script`` call: what its closed row says. */
   toolScriptRun?: ScriptRunSummary
+  /**
+   * With ``toolResultBytes``, on a failed ``shell`` call: the exit code the
+   * server sent with the call, so the collapsed row says it before the
+   * output is fetched.
+   */
+  toolExitCode?: number
   durationMs?: number         // client-side elapsed since first chunk (what the live timer shows, frozen on completion)
   serverDurationMs?: number   // server-measured execution time from tool_end duration_ms
   startedAt?: number          // client timestamp when block was first created (for live elapsed display)
@@ -283,6 +309,8 @@ export interface ContentBlock {
    * compared (a chat workspace, no git); the footer then reads patch calls.
    */
   turnChangedFiles?: TurnChangedFile[]
+  /** The turn was stopped before it finished (``extra.interrupted`` on its last reply). */
+  turnInterrupted?: boolean
   /** Variant-specific metadata. ``user`` inbox blocks carry ``from_agent``;
    *  ``compaction`` blocks carry ``state: 'compacting' | 'compacted'`` and
    *  optional ``error: true``. Keeping this generic avoids one typed field
