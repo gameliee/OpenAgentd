@@ -818,6 +818,17 @@ export default async function vimMode({ page, expect, step, open, phone, sandbox
     await expect(fileScroller).toBeFocused()
     await expect(input).toHaveValue("")
     await shot("file-find-closed")
+    // A maximized canvas gives Esc to its open find bar first, then restores.
+    await canvas.getByRole("button", { name: /^Maximize canvas/ }).click()
+    await fileScroller.focus()
+    await page.keyboard.press("/")
+    await box.fill("vimLong")
+    await page.keyboard.press("Enter")
+    await page.keyboard.press("Escape")
+    await expect(find).toHaveCount(0)
+    await expect(page.locator("[data-dock-maximized]")).toHaveCount(1)
+    await page.keyboard.press("Escape")
+    await expect(page.locator("[data-dock-maximized]")).toHaveCount(0)
   })
 
   await step("the canvas tab strip takes h and l as previous and next tab, moving focus", async () => {

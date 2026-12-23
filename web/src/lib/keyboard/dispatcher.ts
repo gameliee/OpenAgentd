@@ -59,6 +59,8 @@ export interface BareKeyGate {
   abandonPrefix: (event: KeyboardEvent) => void
   /** Consume a bare printable key outside a text field; true when the gate took it. */
   bareKey: (event: KeyboardEvent) => boolean
+  /** Escape no layer took, before region and app keys: true when the gate consumed it. */
+  areaEscape?: (event: KeyboardEvent) => boolean
   /** Escape no tile, layer, region or shortcut took: true when the gate consumed it. */
   unusedEscape?: (event: KeyboardEvent) => boolean
 }
@@ -193,6 +195,13 @@ function dispatchKey(event: KeyboardEvent): void {
   if (top && event.key === 'Escape') {
     event.preventDefault()
     top.close()
+    return
+  }
+
+  // An open find bar outranks the stop key: the Escape meant to close it must
+  // not start stopping the run.
+  if (!editable && gate?.areaEscape?.(event)) {
+    event.preventDefault()
     return
   }
 

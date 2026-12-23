@@ -42,6 +42,7 @@ import {
 import { focusQuietly } from '@/lib/focus/quiet'
 import { usePlatform } from '@/hooks/use-platform'
 import { useShortcutLabel } from '@/lib/keyboard/hooks'
+import { bareKeyGate } from '@/lib/keyboard/dispatcher'
 import { stageCanvasGapClass, stagePanelClass } from '@/components/stage/StageLayout'
 import { useGitPanelStore } from '@/stores/useGitPanelStore'
 import { useLayoutStore } from '@/stores/useLayoutStore'
@@ -604,9 +605,10 @@ export function WorkspacePanel({
         inert={parked}
         className={cn('relative flex h-full min-h-0 w-full flex-col', !mobile && stagePanelClass, !mobile && captionInset && '[&_[data-dock-strip]]:pr-34.5')}
         onKeyDown={(event) => {
-          // Escape gives the chat back from a maximized panel, unless a shell
-          // or a field inside it wants the key.
+          // Escape gives the chat back from a maximized panel, unless a shell,
+          // a field or, in Vim mode, an open find bar inside it wants the key.
           if (event.key !== 'Escape' || event.defaultPrevented || maximizeState !== true) return
+          if (bareKeyGate && event.currentTarget.querySelector('[data-find-bar]')) return
           if ((event.target as Element).closest('.xterm, input, textarea, [contenteditable="true"]')) return
           event.preventDefault()
           useLayoutStore.getState().setDockMaximized(false)

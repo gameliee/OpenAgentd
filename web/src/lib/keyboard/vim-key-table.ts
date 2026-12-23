@@ -29,7 +29,6 @@ import { useUIStore } from '@/stores/useUIStore'
 import type { KeyChord } from './chord'
 import { isFrameForwardedKey, isVimModeAvailable } from './frames'
 import { closeVimFind, openVimFind, stepVimFind } from './vim-find'
-import { isEditableTarget } from './is-editable-target'
 import { showVimWriteHint, hideVimWriteHint } from './vim-hint'
 import { vimCanvasTabActions } from './vim-canvas-tabs'
 import { focusComposer, leaveComposer, moveToArea, pressIntoArea, type VimMotionKey } from './vim-motion'
@@ -283,6 +282,10 @@ export function vimKeyLabel(key: string): string {
  * prefix's second key. A bare printable key outside text fields then runs
  * its table entry or shows the quiet write hint.
  */
+function isBareEscape(event: KeyboardEvent): boolean {
+  return event.key === 'Escape' && !event.altKey && !event.ctrlKey && !event.metaKey && !event.shiftKey
+}
+
 export const vimKeyGate = {
   /** Returns true when the key was consumed as a prefix (Esc, Backspace, repeat, a group level or a full pair). */
   prefixKey(event: KeyboardEvent): boolean {
@@ -367,15 +370,15 @@ export const vimKeyGate = {
     return true
   },
 
-  /**
-   * Escape no tile, layer, region or shortcut took: it closes the find bar of
-   * the area in front, else Infinitary's last unused Escape leaves the composer.
-   */
+  /** Escape outside a text field closes the find bar of the area in front. */
+  areaEscape(event: KeyboardEvent): boolean {
+    return isBareEscape(event) && closeVimFind()
+  },
+
+  /** Escape no tile, layer, region or shortcut took: Infinitary's last unused Escape leaves the composer. */
   unusedEscape(event: KeyboardEvent): boolean {
-    if (event.key !== 'Escape' || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return false
     const target = event.target
-    if (!(target instanceof Element)) return false
-    if (target.closest('[data-focus-region="composer"]') === null) return !isEditableTarget(target, false) && closeVimFind()
+    if (!isBareEscape(event) || !(target instanceof Element) || target.closest('[data-focus-region="composer"]') === null) return false
     return leaveComposer()
   },
 }
