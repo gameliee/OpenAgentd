@@ -3,7 +3,7 @@
  * Escape: one test per key against the real find bars, the real composer,
  * the real overlay store and the real keyboard layers.
  *
- * Source: the task goal — / opens find in the area in front, n and N step
+ * / opens find in the area in front, n and N step
  * its matches, i and gi put the cursor in the composer, : opens the command
  * palette, ? opens the keyboard shortcuts sheet, r reloads the preview page,
  * R does what the palette's Reload window does, and Esc moves focus out of

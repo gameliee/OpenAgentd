@@ -7,8 +7,9 @@
  * A second key either completes an entry from the key table (``complete``),
  * opens another group level (``open``), goes back one level (``back``), or
  * ends the wait (``end``) and acts as itself. Backspace at the top level goes
- * up to idle. There is no timer: the wait lasts until a key or focus leaving
- * the app ends it. A held first key repeats without leaving the wait.
+ * up to idle. There is no timer: the wait lasts until a key, a pointer press,
+ * focus entering a text field or the window losing focus ends it. A held
+ * first key repeats without leaving the wait.
  *
  * The state is held in ``lib/keyboard/vim-prefix.ts`` and changed only
  * there, through ``vimPrefixMachine.transition``.

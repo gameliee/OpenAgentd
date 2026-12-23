@@ -5,10 +5,9 @@
  * direction and wrap-around through the real focus regions, the same target
  * F6 reaches, the prefix as a no-op in text fields, the next-keys box mark
  * while w waits (no timer, Esc ends it, an unmatched key drops the prefix and
- * acts as itself), and the same bare keys on every OS. Source for the message
- * box and clicked-chat cases: the task goal — area keys reaching the message
- * box do not start typing until i or a click, and after a mouse click on the
- * chat w l and w h move from the chat area.
+ * acts as itself), and the same bare keys on every OS. Area keys reaching
+ * the message box do not start typing until i or a click, and after a mouse
+ * click on the chat w l and w h move from the chat area.
  */
 import '@testing-library/jest-dom'
 import { afterEach, beforeEach, describe, expect, it, mock } from 'bun:test'

@@ -27,7 +27,7 @@ export default async function vimMode({ page, expect, step, open, phone, sandbox
   const hint = page.getByText("Press i to write")
   const nextKeys = page.getByRole("status", { name: "Next keys" })
   const boxRows = () => nextKeys.locator("[data-vim-next-key]").evaluateAll((els) => els.map((el) => el.getAttribute("data-vim-next-key")))
-  // The request: the box sits at the lower right and never over the message box.
+  // The box sits at the lower right and never over the message box.
   const expectLowerRight = async (card) => {
     const box = await card.boundingBox()
     const message = await page.locator("[data-composer-surface]").boundingBox()
@@ -856,6 +856,25 @@ export default async function vimMode({ page, expect, step, open, phone, sandbox
     await expect(page.locator("[data-dock-maximized]")).toHaveCount(1)
     await page.keyboard.press("Escape")
     await expect(page.locator("[data-dock-maximized]")).toHaveCount(0)
+  })
+
+  await step("beside the Dashboard, Esc closes the file's find bar and keeps the canvas", async () => {
+    await page.keyboard.press("Control+e")
+    await expect(page).toHaveURL(/\/dashboard$/)
+    const canvas = page.getByRole("complementary", { name: "Canvas" })
+    const fileScroller = canvas.locator('[data-scroll-capture="true"]').first()
+    const find = page.getByRole("search", { name: "Find in file" })
+    const box = find.getByRole("searchbox", { name: "Find in file" })
+    await fileScroller.focus()
+    await page.keyboard.press("/")
+    await box.fill("vimLong")
+    await page.keyboard.press("Enter")
+    await page.keyboard.press("Escape")
+    await expect(find).toHaveCount(0)
+    await expect(fileScroller).toBeVisible()
+    await shot("dashboard-find-closed")
+    await page.keyboard.press("Control+e")
+    await expect(page).not.toHaveURL(/\/dashboard$/)
   })
 
   await step("the canvas tab strip takes h and l as previous and next tab, moving focus", async () => {

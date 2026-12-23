@@ -3,7 +3,7 @@
  * sidebar, the transcript, the canvas (tab strip, file viewer, diff viewer)
  * and the preview page.
  *
- * Source: the task goal — a generated test expands VIM_KEY_TABLE against all
+ * A generated test expands VIM_KEY_TABLE against all
  * six areas and fails when a key has no defined result in an area, when a
  * key's result differs from the declared matrix, or when any printable key
  * types outside a text field. Each cell drives the real dispatcher, the real

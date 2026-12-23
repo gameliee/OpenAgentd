@@ -56,7 +56,7 @@ ignored there.
   opens the keyboard shortcuts sheet through the same overlay state actions
   as their chords; the sheet's Vim keybindings group lists every table entry,
   including the new keys.
-- **Leaving the composer with Esc:** Infinitary's last unused Escape. An open
+- **Leaving the composer with Esc:** the last unused Escape. An open
   suggestion menu closes first, a running turn arms and stops on the double
   press, and the top layer closes, keeping focus and the draft in the
   composer. Only when none of those took the Escape does it move focus out of
@@ -120,7 +120,8 @@ ignored there.
 - **Prefixes without a timeout:** g, w and the leader open a pending
   wait held by a state machine. No timer ends it: Esc ends it, a matching
   second key runs its entry, and any other key ends it and acts as itself.
-  A held first key keeps waiting. Space on a focused control that Space
+  A pointer press, focus entering a text
+  field or the window losing focus also ends it. A held first key keeps waiting. Space on a focused control that Space
   activates (native button, summary, link, checkbox/radio input, or a
   button/switch/tab/menuitem/checkbox/radio/option/link role) belongs to that
   control, not the leader, because a focused control keeps its own Space
@@ -248,9 +249,9 @@ ignored there.
 - After a strip key opens a terminal tab, focus stays in the strip; click in
   the terminal, or switch to another tab and back, to focus the shell as
   before.
-- The terminal keeps every key for its shell; F6 moves focus out of the
-  terminal's dock area and Shift+F6 returns to it. (xterm gives F6 and
-  Shift+F6 back to the window's area shortcut; a shell has no F6.)
+- The terminal keeps every key for its shell; while the mode is on, F6 moves
+  focus out of the terminal's dock area and Shift+F6 returns to it. With the
+  mode off, both stay with the shell.
 - On a long windowed transcript the first g g draws the earlier turns as Home
   does, and a second g g reaches the very first turn.
 - g, w and the leader wait with no timeout; Esc ends the wait, Backspace goes

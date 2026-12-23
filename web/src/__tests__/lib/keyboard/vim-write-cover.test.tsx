@@ -1,5 +1,5 @@
 /**
- * Intent: Vim's "Write a message from anywhere" (i, g i) also from a file over
+ * Vim's "Write a message from anywhere" (i, g i) also from a file over
  * the chat, where the message box under it is inert. The way back is the real
  * one on the canvas's strip, which is inert while the canvas covers nothing.
  */

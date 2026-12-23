@@ -1,10 +1,9 @@
 /**
  * Vim mode's one key table: the only list of the mode's keys.
  *
- * Each entry has the shape of Infinitary's keyboard catalog — a stable id,
- * the label a person reads, the group it belongs to, its keys, and the
- * handler that runs — so the dispatcher, the shortcuts sheet and the
- * next-keys box all read this one list. No two entries share a key
+ * Each entry holds a stable id, the label a person reads, the group it
+ * belongs to, its keys, and the handler that runs, so the dispatcher, the
+ * shortcuts sheet and the next-keys box all read this one list. No two entries share a key
  * sequence or a place: a prefix entry (``g``, ``w``, the leader) may be the
  * first key of a longer entry, never a second command's whole key.
  *
@@ -275,6 +274,10 @@ export function vimKeyLabel(key: string): string {
   return key === ' ' ? 'Space' : key
 }
 
+function isBareEscape(event: KeyboardEvent): boolean {
+  return event.key === 'Escape' && !event.altKey && !event.ctrlKey && !event.metaKey && !event.shiftKey
+}
+
 /**
  * The dispatcher's bare-key gate, loaded with the mode: a pending prefix
  * sees the key first when no layer blocks the app (Esc ends it and is
@@ -284,10 +287,6 @@ export function vimKeyLabel(key: string): string {
  * prefix's second key. A bare printable key outside text fields then runs
  * its table entry or shows the quiet write hint.
  */
-function isBareEscape(event: KeyboardEvent): boolean {
-  return event.key === 'Escape' && !event.altKey && !event.ctrlKey && !event.metaKey && !event.shiftKey
-}
-
 export const vimKeyGate = {
   /** Returns true when the key was consumed as a prefix (Esc, Backspace, repeat, a group level or a full pair). */
   prefixKey(event: KeyboardEvent): boolean {
@@ -381,7 +380,7 @@ export const vimKeyGate = {
     return isBareEscape(event) && closeVimFind()
   },
 
-  /** Escape no tile, layer, region or shortcut took: Infinitary's last unused Escape leaves the composer. */
+  /** Escape no tile, layer, region or shortcut took: it leaves the composer. */
   unusedEscape(event: KeyboardEvent): boolean {
     const target = event.target
     if (!isBareEscape(event) || !(target instanceof Element) || target.closest('[data-focus-region="composer"]') === null) return false

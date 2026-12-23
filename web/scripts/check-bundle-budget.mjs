@@ -222,8 +222,8 @@ export const LAZY_SURFACES = ['SettingsModal', 'TelemetryOverlay', 'settings.plu
 // session-step registration so H and L work from any area. It measures
 // 2,019,303 bytes raw, 682,840 gzip and a 1,016,337 largest chunk on Bun
 // 1.4.5, so the limits rose to the values below.
-// H/L's returned focus keeps region capture and restore in startup beside the
-// sidebar hook that steps sessions. It measures 2,020,150 bytes raw, 683,141
+// H/L's returned focus adds to the sidebar hook that steps sessions, which
+// loads at startup. It measures 2,020,150 bytes raw, 683,141
 // gzip and a 1,017,184 largest chunk on Bun 1.4.5, so the limits rose to the
 // values below.
 // Vim mode's find, focus, overlay and reload keys keep the new table entries,

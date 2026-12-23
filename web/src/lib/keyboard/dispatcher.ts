@@ -232,7 +232,7 @@ function dispatchKey(event: KeyboardEvent): void {
       for (const layer of open) layer.close()
       return
     }
-    // Infinitary's last unused Escape: every earlier Escape job above had its
+    // The last unused Escape: every earlier Escape job above had its
     // turn, so the mode may move focus out of the composer with the draft kept.
     if (gate?.unusedEscape?.(event)) event.preventDefault()
     return

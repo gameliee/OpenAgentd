@@ -4,6 +4,7 @@
  * menu narrows the Dashboard, a finished session stays as Done, and with
  * nothing running it says so.
  */
+import { useState } from 'react'
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'bun:test'
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
@@ -12,6 +13,9 @@ import { DashboardView } from '@/components/Dashboard/DashboardView'
 import { PEEK_DELAY_MS } from '@/components/Dashboard/SessionCard'
 import { resetRememberedPan } from '@/components/Dashboard/usePan'
 import { useDashboardCanvasStore } from '@/stores/useDashboardCanvasStore'
+import { useDisplayPrefsStore } from '@/stores/useDisplayPrefsStore'
+import { ViewerFind } from '@/components/viewers/ViewerFind'
+import { installVimModeBindings } from '@/lib/keyboard/vim-bindings'
 import type { SessionResponse } from '@/api/types'
 import { queryKeys } from '@/queries/keys'
 
@@ -180,6 +184,42 @@ describe('Dashboard', () => {
     expect(card.closest('[data-dashboard-card-frame]')!.hasAttribute('data-marked')).toBe(true)
     fireEvent.keyDown(card, { key: 'Escape' })
     expect(closed).toBe(1)
+  })
+
+  // With Vim mode on, Escape closes find; in the canvas beside the Dashboard it
+  // must not take the whole canvas with it.
+  it('leaves Escape to an open find bar in the canvas in Vim mode, then closes the canvas', async () => {
+    width = 1000
+    let closed = 0
+    function FileInCanvas() {
+      const [open, setOpen] = useState(true)
+      return (
+        <div data-review-dock="">
+          <div data-focus-region="dock">
+            <div tabIndex={-1} data-testid="file">needle</div>
+            {open && <ViewerFind contentKey="f" root={() => null} onReveal={() => {}} onClose={() => setOpen(false)} returnFocus={() => {}} label="Find in file" />}
+          </div>
+        </div>
+      )
+    }
+    useDisplayPrefsStore.getState().setVimMode(true)
+    const dispose = installVimModeBindings()
+    try {
+      setup(busy, { chat: { sessionId: 'c' }, canvasReady: true, canvasOpen: true, onCloseCanvas: () => { closed += 1 } })
+      await screen.findByText('Task c')
+      render(<FileInCanvas />)
+      const file = screen.getByTestId('file')
+      file.focus()
+      act(() => { fireEvent.keyDown(file, { key: 'Escape' }) })
+      expect(screen.queryByRole('searchbox')).toBeNull()
+      expect(closed).toBe(0)
+      file.focus()
+      act(() => { fireEvent.keyDown(file, { key: 'Escape' }) })
+      expect(closed).toBe(1)
+    } finally {
+      dispose()
+      useDisplayPrefsStore.getState().setVimMode(false)
+    }
   })
 
   it('narrows to a repository from its name, and Clear shows everything again', async () => {

@@ -1,7 +1,7 @@
 /**
  * Vim mode's quiet "write" hint: a chip in the window's lower right that
  * names ``i`` when a bare key was swallowed because the table has no
- * handler for it (Infinitary's "Continue writing" idea).
+ * handler for it.
  *
  * It takes no pointer and no focus, has no timer, and goes away on the next
  * key, pointer press or focus move. Created on first use in the browser so

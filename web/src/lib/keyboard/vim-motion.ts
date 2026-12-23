@@ -1,6 +1,6 @@
 /**
  * Vim mode's motion keys: they press the arrow, Home or End key into the
- * area in front, as Infinitary's move commands do, so each area's own
+ * area in front, so each area's own
  * arrow handling answers (the sidebar row walker, a tablist's arrow keys,
  * the transcript's three-line scroll).
  *
