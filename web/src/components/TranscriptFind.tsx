@@ -60,10 +60,15 @@ function transcriptRoot(): Element | null {
   return document.querySelector('#main .oa-chat-scroll')
 }
 
-/** Focus the transcript where it is scrolled: the area this bar searches. */
-export function focusTranscript(): void {
+/**
+ * Vim mode leaves find on the area this bar searches, where it is scrolled, so
+ * the next keys stay commands; false with the mode off.
+ */
+export function focusTranscriptInVimMode(): boolean {
+  if (!bareKeyGate) return false
   const region = document.querySelector<HTMLElement>('#main [data-focus-region="transcript"]')
   if (region) focusSelf(region, { preventScroll: true })
+  return true
 }
 
 export function TranscriptFind({ onClose }: { onClose: () => void }) {
@@ -138,11 +143,7 @@ export function TranscriptFind({ onClose }: { onClose: () => void }) {
       status={status}
       onPrevious={() => step(-1)}
       onNext={() => step(1)}
-      onConfirm={() => {
-        if (!bareKeyGate || count === 0) return false
-        focusTranscript()
-        return true
-      }}
+      onConfirm={() => count > 0 && focusTranscriptInVimMode()}
       onClose={onClose}
       stepDisabled={count === 0}
       inputRef={inputRef}

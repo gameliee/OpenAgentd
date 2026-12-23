@@ -62,8 +62,7 @@ import { stagePanelClass } from '../stage/StageLayout'
 import { workspaceLabel } from '@/utils/workspace'
 import type { ContentBlock } from '@/api/types'
 import { ConnectionBanner } from '@/components/ConnectionBanner'
-import { TranscriptFind, focusTranscript } from '@/components/TranscriptFind'
-import { bareKeyGate } from '@/lib/keyboard/dispatcher'
+import { TranscriptFind, focusTranscriptInVimMode } from '@/components/TranscriptFind'
 import { AgentChatHeader, ChatHeaderLead } from './AgentChatHeader'
 import { CanvasCoverLead } from './CanvasCoverLead'
 import { PluginStatusChips } from '../plugins/PluginStatusChips'
@@ -358,9 +357,7 @@ export function AgentChatView({ sessionId, workspace = null, sessionLoading = fa
   useVimFindTarget('transcript', 'transcript', handleFindInSession, Boolean(sessionIdState) && !isMobile)
   const closeFind = useCallback(() => {
     setFindOpen(false)
-    // Vim mode: back in the composer, the next command keys would be typed.
-    if (bareKeyGate) focusTranscript()
-    else returnFocusToComposer()
+    if (!focusTranscriptInVimMode()) returnFocusToComposer()
   }, [returnFocusToComposer])
   useEffect(() => {
     setFindOpen(false)
