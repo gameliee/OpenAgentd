@@ -135,6 +135,19 @@ describe('routeTerminalKey — layout keys on every OS', () => {
       expect(routeTerminalKey(keydown('ArrowLeft', { ctrlKey: true }), os)).toBe(true)
     })
 
+    // LazyVim's terminal mode maps Ctrl+h, j, k, l to window moves.
+    it(`gives Ctrl+H, J, K and L to the app only while Vim mode is on, on ${os}`, () => {
+      const chords = ['h', 'j', 'k', 'l'].map((key) => keydown(key, { ctrlKey: true }))
+      const unregister = registerBareKeyGate(vimKeyGate)
+      try {
+        for (const event of chords) expect(routeTerminalKey(event, os)).toBe(false)
+      } finally {
+        unregister()
+      }
+      // Off Vim mode the shell keeps them; Ctrl+K opens the palette off macOS.
+      for (const event of chords) expect(routeTerminalKey(event, os)).toBe(os === 'macos' || event.key !== 'k')
+    })
+
     // With Vim mode on, F6 still leaves the terminal; without it, terminal
     // programs that use F6 keep it.
     it(`gives F6 and Shift+F6 to the app only while Vim mode is on, on ${os}`, () => {

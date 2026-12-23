@@ -162,10 +162,14 @@ describe('shortcutHelp — Vim mode', () => {
     expect(on.map((group) => group.title).indexOf('Vim keybindings')).toBe(on.map((group) => group.title).indexOf('Moving around') + 1)
     const entries = on.find((group) => group.title === 'Vim keybindings')?.entries ?? []
     // The sheet lists the one key table, Space drawn by name.
-    expect(entries).toEqual(VIM_KEY_TABLE.map((entry) => ({
+    expect(entries.slice(0, VIM_KEY_TABLE.length)).toEqual(VIM_KEY_TABLE.map((entry) => ({
       label: entry.label,
       keys: entry.keys.map((key) => (key === ' ' ? 'Space' : key)),
     })))
+    // LazyVim's window moves are Control chords, outside the bare-key table.
+    expect(entries.slice(VIM_KEY_TABLE.length)).toEqual([
+      { label: 'Move to the area left, below, above or right', keys: ['⌃H', '⌃J', '⌃K', '⌃L'] },
+    ])
     expect(entries).toContainEqual({ label: 'Write a message', keys: ['i'] })
     expect(entries).toContainEqual({ label: 'Go to the first item', keys: ['g', 'g'] })
     expect(entries).toContainEqual({ label: 'Go to the previous session', keys: ['H'] })

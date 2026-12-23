@@ -27,13 +27,14 @@ import { useUIStore } from '@/stores/useUIStore'
 import { focusSelf } from '@/lib/focus-regions'
 
 import type { KeyChord } from './chord'
-import { isFrameForwardedKey, isVimModeAvailable } from './frames'
+import { isFrameFieldKey, isFrameForwardedKey, isVimModeAvailable } from './frames'
 import { closeVimFind, openVimFind, stepVimFind } from './vim-find'
 import { showVimWriteHint, hideVimWriteHint } from './vim-hint'
 import { vimCanvasTabActions } from './vim-canvas-tabs'
 import { focusComposer, leaveComposer, moveToArea, pressIntoArea, type VimMotionKey } from './vim-motion'
 import { vimSessionActions } from './vim-sessions'
-import { keepRegionFocus } from './vim-region-focus'
+import { keepRegionFocus, moveWindow, type WindowDirection } from './vim-region-focus'
+import { isEditableTarget } from './is-editable-target'
 import {
   backVimPrefix,
   beginVimPrefix,
@@ -262,11 +263,11 @@ export function entriesExtending(prefix: readonly string[], event: KeyboardEvent
 
 /**
  * Keys a preview page forwards besides its bare printable keys while the mode
- * is on: Backspace, so a pending prefix can go up a level. The page's own
+ * is on: the window moves, and Backspace so a pending prefix can go up a level. The page's own
  * handler runs first, so a page that uses Backspace itself still keeps it.
  */
 export function vimForwardedChords(): KeyChord[] {
-  return [{ key: 'Backspace' }]
+  return [{ key: 'Backspace' }, ...VIM_WINDOW_KEYS.map(({ key }) => ({ key, ctrl: true, outsideFields: true }))]
 }
 
 /** How a table key is drawn in the shortcuts sheet and the next-keys box: Space by name, the rest as typed. */
@@ -287,7 +288,29 @@ function isBareEscape(event: KeyboardEvent): boolean {
  * prefix's second key. A bare printable key outside text fields then runs
  * its table entry or shows the quiet write hint.
  */
+/** LazyVim's window moves: Control, on every OS, with these letters. */
+export const VIM_WINDOW_KEYS: readonly { key: string; direction: WindowDirection }[] = [
+  { key: 'h', direction: 'left' },
+  { key: 'j', direction: 'down' },
+  { key: 'k', direction: 'up' },
+  { key: 'l', direction: 'right' },
+]
+
 export const vimKeyGate = {
+  /**
+   * Ctrl+h, j, k, l outside text fields, a terminal's shell included: LazyVim
+   * maps them in normal and terminal mode, not in insert mode.
+   */
+  windowKey(event: KeyboardEvent): boolean {
+    if (!event.ctrlKey || event.metaKey || event.altKey || event.shiftKey) return false
+    const move = VIM_WINDOW_KEYS.find(({ key }) => keyMatches(key, event))
+    if (!move || isFrameFieldKey(event)) return false
+    const target = event.target
+    if (isEditableTarget(target, false) && !(target instanceof Element && target.closest('.xterm'))) return false
+    moveWindow(move.direction)
+    return true
+  },
+
   /** Returns true when the key was consumed as a prefix (Esc, Backspace, repeat, a group level or a full pair). */
   prefixKey(event: KeyboardEvent): boolean {
     const pending = pendingVimPrefix()

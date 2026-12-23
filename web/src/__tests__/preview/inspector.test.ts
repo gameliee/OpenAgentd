@@ -397,6 +397,17 @@ describe('preview inspector', () => {
       expect(internals().getMode()).toBe('browse')
     })
 
+    // LazyVim maps Ctrl+h in normal mode only: a field being typed in keeps it.
+    it('leaves a window move to the page’s text fields', async () => {
+      sendFromParent({ type: 'keymap', keymap: { mac: false, escape: false, chords: [{ key: 'h', ctrl: true, outsideFields: true }] } })
+      frame.document.body.insertAdjacentHTML('beforeend', '<input id="field">')
+      const field = frame.document.getElementById('field') as HTMLElement
+      expect(press(field, { key: 'h', ctrlKey: true }).defaultPrevented).toBe(false)
+      expect(press(frame.document.body, { key: 'h', ctrlKey: true }).defaultPrevented).toBe(true)
+      await settle()
+      expect(keys.map((m) => [m.key, m.field])).toEqual([['h', false]])
+    })
+
     it('forwards Control chords on macOS (⌃`, ⌃⌥←), from fields too, but not with ⌘', async () => {
       sendFromParent({
         type: 'keymap',

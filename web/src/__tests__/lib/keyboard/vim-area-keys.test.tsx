@@ -378,3 +378,68 @@ describe('Vim mode — the w prefix is the same bare keys on every OS', () => {
     }
   })
 })
+
+// The captain's words: mimic LazyVim, whose Ctrl+h, j, k, l move between windows.
+describe('Vim mode — Ctrl+h, j, k, l window moves', () => {
+  /** The desktop window at 1440 × 900: sidebar, chat over message box, canvas. */
+  function renderWindows() {
+    const areas = renderAreas()
+    const boxes = { sidebar: [9, 9, 275, 891], transcript: [285, 9, 953, 760], composer: [285, 760, 953, 891], dock: [963, 9, 1431, 891] } as const
+    for (const [name, [left, top, right, bottom]] of Object.entries(boxes)) {
+      const region = document.querySelector<HTMLElement>(`[data-focus-region="${name}"]`)!
+      region.getBoundingClientRect = () => ({ left, top, right, bottom }) as DOMRect
+    }
+    document.querySelector('footer')!.setAttribute('inert', '')
+    return areas
+  }
+  const region = () => document.activeElement?.closest('[data-focus-region]')?.getAttribute('data-focus-region')
+  const move = (key: string) => actPress(document.activeElement as HTMLElement, key, { ctrlKey: true })
+
+  it('moves to the area in that direction on every OS and stays at the edge', () => {
+    const areas = renderWindows()
+    for (const os of ['macos', 'windows', 'linux'] as const) {
+      setNavigatorOS(os)
+      areas.sidebar.focus()
+      const seen = ['l', 'j', 'j', 'k', 'l', 'l', 'h', 'h', 'h'].map((key) => {
+        expect(move(key).defaultPrevented).toBe(true)
+        return region()
+      })
+      expect([os, seen]).toEqual([os, ['transcript', 'composer', 'composer', 'transcript', 'dock', 'dock', 'transcript', 'sidebar', 'sidebar']])
+    }
+  })
+
+  it('leaves the chord to a text field', () => {
+    const areas = renderWindows()
+    areas.composerField.focus()
+    move('h')
+    expect(document.activeElement).toBe(areas.composerField)
+  })
+
+  it('types into a terminal shell on moving in, and enters no text field', () => {
+    const areas = renderWindows()
+    const dock = document.querySelector('[data-focus-region="dock"]')!
+    areas.transcript.focus()
+    // A canvas whose first control is a text field.
+    for (const button of dock.querySelectorAll('button')) button.disabled = true
+    move('l')
+    expect(document.activeElement).toBe(dock as HTMLElement)
+
+    dock.insertAdjacentHTML('beforeend', '<div class="xterm"><textarea id="shell"></textarea></div>')
+    areas.transcript.focus()
+    move('l')
+    expect(document.activeElement).toBe(document.getElementById('shell'))
+    move('h')
+    expect(region()).toBe('transcript')
+  })
+
+  it('does nothing of its own while Vim mode is off', () => {
+    const areas = renderWindows()
+    act(() => {
+      dispose?.()
+      dispose = null
+    })
+    areas.sidebar.focus()
+    move('l')
+    expect(document.activeElement).toBe(areas.sidebar)
+  })
+})

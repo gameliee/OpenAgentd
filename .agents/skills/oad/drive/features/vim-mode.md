@@ -249,7 +249,11 @@ ignored there.
 - After a strip key opens a terminal tab, focus stays in the strip; click in
   the terminal, or switch to another tab and back, to focus the shell as
   before.
-- The terminal keeps every key for its shell; while the mode is on, F6 moves
+- Ctrl+h, j, k and l move to the area left, below, above or right, from the
+  terminal's shell too, and stop at the edge. A text field keeps them.
+  Moving into a terminal types into its shell again; no other move focuses a
+  text field. With text selected in the terminal, Ctrl+L adds it to the chat.
+- The terminal keeps every other key for its shell; while the mode is on, F6 moves
   focus out of the terminal's dock area and Shift+F6 returns to it. With the
   mode off, both stay with the shell.
 - On a long windowed transcript the first g g draws the earlier turns as Home

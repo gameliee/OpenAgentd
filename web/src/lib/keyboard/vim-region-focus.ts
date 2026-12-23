@@ -1,18 +1,59 @@
 /**
- * How Vim mode's command keys enter focus areas: the composer is focused as an
- * area, not its field, so the next keys stay commands until ``i`` or a click.
+ * How Vim mode's command keys enter focus areas, as LazyVim enters windows: a
+ * terminal takes the keys straight into its shell; anywhere else a text field
+ * is never focused, so the next keys stay commands until ``i`` or a click.
  *
  * Apart from ``lib/focus-regions``, which loads at startup: only the lazy key
  * table needs this.
  */
 import { enterRegion, focusSelf, visibleRegions } from '@/lib/focus-regions'
 
+import { activeArea } from './vim-area'
+import { isEditableTarget } from './is-editable-target'
+
 const FALLBACK = 'transcript'
 
 const nameOf = (region: Element) => region.getAttribute('data-focus-region') ?? ''
 
 export function enterRegionForCommands(region: HTMLElement): HTMLElement {
-  return nameOf(region) === 'composer' ? focusSelf(region) : enterRegion(region)
+  if (nameOf(region) === 'composer') return focusSelf(region)
+  // Inactive terminal tabs stay mounted but hidden, and refuse focus.
+  for (const shell of region.querySelectorAll<HTMLElement>('.xterm textarea')) {
+    shell.focus()
+    if (document.activeElement === shell) return shell
+  }
+  const entered = enterRegion(region)
+  return isEditableTarget(entered, false) ? focusSelf(region) : entered
+}
+
+export type WindowDirection = 'left' | 'down' | 'up' | 'right'
+
+/** Edges closer than this count as touching, not overlapping (px). */
+const EDGE_SLACK = 2
+
+/**
+ * The area beside the one in front, like ``:wincmd``: the nearest one wholly
+ * in that direction that shares some of its height (or width), the larger
+ * share winning a tie. Nothing wraps.
+ */
+export function moveWindow(direction: WindowDirection): void {
+  const from = activeArea()?.region
+  if (!from) return
+  const a = from.getBoundingClientRect()
+  const sideways = direction === 'left' || direction === 'right'
+  const found = visibleRegions()
+    .filter((region) => region !== from)
+    .map((region) => {
+      const b = region.getBoundingClientRect()
+      const gap = { left: a.left - b.right, right: b.left - a.right, up: a.top - b.bottom, down: b.top - a.bottom }[direction]
+      const shared = sideways
+        ? Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top)
+        : Math.min(a.right, b.right) - Math.max(a.left, b.left)
+      return { region, gap, shared }
+    })
+    .filter(({ gap, shared }) => gap >= -EDGE_SLACK && shared > 0)
+    .sort((x, y) => x.gap - y.gap || y.shared - x.shared)[0]
+  if (found) enterRegionForCommands(found.region)
 }
 
 /**

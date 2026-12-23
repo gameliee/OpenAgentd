@@ -59,6 +59,8 @@ export interface BareKeyGate {
   abandonPrefix: (event: KeyboardEvent) => void
   /** Consume a bare printable key outside a text field; true when the gate took it. */
   bareKey: (event: KeyboardEvent) => boolean
+  /** Move between areas with a Control chord; true when the gate consumed it. */
+  windowKey?: (event: KeyboardEvent) => boolean
   /** Focus a focus area itself, leaving its scroll where it is. */
   focusArea: (region: HTMLElement) => void
   /** Escape no layer took, before region and app keys: true when the gate consumed it. */
@@ -175,6 +177,12 @@ function dispatchKey(event: KeyboardEvent): void {
       event.preventDefault()
       return
     }
+  }
+
+  // Before app shortcuts: off macOS they share Ctrl+J, K and L.
+  if (!blocking && gate?.windowKey?.(event)) {
+    event.preventDefault()
+    return
   }
 
   const matches = bindings

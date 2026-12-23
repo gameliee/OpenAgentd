@@ -753,6 +753,7 @@
         if (isEditable(origin)) continue;
         if (!c.alt && !c.shift && key === ' ' && spaceActivates(origin)) continue;
       }
+      if (c.outsideFields && isEditable(origin)) continue;
       if (c.code ? event.code === c.code : key === c.key) return true;
     }
     return false;
@@ -780,7 +781,7 @@
       if (escape || keymapHit(event) || bareKeyHit(event)) {
         event.preventDefault();
         try {
-          w.parent.postMessage({ ns: KEYS_NS, v: 1, type: 'key', key: event.key, code: event.code, metaKey: event.metaKey, ctrlKey: event.ctrlKey, shiftKey: event.shiftKey, altKey: event.altKey }, '*');
+          w.parent.postMessage({ ns: KEYS_NS, v: 1, type: 'key', key: event.key, code: event.code, metaKey: event.metaKey, ctrlKey: event.ctrlKey, shiftKey: event.shiftKey, altKey: event.altKey, field: isEditable(keyTarget(event)) }, '*');
         } catch (_) {
           /* the dock went away */
         }

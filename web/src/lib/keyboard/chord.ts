@@ -18,6 +18,8 @@ export interface KeyChord {
   code?: string
   mod?: boolean
   ctrl?: boolean
+  /** In an embedded page, its text fields keep this chord. */
+  outsideFields?: boolean
   shift?: boolean
   alt?: boolean
 }
