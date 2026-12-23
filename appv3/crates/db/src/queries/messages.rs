@@ -383,7 +383,7 @@ async fn history_page_of(pool: &DbPool, session_id: &str, before: Option<(i64, O
 /// A goal turn's hidden reminder (`goal_turn`) and the note a restart
 /// leaves (`restart_resume`) are the runtime's, not the user's. Matches the
 /// web's `isPromptMessage`; queued rows and summaries have their own kinds.
-const PROMPT: &str = "role = 'user' AND kind = 'chat' \
+pub(super) const PROMPT: &str = "role = 'user' AND kind = 'chat' \
                       AND json_extract(extra, '$.from_agent') IS NULL \
                       AND json_extract(extra, '$.routing.from_agent') IS NULL \
                       AND json_extract(extra, '$.from_agents[0]') IS NULL \
@@ -835,6 +835,11 @@ pub async fn first_skill_load(pool: &DbPool, session_id: &str, name: &str) -> Re
 /// has none.
 pub async fn newest_memory_note(pool: &DbPool, session_id: &str) -> Result<Option<Value>> {
     newest_note_extra(pool, session_id, crate::MEMORY_NOTE_KEY).await
+}
+
+/// Whether commit trailers were enabled in the latest attribution note.
+pub async fn newest_attribution_note(pool: &DbPool, session_id: &str) -> Result<Option<bool>> {
+    Ok(newest_note_extra(pool, session_id, crate::ATTRIBUTION_NOTE_KEY).await?.and_then(|v| v.as_bool()))
 }
 
 /// `extra.current_date` of the session's newest `<current_date>` note

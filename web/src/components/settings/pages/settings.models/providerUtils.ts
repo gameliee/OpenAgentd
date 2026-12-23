@@ -7,11 +7,30 @@ export function providerKindLabel(kind: ProviderInfo['kind']): string {
   if (kind === 'api_key') return 'API key'
   if (kind === 'oauth') return 'OAuth'
   if (kind === 'local') return 'Local'
+  if (kind === 'account') return 'OpenAgentd account'
   return 'Cloud credentials'
+}
+
+/** Kind as a person reads it in a provider row's subline. */
+export function kindSubline(kind: ProviderInfo['kind']): string {
+  if (kind === 'oauth') return 'Sign-in'
+  if (kind === 'local') return 'Self-hosted server'
+  return providerKindLabel(kind)
 }
 
 /** Built-in OAuth providers with per-account usage; the fallback for backends that omit `supports_credential_usage`. */
 const BUILTIN_CREDENTIAL_USAGE = new Set(['codex', 'copilot', 'grok'])
+
+/**
+ * Whether a provider is the user's: configured or saved, except the hosted
+ * model (`kind: 'account'`), where being signed in is not access. It is
+ * connected once its endpoint listed models for the account (which the
+ * server keeps only after the user chose it).
+ */
+export function isConnectedProvider(provider: ProviderInfo): boolean {
+  if (provider.kind === 'account') return provider.is_configured && (provider.cached_models?.length ?? 0) > 0
+  return provider.is_configured || provider.is_saved
+}
 
 /**
  * Whether the card manages several keys/accounts as a list. The backend flag

@@ -24,6 +24,12 @@ pub const MAX_DELAY: f64 = 60.0;
 pub const MAX_NETWORK_ATTEMPTS: i64 = 10;
 pub const NETWORK_RETRY_MIN_DELAY: f64 = 3.0;
 pub const NETWORK_RETRY_MAX_DELAY: f64 = 5.0;
+/// A stream that ended before its terminal event (the provider or a proxy in
+/// front of it dropped the ending) is retried this many attempts in a row
+/// before the turn fails: unlike a transport failure, waiting cannot fix a
+/// stream that keeps missing its ending, and retrying it forever would
+/// regenerate the whole reply until the user stops it.
+pub const MAX_STREAM_CUT_ATTEMPTS: i64 = 3;
 
 const NON_RETRYABLE_429_MARKERS: &[&str] = &[
     "usage_limit_reached",
@@ -257,6 +263,82 @@ pub fn account_cap_message(body: &str, label: &str) -> String {
         format!("{label} reached the account's spend limit. Raise the limit in the provider's console, or switch to another model.")
     }
 }
+
+/// What the hosted model refused with (`error.code` in the gate's body, or
+/// the cloud's token refusal in the same shape).
+#[derive(Debug, PartialEq, Eq)]
+pub enum HostedRefusal {
+    /// 429: the account's allowance is used up until `resets_at` (unix
+    /// seconds). Nothing waited for here: it can be hours.
+    UsageLimit { resets_at: Option<i64> },
+    /// 429: no room this moment (`too_many_concurrent`, `hosted_model_busy`):
+    /// a short, bounded retry is right.
+    Busy,
+    /// 503 `hosted_model_unavailable` for `high_usage`: the fleet's spend
+    /// ceiling is reached, until `resets_at` when the gate says.
+    HighUsage { resets_at: Option<i64> },
+    /// 403 `model_access_required`: the account was not given the hosted
+    /// model. Also `tier_unknown`: the gate has no limits for the account's
+    /// tier, which the person can do nothing about either.
+    NoAccess,
+    /// 403 `hosted_model_off`: the cloud issues no model tokens now.
+    Off,
+    /// 403 `allowance_ended`: the account's one-time allowance is used up or
+    /// its days have passed, for good. `name` is the gate's ("Free month").
+    AllowanceEnded { name: Option<String> },
+}
+
+/// The hosted model's refusal in `body`, if `label` (`provider:model`) is the
+/// hosted model's and the body is one. No other provider's error is read this way.
+pub fn hosted_refusal(label: &str, status: u16, body: &str) -> Option<HostedRefusal> {
+    if label.split(':').next() != Some(appv3_providers::hosted_model::PROVIDER_ID) {
+        return None;
+    }
+    let error = serde_json::from_str::<Value>(body).ok()?.get("error")?.clone();
+    let resets_at = error.get("resets_at").and_then(Value::as_i64);
+    match (status, error.get("code")?.as_str()?) {
+        (429, "usage_limit_reached") => Some(HostedRefusal::UsageLimit { resets_at }),
+        (429, "hosted_model_busy" | "too_many_concurrent") => Some(HostedRefusal::Busy),
+        (503, "hosted_model_unavailable") if error.get("reason").and_then(Value::as_str) == Some("high_usage") => Some(HostedRefusal::HighUsage { resets_at }),
+        (403, "model_access_required") => Some(HostedRefusal::NoAccess),
+        (403, "hosted_model_off") => Some(HostedRefusal::Off),
+        (403, "tier_unknown") => Some(HostedRefusal::NoAccess),
+        (403, "allowance_ended") => Some(HostedRefusal::AllowanceEnded { name: allowance_name(&error) }),
+        _ => None,
+    }
+}
+
+/// The allowance's name as the gate gave it, when it is short plain text:
+/// it goes into the sentence the person reads.
+fn allowance_name(error: &Value) -> Option<String> {
+    let name = error.get("name")?.as_str()?.trim();
+    (!name.is_empty() && name.chars().count() <= 80 && !name.chars().any(char::is_control)).then(|| name.to_string())
+}
+
+/// The error a refusal ends the turn with, or `None` for one worth retrying
+/// ([`HostedRefusal::Busy`]). Each says that another model carries on now;
+/// when the wait ends is `resets_at`, counted down by the client, so the
+/// sentence (also what a reloaded session shows) never goes stale.
+pub fn hosted_final(refusal: &HostedRefusal) -> Option<AgentError> {
+    let (message, code, resets_at): (String, _, _) = match refusal {
+        HostedRefusal::Busy => return None,
+        HostedRefusal::UsageLimit { resets_at } => ("The free model's allowance is used up. Pick another model to keep working now.".into(), "usage_limit_reached", *resets_at),
+        HostedRefusal::HighUsage { resets_at } => {
+            ("The free model is unavailable due to high usage. Pick another model to keep working now.".into(), "hosted_model_unavailable", *resets_at)
+        }
+        HostedRefusal::NoAccess => ("This account doesn't have access to the free model. Pick another model to keep working.".into(), "model_access_required", None),
+        HostedRefusal::Off => ("The free model is off for now. Pick another model to keep working.".into(), "hosted_model_off", None),
+        HostedRefusal::AllowanceEnded { name } => (
+            format!("{} ended. To keep working, add your own API key, sign in to a provider, or pick a local model.", name.as_deref().unwrap_or("The free allowance")),
+            "allowance_ended",
+            None,
+        ),
+    };
+    Some(AgentError::Hosted { message, code, resets_at })
+}
+
+/// What the user is told when the hosted model stayed busy through every retry.
+pub const HOSTED_BUSY_MESSAGE: &str = "The free model is busy right now. Try again in a moment, or pick another model.";
 
 /// Upper bound on credential switches within one model call.
 pub const MAX_CREDENTIAL_SWITCHES: i64 = 16;

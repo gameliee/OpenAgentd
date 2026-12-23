@@ -1,4 +1,5 @@
-import { describe, it, expect, afterEach, beforeEach, mock } from "bun:test"
+import { beforeAll, describe, it, expect, afterEach, beforeEach, mock } from "bun:test"
+import { prefetchSurfaces } from "@/lib/lazy-surface"
 import { mockPlatform } from "@/__tests__/helpers/comp-am/platform"
 import { render, screen, cleanup, fireEvent, act } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
@@ -29,6 +30,11 @@ mockPlatform(() => ({ isTauri: false, os: mockOS, isMacOverlay: false }))
 
 beforeEach(() => {
   isMobile = false
+})
+
+// The cards for Preview and plan comments load on first use; have them ready.
+beforeAll(async () => {
+  await prefetchSurfaces()
 })
 
 afterEach(cleanup)
@@ -143,6 +149,31 @@ describe("InputComposer — submit", () => {
     await user.type(textarea, "line1")
     await user.keyboard("{Enter}")
     expect(count).toBe(0)
+  })
+
+  it("does not submit on auto-repeat of a held Enter", async () => {
+    // A frame closing under a held key gives the composer its draft back:
+    // the repeats that follow must not send it.
+    let submitted = ""
+    const { user, textarea } = renderComposer({ onSubmit: (t) => { submitted = t } })
+    await user.type(textarea, "draft")
+    act(() => { fireEvent.keyDown(textarea, { key: "Enter", repeat: true }) })
+    expect(submitted).toBe("")
+    await user.keyboard("{Enter}")
+    expect(submitted).toBe("draft")
+  })
+
+  it("leaves a held Return to the line-break path on a phone, where Enter never sends", async () => {
+    isMobile = true
+    let submitted = ""
+    const { user, textarea } = renderComposer({ onSubmit: (t) => { submitted = t } })
+    await user.type(textarea, "draft")
+    const held = new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true, repeat: true })
+    textarea.dispatchEvent(held)
+    // Enter does not send on a phone: the hold keeps adding lines, so the
+    // send guard must not claim its repeats.
+    expect(held.defaultPrevented).toBe(false)
+    expect(submitted).toBe("")
   })
 
   it("names Enter as Send's key on desktop only, since Enter adds a line on mobile", () => {

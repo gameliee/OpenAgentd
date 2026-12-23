@@ -45,16 +45,14 @@ fn write_settings(root: &Path, messages: bool) {
 }
 
 async fn user_rows(pool: &appv3_db::DbPool, sid: &str) -> Vec<(String, String, Value)> {
-    let rows: Vec<(String, Option<String>, Option<String>)> = sqlx::query_as(
-        "SELECT kind, content, extra FROM session_messages WHERE session_id = ? AND role = 'user' \
-             AND json_extract(extra, '$.workspace_note') IS NULL AND json_extract(extra, '$.current_date') IS NULL \
-             AND json_extract(extra, '$.skills_note') IS NULL ORDER BY seq, id",
-    )
-    .bind(appv3_db::codec::db_id(sid))
-    .fetch_all(pool)
-    .await
-    .unwrap();
-    rows.into_iter().map(|(k, c, e)| (k, c.unwrap_or_default(), e.and_then(|e| serde_json::from_str(&e).ok()).unwrap_or(Value::Null))).collect()
+    let (rows, _, _) = appv3_db::history_page(pool, sid, None).await.unwrap();
+    rows.into_iter()
+        .filter(|row| row.role == "user")
+        .map(|row| {
+            let extra = row.extra_json().unwrap_or(Value::Null);
+            (row.kind, row.content.unwrap_or_default(), extra)
+        })
+        .collect()
 }
 
 /// The tool's text. Not `{:?}`: Debug doubles the backslashes of Windows paths.
@@ -158,6 +156,7 @@ async fn send_reply_retry_and_guards() {
         (Some(app_sid.as_str()), Some("app"), Some(true), Some(1))
     );
     assert_eq!(from["session_title"], "Orders service");
+    assert!(from["sent_at"].is_string(), "the Dashboard counts from it: {from}");
     assert!(from.get("replied_at").is_none(), "the reply is the link's state, not the request's: {from}");
     let link = |sid: String| {
         let pool = pool.clone();

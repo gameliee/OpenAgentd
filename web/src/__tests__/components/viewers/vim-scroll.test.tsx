@@ -5,7 +5,7 @@
  * viewer. With the mode off the viewer keeps its own keys.
  */
 import { afterEach, beforeEach, describe, expect, it, mock } from 'bun:test'
-import { act, cleanup, render, waitFor } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 
 mock.module('lucide-react', () => new Proxy({}, { get: () => () => null }))
@@ -13,6 +13,7 @@ mock.module('lucide-react', () => new Proxy({}, { get: () => () => null }))
 import { FilePreviewContent } from '@/components/FileViewerPanel'
 import { DiffTabView } from '@/components/WorkspacePanel/DiffTabView'
 import { installVimModeBindings } from '@/lib/keyboard/vim-bindings'
+import { vimFindTargetFor } from '@/lib/keyboard/vim-find-target'
 import { queryKeys } from '@/queries/keys'
 import { useDisplayPrefsStore } from '@/stores/useDisplayPrefsStore'
 import type { WorkspaceFileInfo } from '@/api/types'
@@ -48,11 +49,11 @@ function press(target: EventTarget, key: string, init: KeyboardEventInit = {}) {
   })
 }
 
-async function renderFile(file: WorkspaceFileInfo, content: string, markdownView?: 'rendered' | 'source') {
+async function renderFile(file: WorkspaceFileInfo, content: string, mode?: 'rendered' | 'source') {
   globalThis.fetch = mock(async () => new Response(content)) as unknown as typeof fetch
   const view = render(
     <div data-focus-region="dock">
-      <FilePreviewContent workspace="/w" file={file} markdownView={markdownView} />
+      <FilePreviewContent workspace="/w" file={file} view={mode} />
     </div>,
   )
   await waitFor(() => expect(view.container.querySelector('[data-scroll-capture]')).not.toBeNull())
@@ -98,6 +99,25 @@ describe('Vim mode in the file preview', () => {
     expect(scroller.scrollTop).toBe(100)
   })
 
+  it('scrolls a delimited file\'s table on j and k and jumps with g g and G', async () => {
+    const text = `a,b\n${Array.from({ length: 80 }, (_, i) => `row${i},${i}`).join('\n')}`
+    const file: WorkspaceFileInfo = { path: 'data/big.csv', name: 'big.csv', size: text.length, mtime: 1, mime: 'text/csv' }
+    const scroller = await renderFile(file, text, 'rendered')
+    expect(scroller.querySelector('[role="table"]')).not.toBeNull()
+    layOut(scroller)
+    scroller.focus()
+
+    await press(scroller, 'j')
+    expect(scroller.scrollTop).toBe(160)
+    await press(scroller, 'k')
+    expect(scroller.scrollTop).toBe(100)
+    await press(scroller, 'g')
+    await press(scroller, 'g')
+    expect(scroller.scrollTop).toBe(0)
+    await press(scroller, 'G')
+    expect(scroller.scrollTop).toBe(800)
+  })
+
   it('leaves the viewer keys to the browser with Vim mode off', async () => {
     dispose?.()
     dispose = null
@@ -137,6 +157,56 @@ describe('Vim mode in the file preview', () => {
     } finally {
       window.matchMedia = realMatchMedia
     }
+  })
+})
+
+describe('Vim mode in a table\'s find', () => {
+  it('opens on /, gives the table the keys on Enter and on close', async () => {
+    const text = 'a,b\nink,1\nink,2\n'
+    const file: WorkspaceFileInfo = { path: 'data/f.csv', name: 'f.csv', size: text.length, mtime: 1, mime: 'text/csv' }
+    const scroller = await renderFile(file, text, 'rendered')
+    expect(scroller.querySelector('[role="table"]')).not.toBeNull()
+    // The find target registers in an effect, which can trail the first paint.
+    await waitFor(() => expect(vimFindTargetFor('dock')).not.toBeNull())
+    scroller.focus()
+
+    await press(scroller, '/')
+    const box = await screen.findByRole('searchbox', { name: 'Find in file' })
+    await waitFor(() => expect(document.activeElement).toBe(box))
+    fireEvent.change(box, { target: { value: 'ink' } })
+    await press(box, 'Enter')
+    expect(document.activeElement).toBe(scroller)
+
+    await press(scroller, 'n')
+    expect(screen.getByRole('status').textContent).toBe('2 of 2')
+
+    box.focus()
+    await press(box, 'Escape')
+    expect(screen.queryByRole('searchbox', { name: 'Find in file' })).toBeNull()
+    expect(document.activeElement).toBe(scroller)
+  })
+})
+
+describe('Vim mode\'s G in a table that measures its rows as they are drawn', () => {
+  const frames = () => act(() => new Promise<void>((done) => setTimeout(done, 150)))
+
+  it('follows the end as it moves, until the next key', async () => {
+    const text = `a,b\n${Array.from({ length: 80 }, (_, i) => `row${i},${i}`).join('\n')}`
+    const file: WorkspaceFileInfo = { path: 'data/big.csv', name: 'big.csv', size: text.length, mtime: 1, mime: 'text/csv' }
+    const scroller = await renderFile(file, text, 'rendered')
+    layOut(scroller)
+    scroller.focus()
+
+    await press(scroller, 'G')
+    Object.defineProperty(scroller, 'scrollHeight', { value: 1040, configurable: true, writable: true })
+    await frames()
+    expect(scroller.scrollTop).toBe(840)
+
+    await press(scroller, 'G')
+    await press(scroller, 'g')
+    await press(scroller, 'g')
+    await frames()
+    expect(scroller.scrollTop).toBe(0)
   })
 })
 

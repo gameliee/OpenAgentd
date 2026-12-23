@@ -460,7 +460,7 @@ async fn fresh_db_is_stamped_at_alembic_head() {
     let v: String = sqlx::query_scalar("SELECT version_num FROM alembic_version").fetch_one(&pool).await.unwrap();
     assert_eq!(v, ALEMBIC_HEAD);
     // Re-opening detects it as current rather than recreating.
-    assert_eq!(appv3_db::migrations::run_migrations(&pool).await.unwrap(), SchemaState::Current);
+    assert_eq!(appv3_db::migrations::upgrade(&mut pool.acquire().await.unwrap()).await.unwrap(), SchemaState::Current);
 }
 
 #[tokio::test]
@@ -962,4 +962,77 @@ async fn refuses_unstamped_foreign_schema() {
     }
     let err = create_pool(&path).await.unwrap_err().to_string();
     assert!(err.contains("alembic_version"), "{err}");
+}
+
+// An automation's runs fold to its newest run per workspace and task, and
+// paging and the count past a page see the same rows; one task's runs list
+// on their own.
+#[tokio::test]
+async fn automation_runs_fold_to_their_newest_run() {
+    let (_d, pool) = fresh().await;
+    let run = |ws: &str, task: &str| NewSession { workspace: ws.into(), scheduled_task_name: Some(task.into()), ..Default::default() };
+    let mut made = vec![];
+    for s in [
+        run("/w/api", "nightly"),
+        NewSession { workspace: "/w/api".into(), ..Default::default() },
+        run("/w/api", "nightly"),
+        run("/w/api", "triage"),
+        run("/w/web", "nightly"),
+        run("/w/api", "nightly"),
+    ] {
+        made.push(create_session(&pool, s).await.unwrap().id);
+    }
+    let ids = |rows: Vec<appv3_db::ChatSession>| rows.into_iter().map(|s| s.id).collect::<Vec<_>>();
+    for sort in [SessionSort::Created, SessionSort::Activity] {
+        let folded = SessionListFilter { sort, fold_runs: true, ..Default::default() };
+        let (first, cursor, more) = list_sessions_page(&pool, None, 2, &folded).await.unwrap();
+        assert_eq!((ids(first), more), (vec![made[5].clone(), made[4].clone()], true), "{sort:?}");
+        assert_eq!(count_sessions_before(&pool, &cursor.clone().unwrap(), &folded).await.unwrap(), 2, "{sort:?}");
+        let (rest, _, _) = list_sessions_page(&pool, cursor.as_deref(), 10, &folded).await.unwrap();
+        assert_eq!(ids(rest), vec![made[3].clone(), made[1].clone()], "{sort:?}");
+    }
+    let api = ["/w/api".to_string()];
+    let one = SessionListFilter { workspaces: &api, scheduled_task: Some("nightly"), ..Default::default() };
+    assert_eq!(ids(list_sessions_page(&pool, None, 10, &one).await.unwrap().0), vec![made[5].clone(), made[2].clone(), made[0].clone()]);
+    let mut run_ids = task_run_ids(&pool, "/w/api", "nightly").await.unwrap();
+    run_ids.sort();
+    let mut want = vec![made[0].clone(), made[2].clone(), made[5].clone()];
+    want.sort();
+    assert_eq!(run_ids, want);
+}
+
+// A pinned run leaves the unpinned list: the automation's row there is its
+// newest unpinned run, and the pinned list holds the pinned one.
+#[tokio::test]
+async fn a_pinned_newest_run_leaves_its_automation_in_the_unpinned_list() {
+    let (_d, pool) = fresh().await;
+    let mut made = vec![];
+    for _ in 0..3 {
+        made.push(create_session(&pool, NewSession { workspace: "/w/api".into(), scheduled_task_name: Some("nightly".into()), ..Default::default() }).await.unwrap().id);
+    }
+    set_session_pinned(&pool, &made[2], true).await.unwrap();
+    set_session_pinned(&pool, &made[0], true).await.unwrap();
+    let ids = |rows: Vec<appv3_db::ChatSession>| rows.into_iter().map(|s| s.id).collect::<Vec<_>>();
+    let unpinned = SessionListFilter { pinned: Some(false), fold_runs: true, ..Default::default() };
+    assert_eq!(ids(list_sessions_page(&pool, None, 10, &unpinned).await.unwrap().0), vec![made[1].clone()]);
+    let pinned = SessionListFilter { pinned: Some(true), fold_runs: true, ..Default::default() };
+    assert_eq!(ids(list_sessions_page(&pool, None, 10, &pinned).await.unwrap().0), vec![made[2].clone()]);
+}
+
+// A folder's last activity is its newest message, or its newest session's
+// creation when that has no message.
+#[tokio::test]
+async fn last_activity_is_the_newest_per_workspace() {
+    let (_d, pool) = fresh().await;
+    let mut made = vec![];
+    for ws in ["/w/api", "/w/api", "/w/web"] {
+        made.push(create_session(&pool, NewSession { workspace: ws.into(), ..Default::default() }).await.unwrap().id);
+    }
+    for (id, at) in [(&made[0], Some("2026-01-02 00:00:00.000000")), (&made[1], Some("2026-01-01 00:00:00.000000")), (&made[2], None)] {
+        sqlx::query("UPDATE chat_sessions SET last_message_at = ?, created_at = '2025-06-01 00:00:00.000000' WHERE id = ?").bind(at).bind(id).execute(&pool).await.unwrap();
+    }
+    let at = last_activity_by_workspace(&pool).await.unwrap();
+    assert_eq!(at.len(), 2);
+    assert!(at["/w/api"].starts_with("2026-01-02 00:00:00"), "{at:?}");
+    assert!(at["/w/web"].starts_with("2025-06-01 00:00:00"), "{at:?}");
 }

@@ -666,7 +666,7 @@ describe('Vim mode — the real file viewer registers / only when its find bar c
     const markdown = { path: 'README.md', name: 'README.md', size: 32, mtime: 1, mime: 'text/markdown' }
     const view = render(
       <div data-focus-region="dock" tabIndex={-1}>
-        <TextPreview workspace="demo" file={markdown} markdownView="rendered" />
+        <TextPreview workspace="demo" file={markdown} view="rendered" />
       </div>,
     )
     const dock = view.container.querySelector<HTMLElement>('[data-focus-region="dock"]')!
@@ -678,7 +678,7 @@ describe('Vim mode — the real file viewer registers / only when its find bar c
 
     view.rerender(
       <div data-focus-region="dock" tabIndex={-1}>
-        <TextPreview workspace="demo" file={markdown} markdownView="source" />
+        <TextPreview workspace="demo" file={markdown} view="source" />
       </div>,
     )
     await waitFor(() => expect(view.container.querySelector('[data-scroll-capture="true"]')).not.toBeNull())

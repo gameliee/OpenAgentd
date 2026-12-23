@@ -181,6 +181,15 @@ fn remove<T>(v: &mut Vec<(String, T)>, key: &str) -> Option<T> {
     v.iter().position(|(k, _)| k == key).map(|i| v.remove(i).1)
 }
 
+/// Drops the last `units` UTF-16 units of `text`.
+fn drop_tail(text: &mut String, units: usize) {
+    let mut left = units;
+    while left > 0 {
+        let Some(c) = text.pop() else { return };
+        left = left.saturating_sub(c.len_utf16());
+    }
+}
+
 impl TurnState {
     fn fresh(now: Instant) -> Self {
         Self::with_life(StreamEvent::Begin(now))
@@ -399,6 +408,14 @@ impl StreamStore {
                     entry(&mut state.thinking, agent).push_str(t);
                 }
             }
+            "reply_reset" => {
+                let count = |k: &str| data.get(k).and_then(Value::as_u64).unwrap_or(0) as usize;
+                drop_tail(entry(&mut state.content, agent), count("text_chars"));
+                drop_tail(entry(&mut state.thinking, agent), count("thinking_chars"));
+                if let Some(ids) = data.get("tool_call_ids").and_then(Value::as_array) {
+                    state.tool_calls.retain(|tc| !tc.only_announced(agent, ids));
+                }
+            }
             "tool_call" => {
                 let meta = data.get("metadata").filter(|v| v.as_object().is_some_and(|o| !o.is_empty())).cloned();
                 state.tool_calls.push(ToolCallReplay::announced(get_str("tool_call_id"), get_str("name").unwrap_or(""), agent, meta));
@@ -548,8 +565,7 @@ impl StreamStore {
     /// reason.
     pub fn ensure_parked_turn(&self, session_id: &str, row: &appv3_db::PendingQuestion) {
         let qid = appv3_db::codec::api_uuid(&row.id);
-        let questions = row.questions();
-        let env = events::question_asked(&qid, session_id, &row.tool_call_id, &questions);
+        let env = events::question_asked(row);
         let mut turns = self.turns.lock().unwrap();
         if turns.contains_key(session_id) {
             return;

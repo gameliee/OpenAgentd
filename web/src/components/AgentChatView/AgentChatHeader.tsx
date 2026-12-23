@@ -491,6 +491,7 @@ function PhoneChatNavBar({ onBack, backLabel, workspace, workspaceName, sessionI
   return (
     <>
       <PhoneNavBar
+        data-chat-header=""
         separator="scrolled"
         titleAlign="start"
         back={{ label: backLabel, onBack }}
@@ -524,7 +525,7 @@ function PhoneChatNavBar({ onBack, backLabel, workspace, workspaceName, sessionI
           </div>
         )}
       />
-      <BottomSheet open={infoOpen} onClose={() => setInfoOpen(false)} label="Session info">
+      <BottomSheet open={infoOpen} onClose={() => setInfoOpen(false)} label="Session info" title="Session info">
         <dl data-session-info="" className="flex flex-col px-4 pb-4 text-sm">
           <div className="flex min-h-11 items-center justify-between gap-4 border-b border-(--color-border) last:border-b-0">
             <dt className="text-(--color-text-muted)">Title</dt>

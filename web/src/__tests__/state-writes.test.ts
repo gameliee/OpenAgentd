@@ -113,7 +113,7 @@ const ACCOUNT_COMPUTERS_HOST: ReducerHost = {
 const PROVIDER_CARD_HOST: ReducerHost = {
   file: 'components/settings/pages/settings.models/ProviderCard.tsx',
   siblings: {
-    expanded: 'whether the row is open: a toggle',
+    expandedState: 'whether the row is open when no list owns it (`expanded`): a toggle',
     apiKey: 'the key typed: form input',
     keyLabel: "the new key's name: form input",
     baseUrl: "the server's address: form input",
@@ -142,7 +142,8 @@ const PREVIEW_TAB_SIBLINGS: Record<string, string> = {
   comments: 'the comments collected on this page: data',
   draft: 'the element a comment is being written for: a target',
   agentAction: "the agent's latest command here, shown until a timer clears it: data with an expiry",
-  resized: "whether the Responsive page's size caption shows after a resize: a toggle a timer turns off",
+  resized: "whether the size button says the Responsive page's size after a resize: a toggle a timer turns off",
+  slim: "whether a phone's bar is one line because the page was read downward: a toggle the page's scroll and a tap set",
 }
 
 export const MACHINES: Record<string, MachineEntry> = {
@@ -419,6 +420,7 @@ export const MACHINES: Record<string, MachineEntry> = {
       siblings: {
         why: 'the reason typed for a denial: form input',
         showAll: 'whether a long subject shows every line: a toggle',
+        allowFocused: 'whether Allow once holds focus, so the card can hint the key that allows: focus state',
       },
     },
   },
@@ -437,6 +439,7 @@ export const MACHINES: Record<string, MachineEntry> = {
         update: 'the mirror of desktopUpdate.current for drawing, set only by move',
         tauriReady: "whether the shell's updater is listening; the card and the timer need it",
         nextAutomaticCheckAt: 'when the next automatic check is due: a timer deadline',
+        notesOf: "the version whose What's new is open, or none: a toggle",
       },
     },
   },
@@ -549,9 +552,9 @@ export const MACHINES: Record<string, MachineEntry> = {
       siblings: {
         modifiers: 'the armed Ctrl and Alt keys, mirrored from modifiersRef for drawing',
         focusWithin: 'whether focus is inside the terminal: a fact of the page',
-        commandFieldOn: 'whether the command field shows under the key bar: a saved toggle',
         find: 'the find bar while it shows, with its first query: an inline bar beside any menu',
         hasSelection: "whether the terminal has a selection: xterm's state, mirrored",
+        steering: 'the direction a held finger steering the cursor last sent: the pad it draws, beside any menu',
       },
     },
   },
@@ -608,16 +611,6 @@ export const MACHINES: Record<string, MachineEntry> = {
         shown: 'the mirror of commandOutput.current for drawing, set only by move',
         wake: 'a counter refresh bumps to read again now: a trigger for the read loop',
       },
-    },
-  },
-  'html frame': {
-    file: 'components/WorkspacePanel/html-frame-state.ts',
-    // Held by ``useReducer(htmlFrameStep)`` in ``HtmlFileFrame``.
-    fields: ['htmlFrame'],
-    initial: [],
-    heldIn: {
-      file: 'components/WorkspacePanel/HtmlFileFrame.tsx',
-      siblings: { attempt: 'a counter Retry bumps to open again: a trigger for the open effect' },
     },
   },
   'file text': {
@@ -677,7 +670,7 @@ export const MACHINES: Record<string, MachineEntry> = {
     // Held by ``useReducer(releaseNotesStep)``.
     fields: ['releaseNotes'],
     initial: [],
-    heldIn: { file: 'components/ReleaseNotesDialog.tsx', siblings: { open: 'whether the dialog is up: a toggle' } },
+    heldIn: { file: 'components/ReleaseNotesDialog.tsx', siblings: {} },
   },
   'connection switch': {
     file: 'components/connection-switch-state.ts',

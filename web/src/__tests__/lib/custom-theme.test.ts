@@ -1,10 +1,10 @@
 /**
  * A picked theme reaches the page only as the set for the mode in use,
- * only as checked colour tokens, and the wash only when turned on.
+ * only as checked colour tokens, and its wash automatically when defined.
  */
 import { afterEach, describe, expect, it } from 'bun:test'
 
-import { CUSTOM_THEME_EVENT, CUSTOM_THEME_KEY, applyCustomTheme, readCustomTheme, setCustomTheme, washCss, type CustomThemeChoice } from '@/lib/custom-theme'
+import { CUSTOM_THEME_EVENT, CUSTOM_THEME_KEY, DRIFT_ANIMATION, alignDrift, applyCustomTheme, readCustomTheme, setCustomTheme, washCss, type CustomThemeChoice } from '@/lib/custom-theme'
 import { applyTheme } from '@/lib/theme'
 
 /** The class change reaches the theme through a MutationObserver. */
@@ -14,11 +14,10 @@ const root = document.documentElement
 const harbor: CustomThemeChoice = {
   light: { id: 'plugin.harbor.day', name: 'Harbor day', tokens: { '--bg-page': '#F6F8FB' }, wash: null },
   dark: { id: 'plugin.harbor.night', name: 'Harbor night', tokens: { '--bg-page': '#0D1522', '--color-text': 'rgba(240, 240, 240, 0.9)' }, wash: { stops: [[66, 133, 244], [52, 168, 83]], strength: 1 } },
-  wash: false,
 }
 
 afterEach(() => {
-  setCustomTheme({ light: null, dark: null, wash: false })
+  setCustomTheme({ light: null, dark: null })
   applyTheme('light')
 })
 
@@ -55,21 +54,70 @@ describe('custom theme', () => {
     expect(root.style.getPropertyValue('--color-accent')).toBe('#123456')
   })
 
-  it('shows the wash only when turned on, as a still gradient', async () => {
+  it('applies the wash automatically when the active theme defines one, and clears it otherwise', async () => {
     setCustomTheme(harbor)
     applyTheme('dark')
     await settle()
-    expect(root.dataset.themeWash).toBeUndefined()
-    setCustomTheme({ ...harbor, wash: true })
     expect(root.dataset.themeWash).toBe('')
     expect(root.style.getPropertyValue('--theme-wash')).toBe(washCss(harbor.dark!.wash!))
     expect(washCss(harbor.dark!.wash!)).toBe('linear-gradient(135deg, rgba(66, 133, 244, 0.180), rgba(52, 168, 83, 0.180))')
+
+    applyTheme('light')
+    await settle()
+    expect(root.dataset.themeWash).toBeUndefined()
+    expect(root.style.getPropertyValue('--theme-wash')).toBe('')
+  })
+
+  it('drifts the wash only while the set in use says drift: true', async () => {
+    const drifting: CustomThemeChoice = { ...harbor, dark: { ...harbor.dark!, wash: { ...harbor.dark!.wash!, drift: true } } }
+    applyTheme('dark')
+    setCustomTheme(drifting)
+    expect(root.dataset.themeDrift).toBe('')
+
+    // The light set has no wash: nothing to drift.
+    applyTheme('light')
+    await settle()
+    expect(root.dataset.themeDrift).toBeUndefined()
+
+    // A theme without the field stays still.
+    applyTheme('dark')
+    setCustomTheme(harbor)
+    expect(root.dataset.themeWash).toBe('')
+    expect(root.dataset.themeDrift).toBeUndefined()
+
+    // Only true turns it on, even from storage.
+    localStorage.setItem(CUSTOM_THEME_KEY, JSON.stringify({ ...harbor, dark: { ...harbor.dark, wash: { ...harbor.dark!.wash, drift: 'yes' } } }))
+    applyCustomTheme('dark')
+    expect(root.dataset.themeDrift).toBeUndefined()
+  })
+
+  it('drops legacy top-level wash flags from stored choices and still applies the theme wash', () => {
+    for (const legacyWash of [false, true]) {
+      localStorage.setItem(CUSTOM_THEME_KEY, JSON.stringify({ ...harbor, wash: legacyWash }))
+      const choice = readCustomTheme()
+      expect(Object.keys(choice).sort()).toEqual(['dark', 'light'])
+      expect('wash' in choice).toBe(false)
+      applyCustomTheme('dark', choice)
+      expect(root.dataset.themeWash).toBe('')
+      expect(root.style.getPropertyValue('--theme-wash')).toBe(washCss(harbor.dark!.wash!))
+    }
+  })
+
+  it('starts every surface drift at one time origin and leaves other animations alone', () => {
+    // A surface that opened later started its copy later; aligned, all share one phase.
+    const late = { animationName: DRIFT_ANIMATION, startTime: 6400 } as unknown as Animation
+    const first = { animationName: DRIFT_ANIMATION, startTime: 0 } as unknown as Animation
+    const shimmer = { animationName: 'oa-shimmer', startTime: 6400 } as unknown as Animation
+    alignDrift([late, first, shimmer])
+    expect(late.startTime).toBe(0)
+    expect(first.startTime).toBe(0)
+    expect(shimmer.startTime).toBe(6400)
   })
 
   it('forgets the choice when both modes go back to Paper', () => {
     setCustomTheme(harbor)
     expect(readCustomTheme().dark?.name).toBe('Harbor night')
-    setCustomTheme({ light: null, dark: null, wash: false })
+    setCustomTheme({ light: null, dark: null })
     expect(localStorage.getItem(CUSTOM_THEME_KEY)).toBeNull()
   })
 })

@@ -11,6 +11,25 @@ impl AgentSession {
         db::get_pending_question(&self.pool, &self.session_id()).await.ok().flatten().is_some()
     }
 
+    /// The senders' lock, for a message that may replace the open question. A
+    /// turn that just paused on one still owns the session for a moment, and
+    /// refuses the turn the message starts. Waited out with the lock free:
+    /// the turn needs it to let go. A turn that never does (it died while
+    /// pausing) is waited for 10 s, and then refuses the message as before.
+    pub async fn lock_to_send(&self) -> tokio::sync::MutexGuard<'_, ()> {
+        let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(10);
+        loop {
+            let mut turn = self.turn_generation.subscribe();
+            let guard = self.user_message_lock.lock().await;
+            if !(self.owns_turn() && self.is_awaiting_question_answer()) || tokio::time::Instant::now() >= deadline {
+                return guard;
+            }
+            drop(guard);
+            // Any move of the turn: let go, resumed by an answer, or stopped.
+            let _ = tokio::time::timeout_at(deadline, turn.changed()).await;
+        }
+    }
+
     pub async fn dismiss_pending_question(&self, reason: &str, session_id: Option<&str>) {
         let sid = session_id.map(String::from).unwrap_or_else(|| self.session_id());
         if sid.is_empty() {
@@ -29,7 +48,9 @@ impl AgentSession {
                         // beside the question reads it closed when it ends).
                         if db::codec::db_id(&sid) == db::codec::db_id(&self.session_id()) {
                             self.turn_suspension.lock().unwrap().clear_question();
-                            self.try_transition(Transition::DismissQuestion);
+                            if self.try_transition(Transition::DismissQuestion) {
+                                self.finish_paused_turn(crate::plugins::TurnCompletedStatus::Stopped).await;
+                            }
                         }
                     }
                     Ok(None) => {}
@@ -101,6 +122,7 @@ impl AgentSession {
         // reads the closed question when it ends.
         if self.try_transition(Transition::DismissQuestion) {
             self.emit_status(None);
+            self.finish_paused_turn(crate::plugins::TurnCompletedStatus::Stopped).await;
         }
         Ok(())
     }
@@ -139,6 +161,19 @@ impl AgentSession {
         self.turn_suspension.lock().unwrap().clear_question();
         if self.try_transition(Transition::DismissQuestion) {
             self.emit_status(None);
+            self.finish_paused_turn(crate::plugins::TurnCompletedStatus::Stopped).await;
+        }
+    }
+
+    /// A question the turn paused on was dismissed or superseded: the turn
+    /// is over and no close will run, so its plugin completion is claimed
+    /// here. The turn may still own the session while it releases that
+    /// pause; the claim is one-shot, so its cleanup cannot report it again.
+    pub(super) async fn finish_paused_turn(&self, status: crate::plugins::TurnCompletedStatus) {
+        let sid = self.session_id();
+        let Some(run_id) = self.pending_turn_run_id(&sid) else { return };
+        if let Some(pending) = self.take_turn_completion(&sid, &run_id) {
+            self.emit_turn_completed(pending, status).await;
         }
     }
 

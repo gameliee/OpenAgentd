@@ -8,7 +8,7 @@
 import '@testing-library/jest-dom'
 import { afterEach, beforeEach, describe, expect, it, mock } from 'bun:test'
 import { fakeMatchMedia } from '@/__tests__/helpers/comp-nz/module-stubs'
-import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act, cleanup, within, fireEvent, render, screen, waitFor } from '@testing-library/react'
 
 const fn = (impl: (...args: never[]) => unknown) => mock(impl as unknown as (...args: unknown[]) => unknown)
 
@@ -88,7 +88,6 @@ const { useTerminalStore, _resetTerminalStoreForTests } = await import('@/stores
 const REAL_VIEW: string = '../../../components/Terminal/TerminalView.tsx?real'
 const { TerminalView } = (await import(REAL_VIEW)) as typeof import('@/components/Terminal/TerminalView')
 const { onComposerInsert } = await import('@/lib/composer/composer-insert')
-const { TERMINAL_COMMAND_FIELD_KEY } = await import('@/components/Terminal/TerminalCommandField')
 
 const realMatchMedia = window.matchMedia
 /** A phone (narrow, touch) or a desktop window (wide, mouse). */
@@ -123,8 +122,8 @@ beforeEach(() => {
   term.element = undefined
   term.buffer.active.type = 'normal'
   term.scrollLines.mockClear()
-  localStorage.removeItem(TERMINAL_COMMAND_FIELD_KEY)
   term.select.mockClear()
+  localStorage.removeItem('oad:terminal-font-size')
   term.paste.mockClear()
   keyboard(false)
 })
@@ -172,6 +171,13 @@ async function hold(from: { x: number; y: number }, to?: { x: number; y: number 
   touch('pointerUp', (to ?? from).x, (to ?? from).y)
 }
 
+/** Whether the browser's touchend after the last lift was stopped (no mouse events, no click, no focus). */
+function liftStopped() {
+  const event = new TouchEvent('touchend', { bubbles: true, cancelable: true })
+  screen.getByTestId('terminal-surface').dispatchEvent(event)
+  return event.defaultPrevented
+}
+
 /** Press a control as a finger does: the press, then its click. */
 function press(element: HTMLElement) {
   fireEvent.pointerDown(element, { pointerType: 'touch' })
@@ -203,10 +209,33 @@ describe('phone: hold to select', () => {
     expect(screen.queryByRole('toolbar', { name: 'Selection' })).toBeNull()
   })
 
-  it('a hold then a drag widens the selection across lines; Add to chat gets exactly those', async () => {
+  it('a hold then a drag steers the cursor: arrow keys per cell, the pad shows the way, nothing stays selected', async () => {
     device('phone')
     await openTerminal()
-    await hold(cell(0, 2), cell(23, 3))
+    touch('pointerDown', cell(5, 1).x, cell(5, 1).y)
+    await wait(600)
+    touch('pointerMove', cell(8, 1).x, cell(8, 1).y)
+    expect(sent.filter((data) => data === '\x1b[C')).toHaveLength(3)
+    expect(screen.getByTestId('terminal-steer-pad').getAttribute('data-direction')).toBe('right')
+    // Back to a cell and a bit right of the start: the arrows it owes, the other way.
+    touch('pointerMove', cell(6, 1).x + 3, cell(6, 1).y)
+    expect(sent.filter((data) => data === '\x1b[D')).toHaveLength(2)
+    expect(screen.getByTestId('terminal-steer-pad').getAttribute('data-direction')).toBe('left')
+    touch('pointerUp', cell(6, 1).x + 3, cell(6, 1).y)
+    expect(screen.queryByTestId('terminal-steer-pad')).toBeNull()
+    expect(selection).toBe('')
+    expect(screen.queryByRole('toolbar', { name: 'Selection' })).toBeNull()
+  })
+
+  it('a selection widened by its handle across lines goes to the chat exactly', async () => {
+    device('phone')
+    await openTerminal()
+    await hold(cell(0, 2))
+    const end = screen.getByTestId('selection-handle-end')
+    const target = cell(23, 3)
+    fireEvent.pointerDown(end, { pointerType: 'touch', pointerId: 7, clientX: target.x, clientY: target.y + 10 })
+    fireEvent.pointerMove(end, { pointerType: 'touch', pointerId: 7, clientX: target.x, clientY: target.y + 10 })
+    fireEvent.pointerUp(end, { pointerType: 'touch', pointerId: 7 })
     expect(selection).toBe('test b ... FAILED\nassertion failed: x == 1')
     const inserted: string[] = []
     const off = onComposerInsert((block) => inserted.push(block))
@@ -247,20 +276,20 @@ describe('phone: hold to select', () => {
     expect(term.paste).toHaveBeenCalledWith('one\ntwo\nthree')
   })
 
-  it('⋯ opens Select all, Find, Type in a line field and Clear; the line field row turns the field on', async () => {
+  it('⋯ on the selection bar and ⋯ in the key bar open the same actions: Paste, Find, Select all, Clear', async () => {
     device('phone')
+    clipboard('from the clipboard')
     await openTerminal()
     await hold(cell(10, 4))
     press(screen.getByRole('button', { name: 'More actions' }))
-    for (const name of ['Select all', 'Find', 'Type in a line field', 'Clear']) {
-      expect(await screen.findByRole('button', { name })).toBeInTheDocument()
-    }
-    press(screen.getByRole('button', { name: 'Type in a line field' }))
-    const field = await screen.findByRole('textbox', { name: 'Command' })
-    fireEvent.change(field, { target: { value: 'echo "xin chào"' } })
-    fireEvent.submit(field.closest('form')!)
-    expect(sent).toEqual(['echo "xin chào"', '\r'])
-    expect(localStorage.getItem(TERMINAL_COMMAND_FIELD_KEY)).toBe('on')
+    const names = async () => Array.from((await screen.findByRole('dialog', { name: 'Terminal' })).querySelectorAll('button')).map((b) => b.textContent)
+    expect(await names()).toEqual(['Paste', 'Find', 'Select all', 'Larger text', 'Smaller text', 'Clear'])
+    fireEvent.keyDown(document.activeElement ?? document.body, { key: 'Escape' })
+    await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Terminal' })).toBeNull())
+    press(screen.getByRole('button', { name: 'More terminal actions' }))
+    expect(await names()).toEqual(['Paste', 'Find', 'Select all', 'Larger text', 'Smaller text', 'Clear'])
+    await act(async () => press(screen.getByRole('button', { name: 'Paste' })))
+    expect(term.paste).toHaveBeenCalledWith('from the clipboard')
   })
 
   it('a tap after a selection clears it', async () => {
@@ -272,10 +301,20 @@ describe('phone: hold to select', () => {
     touch('pointerUp', 200, 200)
     expect(selection).toBe('')
     expect(screen.queryByRole('toolbar', { name: 'Selection' })).toBeNull()
+    // Only that: the release is stopped, so xterm takes no click and the keyboard stays down.
+    expect(liftStopped()).toBe(true)
+  })
+
+  it('a tap with nothing selected is left to xterm, which brings the keyboard up', async () => {
+    device('phone')
+    await openTerminal()
+    touch('pointerDown', 200, 200)
+    touch('pointerUp', 200, 200)
+    expect(liftStopped()).toBe(false)
   })
 })
 
-describe('phone: key bar and command field', () => {
+describe('phone: key bar', () => {
   it('sends Ctrl+← as a word jump and releases Ctrl', async () => {
     device('phone')
     keyboard(true)
@@ -285,6 +324,24 @@ describe('phone: key bar and command field', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Arrow left' }))
     expect(sent).toEqual(['\x1b[1;5D'])
     expect(screen.getByRole('button', { name: 'Ctrl' })).toHaveAttribute('aria-pressed', 'false')
+  })
+
+  it('a quick second tap locks Ctrl for every key until it is tapped again', async () => {
+    device('phone')
+    keyboard(true)
+    await openTerminal()
+    const ctrl = () => screen.getByRole('button', { name: /^Ctrl/ })
+    fireEvent.click(ctrl())
+    fireEvent.click(ctrl())
+    expect(ctrl().getAttribute('aria-label')).toBe('Ctrl, locked')
+    act(() => typed('c'))
+    act(() => typed('d'))
+    expect(sent).toEqual(['\x03', '\x04'])
+    expect(ctrl()).toHaveAttribute('aria-pressed', 'true')
+    fireEvent.click(ctrl())
+    expect(ctrl()).toHaveAttribute('aria-pressed', 'false')
+    act(() => typed('c'))
+    expect(sent.at(-1)).toBe('c')
   })
 
   it("with the keyboard down, answers a prompt (↓ then Enter), and no key brings the keyboard up", async () => {
@@ -374,17 +431,47 @@ describe('phone: touch gestures on the terminal', () => {
     expect(term.scrollLines.mock.calls.length).toBe(typedAt)
   })
 
-  it('two fingers do nothing: no scroll, no size change, no key', async () => {
+  it('a pinch sets the terminal text size on this device, 10–20px, with a label while it changes; nothing else', async () => {
     device('phone')
     await openTerminal()
     touch('pointerDown', 100, 100, 1)
     touch('pointerDown', 200, 100, 2)
-    touch('pointerMove', 260, 160, 2)
-    touch('pointerUp', 260, 160, 2)
+    // 100px apart, then 130: 13px × 1.3 ≈ 17.
+    touch('pointerMove', 230, 100, 2)
+    expect(term.options.fontSize).toBe(17)
+    expect(screen.getByText('Text size 17')).toBeInTheDocument()
+    // Far apart: held at 20.
+    touch('pointerMove', 400, 100, 2)
+    expect(term.options.fontSize).toBe(20)
+    touch('pointerUp', 400, 100, 2)
     touch('pointerUp', 100, 100, 1)
-    expect(term.options.fontSize).toBe(13)
+    expect(localStorage.getItem('oad:terminal-font-size')).toBe('20')
     expect(term.scrollLines).not.toHaveBeenCalled()
     expect(sent).toEqual([])
+    // A pinch in from there, past the floor: 10.
+    touch('pointerDown', 100, 100, 1)
+    touch('pointerDown', 300, 100, 2)
+    touch('pointerMove', 110, 100, 2)
+    touch('pointerUp', 110, 100, 2)
+    touch('pointerUp', 100, 100, 1)
+    expect(term.options.fontSize).toBe(10)
+  })
+
+  it('⋯ has Larger and Smaller text, which stay open, and Text size from Settings once one was picked', async () => {
+    device('phone')
+    await openTerminal()
+    press(screen.getByRole('button', { name: 'More terminal actions' }))
+    const sheet = await screen.findByRole('dialog', { name: 'Terminal' })
+    expect(within(sheet).queryByRole('button', { name: 'Text size from Settings' })).toBeNull()
+    press(within(sheet).getByRole('button', { name: /^Larger text/ }))
+    press(within(sheet).getByRole('button', { name: /^Larger text/ }))
+    expect(term.options.fontSize).toBe(15)
+    press(within(sheet).getByRole('button', { name: /^Smaller text/ }))
+    expect(term.options.fontSize).toBe(14)
+    expect(localStorage.getItem('oad:terminal-font-size')).toBe('14')
+    press(within(sheet).getByRole('button', { name: 'Text size from Settings' }))
+    await waitFor(() => expect(term.options.fontSize).toBe(13))
+    expect(localStorage.getItem('oad:terminal-font-size')).toBeNull()
   })
 
   it('a double tap sends nothing', async () => {

@@ -19,7 +19,7 @@ import { useNeedsYouCount } from '@/hooks/use-needs-you-badge'
 import { useChatWorkspace, useCheckoutLabel } from '@/queries/useChatWorkspace'
 import { clearFreshDesktopWindow, isFreshDesktopWindow } from '@/lib/fresh-window'
 import { useIsPhone } from '@/hooks/use-is-phone'
-import { moveAppToBackground, useBackHandler } from '@/lib/back-button'
+import { moveAppToBackground, useBackHandler } from '@/lib/back/back-button'
 import { useLayoutStore } from '@/stores/useLayoutStore'
 import { useServersScreenStore } from '@/stores/useServersScreenStore'
 import { useDashboardCanvasStore } from '@/stores/useDashboardCanvasStore'
@@ -146,7 +146,7 @@ function AgentLayoutBase() {
   // Servers is the phone's bottom level: Android Back there leaves the app
   // rather than walking back through the chats it has shown. On Sessions,
   // Back goes down to Servers (the stack over Servers registers it).
-  useBackHandler(atServers, moveAppToBackground)
+  useBackHandler(atServers, moveAppToBackground, { root: true })
   // The banner, the server chip or a scanned link asked for Servers.
   const serversRequest = useServersScreenStore((state) => state.request)
   useEffect(() => {

@@ -43,10 +43,13 @@ dismissed by drag.
 
 **A phone is a navigation stack** (`useIsPhone`: `useIsMobile` on a
 touch-first device; a narrow mouse window and a tablet keep the drawer
-layout). Three levels, all mounted: `components/phone/PhoneStack` holds
-Sessions with a chat pushed over it, and that stack is the page of a second
-`PhoneStack` over Computers. Only one of the two takes the edge swipe and
-Back at a time.
+layout): Computers › Sessions › (Dashboard ›) Chat › Canvas, all mounted.
+`components/phone/PhoneStack` holds Sessions with a chat (or the
+Dashboard) pushed over it, and that stack is the page of a second
+`PhoneStack` over Computers; the canvas is a third, over the chat. Only
+the top stack takes the edge swipe and Back. A gesture that starts inside
+a sheet, an alert or an action sheet belongs to it and never reaches a
+stack underneath.
 
 - **Computers** (`/servers`, `components/phone/ServersScreen`, loaded lazily)
   is the bottom level: a large **Computers** title and one muted line over
@@ -55,8 +58,10 @@ Back at a time.
   **Account devices**. Settings splits them: Local servers
   (`AppBackendPanel`) and Account devices. The row in use offers
   **Sessions ›** back up to its list; **Use** on another switches the app to
-  it and lands on that computer's Sessions. While a computer answers, a swipe
-  left anywhere on Computers pulls Sessions in (the reverse of Back); with
+  it and lands on that computer's Sessions. A phone that just joined an
+  account with one computer opens it by itself, once. While a computer answers, a swipe
+  left from the right edge of Computers pulls Sessions in (the reverse of
+  Back), never while a sheet is open; with
   none connected it gives a little and springs back with an error tick. On
   every platform a row keeps one button (Use, Start and use, Sessions ›, or
   Details on the one in use where there is no Sessions); Details, Edit and
@@ -100,8 +105,10 @@ Back at a time.
   red). A **full swipe**, as Mail's, follows the finger past the actions
   with no rubber band; past 60% of the row Delete grows over Pin with a
   medium tap (backing off gives a soft one) and letting go deletes. Delete
-  asks nothing either way: the row leaves with a "Chat deleted" toast and
-  Undo. A long press opens a row's menu, so rows have no ⋯ here.
+  asks nothing either way: the row leaves with a "Session deleted" toast and
+  Undo. While a row's actions show, a tap anywhere else only closes them.
+  A long press opens a row's menu and never also opens the row, so rows
+  have no ⋯ here.
   **New session** is a round 52px primary button floating at the bottom right,
   under the thumb, over the list (the list's end leaves room for it). It
   taps a soft haptic and pushes a draft that is already built; held, it
@@ -111,42 +118,75 @@ Back at a time.
   **Search** happens in place: the field moves under the bar with a
   **Cancel** beside it, and the list gives way to results under the field.
   Before anything is typed it shows **Recently opened** (the latest eight
-  sessions), never an empty pane.
+  sessions), never an empty pane. Android Back cancels the search before
+  it leaves the screen, here and in Settings.
   The command palette has no button on a phone; ⌘K opens it from a
   hardware keyboard.
 - **A chat or a draft is pushed** over it from the right; Sessions drifts a
   third of the way left under a scrim. The chat's bar is `PhoneNavBar`:
-  ‹ Sessions in the accent, the title over its workspace (a tap opens Chat
-  info), and canvas on the right (a 20px glyph in the accent, with the
+  ‹ Sessions in the accent, the title over its workspace (a tap opens
+  Session info), and canvas on the right (a 20px glyph in the accent, with the
   count of uncommitted files while the canvas is closed).
 - **Back is by level, not by history**: ‹, a swipe from the left edge (it
   follows the finger and springs on with its speed) and Android Back all go
-  to the parent: a chat to Sessions, Sessions to Computers. A link or a
+  to the parent: the canvas to the chat, a chat to Sessions, Sessions to
+  Computers. Every push, by tap or swipe, gives one soft tap. A link or a
   notification opens the chat with Sessions under it; Android
-  Back on Computers sends the app to the background.
+  Back on Computers sends the app to the background. In the Android app
+  the left edge of a pushed page is ours (gesture exclusion) and Back runs
+  through the system's predictive back. A right-edge swipe on the chat opens
+  the canvas as a page, and the left-edge swipe goes back from it (Android's
+  system Back can take that edge first). A half-written editor asks before
+  Back leaves it.
 - **The composer takes a vertical swipe**: up on the box raises the soft
   keyboard (focus is given on `touchend`, the gesture iOS needs), down puts
-  it away, as dragging the transcript does. A message that can still
+  it away. Scrolling the transcript keeps the keyboard, so you can read back
+  and type; a tap on its plain text puts it away. A message that can still
   scroll keeps the swipe, and the tray and suggestion menus above the box
   are left alone. The box lets the browser pan it sideways only
   (`touch-action: pan-x pinch-zoom`, the field too while it has nothing to
   scroll): a vertical pan cancels the pointer, and focus without that
   user activation raises no keyboard (measured on Android Chrome).
 - **The canvas** is a page pushed over the chat (‹ Chat, full screen). The
-  "+" menu and the model picker are sheets with two detents (half and
-  nearly full height; `BottomSheet` `detents`). Settings, Automations and
-  Usage are sheets: the full width, 12px top corners, a grabber, the bar's
-  ‹ parent on the left, the title centred and **Done** on the right; a
-  Settings section is pushed over the list and swipes back. Android puts a
-  bare ← and a left-aligned title in the same bars.
+  "+" menu is a sheet with two detents (half and nearly full height;
+  `BottomSheet` `detents`) when its content is taller than half the screen,
+  otherwise one at its content's height, and always opens on its main page; the model
+  picker ("Model and thinking") keeps one height.
+- **One sheet header, one way to close.** Settings, Automations and Usage
+  are full sheets: the full width, 12px top corners, a grabber, then one
+  44px bar: ‹ parent on the left, the title centred and **Done** (or
+  **Save** in an editor) on the right. A root list (Settings, Automations,
+  Usage) shows its large title under the bar instead. A swipe down on the
+  grabber, the bar, or content already scrolled to the top closes the
+  sheet. A Settings section, and every page under it (a model provider, a
+  skill, Remote control, the agent and memory editors), is pushed inside
+  the sheet with the same bar and swipes back. Leaving an editor with
+  unsaved text asks "Discard changes?" once, by ‹, Back or swipe, and
+  Discard drops the text. A bottom sheet with a name shows it as a small
+  title under the grabber. A phone draws no ✕: Done, Back and the swipe
+  close every sheet. Android puts a bare ← and a left-aligned title in the
+  same bars.
+- **Forms are sheets.** Create worktree, New agent, New memory page and
+  Add by address open as bottom sheets (`DialogContent sheet`) with
+  Cancel · title · Create in the bar, so the main button is never under the
+  keyboard.
+- **Desktop-only controls are not shown**: Plugins' Reload and its
+  `agentd plugin add` hint, and Keyboard shortcuts unless a hardware
+  keyboard is attached.
 - **Menus are action sheets** (`ui/action-sheet`): a long press (one
-  medium haptic, from the gesture) or ⋯ opens the item's title, 44px rows
-  with a 16px icon, a destructive row last in red, and **Cancel** in its own
-  group under them. No floating menus on a phone. In the iOS app a session
+  medium haptic, from the gesture; the WebView's own long-press vibration
+  is off) or ⋯ opens the item's title, then 44px text-only rows (no
+  icons), a destructive row last in red. There is no Cancel row: a tap
+  outside or a pull down closes it. A ⋯ with one item is that item as a
+  row instead. No floating menus on a phone: every choice menu (theme,
+  schedule, Where, Model for titles, the workspace chip, the context ring,
+  Find file) is an action sheet or a bottom sheet. In the iOS app a session
   and a workspace use the system action sheet instead.
 - **Confirms are alerts** on an iOS-style phone: a centred 270px card, Cancel
   and the action full width under a hairline, a destructive action in red
-  and never the default. Android keeps Material's text buttons.
+  and never the default. The title fits one line, the body says what is
+  lost ("unsaved changes"), and actions too long to sit side by side
+  stack. Android keeps Material's text buttons.
 
 ## Phone system
 
@@ -158,11 +198,14 @@ in `.agents/plans/phone-ux-sweep-one-design-system-end-to-end-a0dfe956/mockups/`
   ring, lint `stray-blue`), needs-you is orange (a question, a plan to
   approve, a sign-in), error is red, done-and-unread is the accent dot,
   idle is hollow. Sessions puts Needs you and Running above the
-  workspaces. The connection dot is never green while the server does not
-  answer.
+  workspaces, and says "Needs you" once: the section names it, its rows
+  sit in a card, and the Dashboard row counts only what is working. The
+  connection dot is never green while the server does not answer.
 - **One thumb.** Rows and controls are 40px (44px in the Android app), and
   bar buttons and Send keep a 44px touch area (Phone scale); the primary
-  action of a screen sits in its lower half; nothing depends on hover.
+  action of a screen sits in its lower half; nothing depends on hover. On
+  an iPhone SE or mini (375pt) only the text gets smaller; rows and
+  controls stay 40px. A segmented control's whole track picks a segment.
 - **Motion.** Screens, sheets and pushes move on `--ease-sheet` or the
   critically damped spring of `lib/drawer-motion.ts`, carrying the finger's
   speed and never crossing their target. The overshooting
@@ -192,7 +235,8 @@ in `.agents/plans/phone-ux-sweep-one-design-system-end-to-end-a0dfe956/mockups/`
   folder chip: no heading, no suggestions.
 - **Above the composer, in this order:** the open question (pinned, orange
   frame, 48pt options; the transcript draws no card of its own for it), the plan
-  awaiting approval ("View" opens it full screen with Approve pinned), one
+  awaiting approval ("View" or "Open plan" opens the canvas's Plan page full
+  screen with Approve pinned), one
   28pt status line (the run on the left, "Running · step 7 · 3:12" while the
   agent works, "Waiting for you" while an approval or a question is open; it
   slides open and closed, instantly under reduced motion, so the transcript
@@ -207,8 +251,9 @@ in `.agents/plans/phone-ux-sweep-one-design-system-end-to-end-a0dfe956/mockups/`
   edit or clear there; there is no ✕.
 - **Run control.** Mid-turn, Send is one pill: a tap steers, a long press
   opens an action sheet (Steer now, Send after this turn finishes, Stop and
-  send). Stop gives a medium haptic and a "Stopped" toast whose **Resume**
-  sends "Continue".
+  send). Stop gives a medium haptic, and the stopped turn ends on
+  "Stopped · Resume" in the transcript (Resume only on the last turn,
+  where it sends "Continue").
 - **Settings.** A switch or a short number sits right of its label at every
   width, with the description running the full row under both (iOS footer);
   other controls stack under the label.
@@ -216,7 +261,7 @@ in `.agents/plans/phone-ux-sweep-one-design-system-end-to-end-a0dfe956/mockups/`
   row (`--bg-key`, `--color-text-2`; per-section hues read as noise), no
   descriptions; each section's page carries its own.
 - **The chat bar.** ‹ Sessions, the title and canvas (Mobile
-  shell). A tap on the title opens Chat info.
+  shell). A tap on the title opens Session info.
 - **Long press is the context menu.** A prompt, a session row, a server row
   and a workspace row open an action sheet on a hold, with one medium
   haptic. An agent's reply keeps the system's text selection instead.
@@ -228,21 +273,30 @@ in `.agents/plans/phone-ux-sweep-one-design-system-end-to-end-a0dfe956/mockups/`
   wrapped sentence with its code inline.
 - **Lists read like iOS.** The empty canvas page (views: Changes, History,
   Plan…; tools: Terminal, Preview, Find file) and the worktree sheet are
-  grouped 44pt rows with counts; a
+  grouped 44pt rows with counts, in the same order and names in a
+  repository and in a Chat; Automations and Usage close the canvas list in
+  their own "On <computer>" group, since they belong to the computer, not
+  the chat; a
   scheduled task has an on/off switch and its schedule as a sentence;
   filters that pin over a list fit in one line (three segments at most),
   and every Settings list (Models, Agents, Skills, Connectors) pins its filter.
 - **The canvas bar says whose canvas it is.** The bar's subtitle is Canvas
   and, for the plan, its status (Canvas · rev N · Needs you); the tab's own
   actions sit beside "+". The tab strip names the open tab and shows while
-  any tab is open, one or many.
+  any tab is open, one or many; when it scrolls, the active tab and its ✕
+  stay in view.
 - **Thumb reach and full screens.** Jump to latest is a round ↓ at the
   right corner; Preview's address bar sits at the bottom. A memory page
-  edits full screen with Save in the bar and a formatting bar above the
-  keyboard. Side questions, turn details, Usage filters and the + menu's
+  edits as a page pushed inside Settings with Save in the bar and a
+  formatting bar above the keyboard. Side questions, turn details, Usage filters and the + menu's
   Tools open as sheets; the update notice starts as a one-line banner.
 - **Notices.** A banner is one line under the bar with at most one action;
-  details open in a sheet. It never covers the transcript.
+  details open in a sheet. It never covers the transcript. Toasts sit at
+  the bottom, above the composer (Notices in `navigation.md`).
+- **Notifications.** The app asks for permission the first time you send
+  a message, with one line saying why, never when an event arrives. The
+  chat you have open while the app is in front sends no "Done"
+  notification.
 - **Offline is told, not hidden.** Health is checked whatever the network
   state (React Query `networkMode: 'always'`), again on `offline` and on
   return to the foreground, so the dot turns red and the banner reads

@@ -234,6 +234,27 @@ export function appendStreamedInto(
   blocks.push({ id: generateBlockId(), type, content: text })
 }
 
+/**
+ * Take back the end of what streamed in: the last ``text`` and ``thinking``
+ * characters and the ``toolCallIds`` that never started. Anything between
+ * them (a "retrying" notice) stays, and so does all before the user's message.
+ */
+export function dropStreamedInto(blocks: ContentBlock[], text: number, thinking: number, toolCallIds: readonly string[]): void {
+  const left = { text, thinking }
+  const view = readBlocks(blocks)
+  for (let i = view.length - 1; i >= 0 && view[i].type !== 'user'; i--) {
+    const block = view[i]
+    if (block.type === 'text' || block.type === 'thinking') {
+      const dropped = Math.min(left[block.type], block.content.length)
+      left[block.type] -= dropped
+      if (dropped === block.content.length) blocks.splice(i, 1)
+      else if (dropped > 0) blocks[i] = { ...block, content: block.content.slice(0, -dropped) }
+    } else if (block.toolCallId && block.toolArgs === undefined && toolCallIds.includes(block.toolCallId)) {
+      blocks.splice(i, 1)
+    }
+  }
+}
+
 export function appendThinking(
   blocks: ContentBlock[],
   text: string,
@@ -378,6 +399,7 @@ function completedTool(
     toolResult: omitted ? undefined : toolResult,
     ...(omitted ? { toolResultBytes: toolResult.omittedBytes } : {}),
     ...(omitted && toolResult.scriptRun ? { toolScriptRun: toolResult.scriptRun } : {}),
+    ...(omitted && toolResult.exitCode !== undefined ? { toolExitCode: toolResult.exitCode } : {}),
     durationMs: clientElapsedMs ?? block.durationMs,
     serverDurationMs: serverDurationMs ?? block.serverDurationMs,
     extra: extra ? { ...(block.extra ?? {}), ...extra } : block.extra,
@@ -387,9 +409,10 @@ function completedTool(
 /**
  * What a finished call brought: its result text, or how many bytes of it
  * stayed on the server (``result_omitted``) for the card to fetch, with
- * what a script's closed row says meanwhile.
+ * what a script's closed row says and a failed shell command's exit code
+ * meanwhile.
  */
-export type ToolResultArrival = string | { omittedBytes: number; scriptRun?: ScriptRunSummary } | undefined
+export type ToolResultArrival = string | { omittedBytes: number; scriptRun?: ScriptRunSummary; exitCode?: number } | undefined
 
 /** tool_end event — the call finished. See ``initToolInto``. */
 export function completeToolInto(

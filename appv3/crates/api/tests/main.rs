@@ -8,11 +8,13 @@
 //! Run one file's tests with `cargo nextest run -p appv3-api <file_stem>::`.
 
 mod agent_profiles;
+mod approval_open_history;
 mod cloud_approval_key_stdin;
 mod cloud_client_only_e2e;
 mod cloud_controller_e2e;
 mod cloud_e2e;
 mod cloud_host;
+mod cloud_hosted_model_e2e;
 mod cloud_invite_e2e;
 mod cloud_names_e2e;
 mod cloud_recover_e2e;
@@ -27,12 +29,15 @@ mod mcp_secrets;
 mod mcp_sign_in;
 mod mcp_startup;
 mod memory_routes;
+mod network_guard;
 mod plugin_bundle_provider;
 mod plugin_bundles;
 mod plugin_host;
 mod plugin_marketplace;
 mod plugin_ui;
 mod provider_credentials;
+mod provider_key_check;
+mod scheduler_runs;
 mod session_activity_list;
 mod session_agents_list;
 mod terminal_ws;

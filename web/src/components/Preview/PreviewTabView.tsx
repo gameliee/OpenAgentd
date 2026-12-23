@@ -1,4 +1,4 @@
-// size-ceiling: 1000 — split the toolbar from the frame and its messages
+// size-ceiling: 893 — split the page messages and coming back from the frame before adding
 /**
  * PreviewTabView — the review dock's built-in web preview.
  *
@@ -14,36 +14,23 @@
  */
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
-import {
-  ArrowLeft,
-  ArrowRight,
-  ExternalLink,
-  MoreHorizontal,
-  MousePointerClick,
-  RefreshCw,
-  RotateCw,
-  Smartphone,
-  SquareTerminal,
-} from 'lucide-react'
 import { useToastStore } from '@/stores/useToastStore'
 import { type PreviewInfo, type PreviewTarget, addRecentPreviewFile, addRecentPreviewUrl, openPreview, previewMode, previewTargetKey, recentPreviewUrls } from '@/api/preview'
-import { Button, buttonVariants } from '@/components/ui/button'
+import { Button } from '@/components/ui/button'
 import { Kbd } from '@/components/ui/kbd'
-import { Chip } from '@/components/ui/chip'
-import { Dropdown, DropdownItem } from '@/components/ui/menu/dropdown'
 import { EmptyState } from '@/components/ui/empty-state'
 import { openExternalUrl } from '@/lib/open-external'
 import { cn } from '@/lib/utils'
 import { usePlatform } from '@/hooks/use-platform'
 import { useIsMobile } from '@/hooks/use-mobile'
 import { WORKSPACE_TREE_STALE_MS, workspaceFileListQueryOptions } from '@/queries/workspace-files'
-import { DEVICE_PRESETS, type DevicePreset, agentDevicePreset, agentRotated, deviceLabel, devicePreset, fitScale, frameCaption, frameSize } from './devices'
-import { PreviewAddress } from './PreviewAddress'
+import { type DevicePreset, agentDevicePreset, agentRotated, deviceLabel, devicePreset, fitScale, frameCaption, frameSize } from './devices'
 import { chatMentionedPages } from './preview-mentions'
 import { RECOVERY_IDLE, isCurrentRecovery, previewRecoveryMachine } from './preview-recovery-state'
 import { type ComposerAnchor, PreviewCommentComposer, PreviewCommentList } from './PreviewComments'
 import { PreviewConsole } from './PreviewConsole'
-import { IconButton } from '@/components/ui/icon-button'
+import { PreviewPagePicker } from './PreviewPagePicker'
+import { PreviewToolbar } from './PreviewToolbar'
 import { useElementSize } from './use-element-size'
 import type { DesignFeedback } from '@/lib/design-feedback'
 import { useShortcut } from '@/lib/keyboard/hooks'
@@ -57,7 +44,7 @@ import { useVimPreviewTarget } from './use-vim-preview-target'
 import { NEXT_DOCK_TAB_CHORD, PREV_DOCK_TAB_CHORD } from '@/lib/app-shortcuts'
 import { useReturnedFeedbackStore } from '@/stores/useReturnedFeedbackStore'
 import { previewListenerKey, usePreviewKeepAliveStore } from '@/stores/usePreviewKeepAliveStore'
-import { type PreviewComment, buildDesignFeedback, commentsFromFeedback, feedbackMatchesTarget, resolveSourceFile, restoreComments } from './preview-comments'
+import { type PreviewComment, buildDesignFeedback, commentsFromFeedback, consoleErrorsForChat, feedbackMatchesTarget, resolveSourceFile, restoreComments } from './preview-comments'
 import {
   NO_PAGE,
   type PreviewPageEvent,
@@ -93,7 +80,7 @@ const AGENT_ACTIVITY_MS = 4000
 const LOADING_CAP_MS = 20_000
 /** Room under a framed page for the line that says its size. */
 const FRAME_CAPTION_PX = 20
-/** How long a Responsive page's size stays on screen after the panel was resized. */
+/** How long the size button says a Responsive page's size after the panel was resized. */
 const RESIZE_CAPTION_MS = 1200
 /** How long Undo stays on offer after comments were removed, as for a deleted session. */
 const COMMENT_UNDO_MS = 10_000
@@ -106,8 +93,12 @@ export interface PreviewTabViewProps {
   navKey: number
   /** Tells the dock which preview listener backs this tab. */
   onPreviewId?: (tabId: string, previewId: string) => void
+  /** The page reported its ``<title>`` (empty when it has none). */
+  onPageTitle?: (tabId: string, title: string, path: string) => void
   /** Hands the design comments to the composer as a design feedback chip. */
   onSendComments?: (feedback: DesignFeedback) => void
+  /** Hands text (the console's errors) to the composer. */
+  onSendText?: (text: string) => void
   /** A URL on another origin was entered: open (or focus) its own tab. */
   onOpenTarget?: (target: PreviewTarget) => void
   /** The tab is the one showing; background tabs ignore shortcuts. */
@@ -145,10 +136,7 @@ function pageKeymap(os: Parameters<typeof frameKeymap>[0], vimMode: boolean) {
   return { ...frameKeymap(os, vimMode ? [...PAGE_EXTRA_CHORDS, ...vimForwardedChords()] : PAGE_EXTRA_CHORDS), ...(vimMode ? { vim: true } : {}), bare: vimMode }
 }
 
-/** A phone's bar tool: 44px and round, a 20px glyph (forced, or the toolbar size wins). */
-const PHONE_TOOL_CLASS = 'size-11! rounded-full! [&_svg]:size-5!'
-
-export function PreviewTabView({ workspace, tabId, target, navKey, onPreviewId, onSendComments, onOpenTarget, active = true, onRequestClose }: PreviewTabViewProps) {
+export function PreviewTabView({ workspace, tabId, target, navKey, onPreviewId, onPageTitle, onSendComments, onSendText, onOpenTarget, active = true, onRequestClose }: PreviewTabViewProps) {
   const reach = previewMode()
   const available = reach !== 'unavailable'
   const { os } = usePlatform()
@@ -194,6 +182,8 @@ export function PreviewTabView({ workspace, tabId, target, navKey, onPreviewId, 
   }, [target.device, target.orientation, navKey])
   const [consoleEntries, setConsoleEntries] = useState<PreviewConsoleEntry[]>([])
   const [consoleOpen, setConsoleOpen] = useState(false)
+  // The page scrolled down: a phone's bar shrinks to one line until it scrolls up or is tapped.
+  const [slim, setSlim] = useState(false)
   const [comments, setComments] = useState<PreviewComment[]>([])
   const [draft, setDraft] = useState<{ element: ElementDescriptor; anchor: ComposerAnchor } | null>(null)
   // The agent's latest command in this page, shown briefly in the toolbar.
@@ -227,7 +217,7 @@ export function PreviewTabView({ workspace, tabId, target, navKey, onPreviewId, 
   const scale = fitScale(size, { width: stage.width - 16, height: stage.height - 16 - FRAME_CAPTION_PX })
   const scaleRef = useRef(scale)
   scaleRef.current = scale
-  // In Responsive the page is as wide as the panel: say its size for a moment while that changes.
+  // In Responsive the page is as wide as the panel: the size button says its size for a moment while that changes.
   const [resized, setResized] = useState(false)
   const measuredRef = useRef(false)
   useEffect(() => {
@@ -250,6 +240,8 @@ export function PreviewTabView({ workspace, tabId, target, navKey, onPreviewId, 
   targetRef.current = target
   const onPreviewIdRef = useRef(onPreviewId)
   onPreviewIdRef.current = onPreviewId
+  const onPageTitleRef = useRef(onPageTitle)
+  onPageTitleRef.current = onPageTitle
   const onRequestCloseRef = useRef(onRequestClose)
   onRequestCloseRef.current = onRequestClose
   // The origin the frame was last loaded from: a relay that restarted on
@@ -351,7 +343,10 @@ export function PreviewTabView({ workspace, tabId, target, navKey, onPreviewId, 
       switch (message.type) {
         case 'ready': {
           movePage({ type: 'ready', down: message.status === 'down', at: performance.now() })
+          setSlim(false)
           setPath(message.path)
+          // The server's "nothing running" page is not the page's own name.
+          if (message.status !== 'down') onPageTitleRef.current?.(tabId, message.title, message.path)
           if (message.doc && message.doc !== docRef.current) {
             // A new page, as in a browser's console without "Preserve log".
             if (docRef.current !== null) setConsoleEntries([])
@@ -365,9 +360,13 @@ export function PreviewTabView({ workspace, tabId, target, navKey, onPreviewId, 
         }
         case 'location':
           setPath(message.path)
+          if (!isPageDown(framePage.current)) onPageTitleRef.current?.(tabId, message.title, message.path)
           break
         case 'leaving':
           movePage({ type: 'leaving' })
+          break
+        case 'scroll':
+          setSlim(message.dir === 'down')
           break
         case 'select': {
           if (modeRef.current !== 'inspect') break
@@ -724,7 +723,7 @@ export function PreviewTabView({ workspace, tabId, target, navKey, onPreviewId, 
   const designDisabled = !ready || pageDown
   const targetHost = targetOrigin ? targetOrigin.replace(/^[a-z]+:\/\//i, '') : null
   const downTitle = `Nothing is running on ${targetHost ?? 'this address'} yet`
-  const consoleLabel = errorCount ? `Console (${errorCount} errors)` : 'Console'
+  const consoleLabel = errorCount ? `Console (${errorCount} ${errorCount === 1 ? 'error' : 'errors'})` : 'Console'
   const designLabel = designDisabled
     ? 'Comment (unavailable on this page)'
     : phone
@@ -762,154 +761,48 @@ export function PreviewTabView({ workspace, tabId, target, navKey, onPreviewId, 
     )
   }
 
-  // A phone's bottom bar: thumb-sized 44px round tools with 20px glyphs.
-  const phoneTool = phone ? PHONE_TOOL_CLASS : undefined
-
   return (
     <div ref={rootRef} className="flex h-full min-h-0 flex-col overflow-clip">
       {/* A phone's bar is last on screen (order-last); the line sits just above it. */}
       {phone && commentingLine}
-      {/* 40px (44px on touch): the address field is 32px (36px on touch), taller than the 28px tool buttons. */}
       {/* A phone puts the bar at the bottom, in thumb reach, as Safari does (mockup J7). */}
-      <div
-        data-preview-toolbar={phone ? 'bottom' : 'top'}
-        className={cn(
-          // @container: the size label and the agent's name give way by the panel's width, not the window's.
-          '@container flex min-h-10 shrink-0 items-center gap-0.5 border-(--color-border-subtle) bg-(--bg-page) px-1 py-1',
-          // Safari's bottom bar: the address as a full-width pill on top, the
-          // tools spread under it in thumb reach.
-          phone ? 'order-last flex-wrap justify-around gap-y-1 border-t px-2 pt-2 pb-[max(0.25rem,env(safe-area-inset-bottom))]' : 'border-b',
-        )}
-      >
-        <IconButton className={phoneTool} label="Back" onClick={() => post({ type: 'history', dir: -1 })} disabled={!ready || pageDown} disabledReason={navReason('back')}>
-          <ArrowLeft size={14} aria-hidden="true" />
-        </IconButton>
-        <IconButton className={phoneTool} label="Forward" onClick={() => post({ type: 'history', dir: 1 })} disabled={!ready || pageDown} disabledReason={navReason('forward')}>
-          <ArrowRight size={14} aria-hidden="true" />
-        </IconButton>
-        <IconButton className={phoneTool} label="Refresh" onClick={() => void reload()}>
-          <RefreshCw size={14} aria-hidden="true" />
-        </IconButton>
-        <PreviewAddress
-          url={displayUrl}
-          workspace={workspace}
-          phone={phone}
-          loading={loading && !pageDown}
-          recent={() => recentPreviewUrls(workspace)}
-          mentioned={() => chatMentionedPages(workspace)}
-          onSubmit={submitUrl}
-          onEdit={() => setAddressError(null)}
-        />
-        {agentAction && (
-          <Chip role="status" title={`The agent is using this page (${agentAction})`}>
-            Agent
-            <span className="sr-only"> is using this page: {agentAction}</span>
-          </Chip>
-        )}
-        <Dropdown
-          aria-label="Device size"
-          value={deviceId}
-          onValueChange={(value) => setDeviceId(devicePreset(value).id)}
-          align="end"
-          dense
-          // rounded-md: a 28px control's corner, not the form trigger's.
-          // dense: 28px on touch too, so it fits the 32px toolbar.
-          // A phone's button is plain like the tools beside it, and takes the
-          // pressed keycap fill while a fixed size is chosen: the page is then
-          // not at the phone's own width.
-          className={phone ? cn('h-11! shrink-0 gap-1 rounded-full! px-3 text-meta [&_svg]:size-5', !size && 'bg-transparent! text-(--color-text-muted)!') : 'h-7 shrink-0 gap-1 rounded-md px-1.5 text-meta'}
-          trigger={null}
-          // The icon always; the size's name once the panel has room for it.
-          renderValue={() => (
-            <span className="flex items-center gap-1">
-              <Smartphone size={12} aria-hidden="true" />
-              <span className="hidden @lg:inline">{preset.label}</span>
-            </span>
-          )}
-        >
-          {DEVICE_PRESETS.map((p) => (
-            <DropdownItem key={p.id} value={p.id}>
-              {p.width ? `${p.label} · ${p.width}×${p.height}` : p.label}
-            </DropdownItem>
-          ))}
-        </Dropdown>
-        {phone && size && (
-          <IconButton className={phoneTool} label={rotated ? 'Rotate back' : 'Rotate'} onClick={() => setRotated((r) => !r)}>
-            <RotateCw size={14} aria-hidden="true" />
-          </IconButton>
-        )}
-        {phone && (
-          <IconButton className={phoneTool} label={designLabel} onClick={() => toggleDesignRef.current()} disabled={designDisabled} pressed={mode === 'inspect'}>
-            <MousePointerClick size={14} aria-hidden="true" />
-          </IconButton>
-        )}
-        {phone ? (
-          // Phones: the rarer tools share one menu, so the address keeps room.
-          <Dropdown
-            aria-label="More preview actions"
-            align="end"
-            dense
-            trigger={
-              <span className="relative flex items-center">
-                <MoreHorizontal size={14} aria-hidden="true" />
-                {errorCount > 0 && (
-                  <span data-console-errors="" aria-hidden="true" className="absolute -top-2 -right-2.5 min-w-4 rounded-full bg-(--color-error) px-1 text-center text-meta leading-4 font-semibold text-(--color-text-on-accent)">
-                    {errorCount > 99 ? '99+' : errorCount}
-                  </span>
-                )}
-              </span>
-            }
-            // overflow-visible: the trigger's label truncates, which would cut the error count.
-            className={cn(buttonVariants({ variant: 'quiet', size: 'icon-dense' }), PHONE_TOOL_CLASS, 'p-0! [&>span]:justify-center [&>span]:overflow-visible [&>svg]:hidden')}
-            panelClassName="w-56"
-          >
-            {[
-              <DropdownItem key="console" onSelect={() => setConsoleOpen((o) => !o)}>{consoleOpen ? 'Hide console' : consoleLabel}</DropdownItem>,
-              <DropdownItem key="open" disabled={openDisabled} onSelect={() => pageUrl && void openExternalUrl(pageUrl)}>{openLabel}</DropdownItem>,
-            ].filter(Boolean)}
-          </Dropdown>
-        ) : null}
-        {!phone && size && (
-          <IconButton className={phoneTool} label="Rotate" onClick={() => setRotated((r) => !r)} pressed={rotated}>
-            <RotateCw size={14} aria-hidden="true" />
-          </IconButton>
-        )}
-        {!phone && (
-        <IconButton className={phoneTool} label={consoleLabel} onClick={() => setConsoleOpen((o) => !o)} pressed={consoleOpen}>
-          <span className="relative">
-            <SquareTerminal size={14} aria-hidden="true" />
-            {errorCount > 0 && (
-              <span className="absolute -top-1.5 -right-2 min-w-3.5 rounded-full bg-(--color-error) px-0.5 text-center text-meta leading-3.5 font-semibold text-(--color-text-on-accent)">
-                {errorCount > 99 ? '99+' : errorCount}
-              </span>
-            )}
-          </span>
-        </IconButton>
-        )}
-        {!phone && (
-        <IconButton
-          className={phoneTool}
-          label={designLabel}
-          onClick={() => toggleDesignRef.current()}
-          disabled={designDisabled}
-          pressed={mode === 'inspect'}
-        >
-          <MousePointerClick size={14} aria-hidden="true" />
-        </IconButton>
-        )}
-        {/* A relayed page lives on this app's relay, which another browser cannot use. */}
-        {!phone && (
-        <IconButton
-          className={phoneTool}
-          label={openLabel}
-          onClick={() => pageUrl && void openExternalUrl(pageUrl)}
-          disabled={openDisabled}
-          disabledReason={reach === 'relay' ? undefined : 'No page loaded yet'}
-        >
-          <ExternalLink size={14} aria-hidden="true" />
-        </IconButton>
-        )}
-      </div>
+      <PreviewToolbar
+        phone={phone}
+        workspace={workspace}
+        url={displayUrl}
+        loading={loading && !pageDown}
+        canNavigate={ready && !pageDown}
+        navReason={navReason}
+        onHistory={(dir) => post({ type: 'history', dir })}
+        onReload={() => void reload()}
+        errorCount={errorCount}
+        onShowErrors={() => setConsoleOpen(true)}
+        recent={() => recentPreviewUrls(workspace)}
+        mentioned={() => chatMentionedPages(workspace)}
+        onSubmit={submitUrl}
+        onEdit={() => setAddressError(null)}
+        agentAction={agentAction}
+        deviceId={deviceId}
+        onDevice={setDeviceId}
+        fixedSize={Boolean(size)}
+        // A phone's panel resizes with its keyboard, not to try a width: no caption there.
+        resizingCaption={!phone && !size && resized ? frameCaption(stage, 1) : null}
+        rotated={rotated}
+        onRotate={() => setRotated((r) => !r)}
+        commentLabel={designLabel}
+        commentDisabled={designDisabled}
+        commenting={mode === 'inspect'}
+        onComment={() => toggleDesignRef.current()}
+        consoleOpen={consoleOpen}
+        consoleLabel={consoleLabel}
+        onToggleConsole={() => setConsoleOpen((o) => !o)}
+        openLabel={openLabel}
+        openDisabled={openDisabled}
+        openDisabledReason={reach === 'relay' ? undefined : 'No page loaded yet'}
+        onOpen={() => pageUrl && void openExternalUrl(pageUrl)}
+        slim={slim && mode !== 'inspect' && !consoleOpen}
+        onExpand={() => setSlim(false)}
+      />
       {!phone && commentingLine}
       {(error || addressError || scriptMissing) && (
         <div role={error || addressError ? 'alert' : 'status'} className={cn('flex shrink-0 items-center gap-2 border-b px-3 py-1.5 text-meta', error || addressError ? 'border-(--color-error)/25 bg-(--color-error-subtle) text-(--color-error)' : 'border-(--color-border-subtle) bg-(--bg-key) text-(--color-text-muted)')}>
@@ -934,7 +827,7 @@ export function PreviewTabView({ workspace, tabId, target, navKey, onPreviewId, 
             className={cn('relative shrink-0 overflow-clip bg-white', size ? 'rounded-control border border-(--color-border-subtle) shadow-sm' : 'h-full w-full')}
             style={size ? { width: size.width * scale, height: size.height * scale } : undefined}
           >
-            {src && (
+            {src && !(pageDown && !active) && (
               <iframe
                 key={frameKey}
                 ref={frameRef}
@@ -955,19 +848,15 @@ export function PreviewTabView({ workspace, tabId, target, navKey, onPreviewId, 
             </p>
           )}
         </div>
-        {!size && resized && !pageDown && (
-          <p role="status" className="pointer-events-none absolute inset-x-0 bottom-2 mx-auto w-fit rounded-full bg-(--bg-card) px-2 py-0.5 font-mono text-meta text-(--color-text-2) shadow-(--shadow-depth)">
-            {frameCaption(stage, 1)}
-          </p>
-        )}
-        {pageDown && (
-          // The proxy's own page keeps retrying underneath; this says the same in the app's colours.
-          <div className="absolute inset-0 bg-(--bg-sidebar)">
-            <EmptyState
-              title={downTitle}
-              body="Start the dev server; this tab retries every 2 seconds. Or type a workspace file path, like docs/index.html, in the address bar."
-            />
-          </div>
+        {(pageDown || (error && !ready)) && (
+          // The proxy's own page keeps retrying underneath (unloaded while the tab is out of sight); this says the same in the app's colours, with pages to open instead.
+          <PreviewPagePicker downHost={pageDown ? targetHost : null} onAskAgent={pageDown && onSendText ? () => onSendText(`Start the dev server for ${targetHost ?? displayUrl} and open it in the Preview tab.`) : undefined}
+            workspace={workspace}
+            current={displayUrl}
+            title={pageDown ? downTitle : "This page couldn't be opened"}
+            body={pageDown ? 'Start the dev server; this tab retries every 2 seconds.' : 'Check the address, or open another page.'}
+            onPick={submitUrl}
+          />
         )}
         {draft && (
           <PreviewCommentComposer
@@ -981,7 +870,12 @@ export function PreviewTabView({ workspace, tabId, target, navKey, onPreviewId, 
         )}
       </div>
       {consoleOpen && (
-        <PreviewConsole entries={consoleEntries} onClear={() => setConsoleEntries([])} onClose={() => setConsoleOpen(false)} />
+        <PreviewConsole
+          entries={consoleEntries}
+          onSend={onSendText && (() => onSendText(consoleErrorsForChat(consoleEntries.filter((e) => e.level === 'error').map((e) => e.message), target.kind === 'file' ? path.replace(/^\//, '') : displayUrl)))}
+          onClear={() => setConsoleEntries([])}
+          onClose={() => setConsoleOpen(false)}
+        />
       )}
       {comments.length > 0 && (
         <PreviewCommentList

@@ -35,6 +35,8 @@ import { useWorkspaceHasGit } from '@/queries/useChatWorkspace'
 import { useSideQuestions } from '@/queries/useSideQuestionsQuery'
 import { useReducedMotion } from '@/hooks/useReducedMotion'
 import { useIsPhone } from '@/hooks/use-is-phone'
+import { useComputerName } from '@/hooks/use-computer-name'
+import { computerMidSentence } from '@/lib/app-backend'
 import {
   PanelResizeHandle,
   ResizableAside,
@@ -49,7 +51,7 @@ import { useLayoutStore } from '@/stores/useLayoutStore'
 import { useUIStore } from '@/stores/useUIStore'
 import { useSessionGoalQuery } from '@/queries/useSessionGoalQuery'
 import type { SessionPlan, WorkspaceFileInfo } from '@/api/types'
-import { type PreviewTarget, lastPreviewUrl, previewsAvailable } from '@/api/preview'
+import { type PreviewTarget, previewsAvailable } from '@/api/preview'
 import {
   type ChangedFileInfo,
 } from './WorkspacePanel/diff-helpers'
@@ -63,6 +65,7 @@ import { PhoneReviewBar } from './WorkspacePanel/PhoneReviewBar'
 import { PhoneBarSlot } from './WorkspacePanel/phone-bar-slot'
 import { usePlanBarStatus } from './PlanReview/plan-bar-status'
 import { useDockFrame } from './WorkspacePanel/useDockFrame'
+import { requestCanvasClose } from './WorkspacePanel/canvas-close-guard'
 import { revealTab } from '@/lib/reveal-tab'
 import { useDockOpenFocus } from './WorkspacePanel/useDockOpenFocus'
 import { useDockQueries } from './WorkspacePanel/useDockQueries'
@@ -97,8 +100,6 @@ import type { DockRequestSlot } from './WorkspacePanel/dock-requests-state'
 import { usePluginDockPanels } from './WorkspacePanel/usePluginDockPanels'
 import { AttachmentTabView, CommandTabView, CommitTabView, DiffTabView, ResultTabView, PlanTabView, SchedulerDockView, TerminalSubPanel, UsageDockView } from './WorkspacePanel/lazy-tab-views'
 
-/** Dev server a new preview tab opens when the workspace has no last URL. */
-const DEFAULT_PREVIEW_URL = 'http://localhost:5173'
 /** Stable empty ref: with no center element the width falls back to the viewport. */
 const NO_CENTER: React.RefObject<HTMLElement | null> = { current: null }
 
@@ -125,6 +126,7 @@ export function WorkspacePanel({
   onFileSelect,
   onAddComment,
   onSendPreviewComments,
+  onSendPreviewText,
   onSendPlanComments,
   onPostPlanComments,
   chatWorkspace = false,
@@ -133,6 +135,7 @@ export function WorkspacePanel({
   coverLead,
   chatTitle = null,
   dragHandlers,
+  phoneBackHandlers,
 }: {
   workspace: string
   open: boolean
@@ -185,6 +188,8 @@ export function WorkspacePanel({
   onAddComment?: (path: string, startLine: number, endLine: number) => void
   /** Adds a preview's design comments to the composer as a chip. */
   onSendPreviewComments?: (feedback: DesignFeedback) => void
+  /** Adds text from a preview (its console errors) to the composer. */
+  onSendPreviewText?: (text: string) => void
   /** Moves the plan review's comments to the composer as a chip (Plan tab: Reply in chat). */
   onSendPlanComments?: (handoff: PlanCommentsHandoff) => void
   /** A phone's Send in the Plan tab: posts the comments without leaving it. */
@@ -196,7 +201,7 @@ export function WorkspacePanel({
    * home-sized repo nor offers whole-home discard/revert actions.
    */
   chatWorkspace?: boolean
-  /** Closes the dock: ⌘W on the empty launcher. */
+  /** Closes the dock: ⌘W on the empty launcher or the last desktop shell exits. */
   onRequestClose?: () => void
   /**
    * The chat header's lead: while the canvas covers the chat, its strip is
@@ -207,6 +212,8 @@ export function WorkspacePanel({
   chatTitle?: string | null
   /** ``useTauriDrag``'s handlers: the tab strip's free space moves the window, as the chat header's does. */
   dragHandlers?: React.HTMLAttributes<HTMLElement>
+  /** A phone's page: the stack's left-edge back swipe (``useEdgeBack``, from the chat). */
+  phoneBackHandlers?: React.HTMLAttributes<HTMLElement>
 }) {
   const prefersReducedMotion = useReducedMotion()
   const platform = usePlatform()
@@ -219,6 +226,10 @@ export function WorkspacePanel({
   // A phone is touch and narrow: its Review panel is a page over the chat. A
   // narrow mouse window (``mobile`` without touch) keeps the drawer.
   const phone = useIsPhone() && mobile
+  // Mid-sentence, as Automations words it: "On this server", "On Drive".
+  const computerName = computerMidSentence(useComputerName().name)
+  // Every way the canvas closes asks first over unsaved input (canvas-close-guard.ts).
+  const requestClose = onRequestClose && (() => requestCanvasClose(onRequestClose))
   // Each preview tab's listener, closed with the last tab using it (DockPreviewPages.tsx).
   const { handlePreviewId, handleTabClosed } = usePreviewListeners()
   // Where you are decides: Chat and a folder without Git have no Changes
@@ -247,6 +258,7 @@ export function WorkspacePanel({
     openDiffTab,
     openCommitTab,
     openPreviewTab,
+    retitlePreviewTab,
     openGitTab,
     openHistoryTab,
     openTerminal,
@@ -265,6 +277,7 @@ export function WorkspacePanel({
     workspace,
     sessionId,
     open,
+    phone: !!phone,
     noGit,
     hasPlan: plan !== null && plan !== undefined,
     hasResult: hasGoal,
@@ -287,7 +300,7 @@ export function WorkspacePanel({
       })
     },
     onStripKeyTab: setStripKeyTabId,
-    onCloseDock: onRequestClose,
+    onCloseDock: requestClose,
   })
   const tabButtonRefs = useRef(new Map<string, HTMLButtonElement>())
   const activateFromStrip = useCallback((id: string, options?: { fromStripKey?: boolean }) => {
@@ -359,7 +372,8 @@ export function WorkspacePanel({
 
   const canPreview = previewsAvailable()
   const openNewPreview = useCallback(() => {
-    openPreviewTab({ kind: 'url', url: lastPreviewUrl(workspace) ?? DEFAULT_PREVIEW_URL })
+    // Loaded on use: it reads the chat, which the startup bundle need not carry.
+    void import('./Preview/preview-mentions').then(({ newPreviewTarget }) => openPreviewTab(newPreviewTarget(workspace)))
   }, [openPreviewTab, workspace])
   const openFilePreview = useCallback((path: string) => {
     openPreviewTab({ kind: 'file', path })
@@ -389,7 +403,7 @@ export function WorkspacePanel({
     onOpenPreview: canPreview ? openNewPreview : undefined,
     onOpenFile: openQuickOpen,
     pluginPanels: pluginDock.items(),
-  }, openIds, { review: changedFiles.length }, { toolsFirst: noGit })
+  }, openIds, { review: changedFiles.length }, { toolsFirst: noGit && !phone })
 
   useEffect(() => {
     if (handledFileOpenKeyRef.current === selectedFileOpenKey) return
@@ -487,7 +501,7 @@ export function WorkspacePanel({
             workspace={workspace}
             file={resolveFileTabInfo(tab.file, filesByPath.get(tab.file.path), changedPaths.get(tab.file.path))}
             onAddComment={onAddComment ? handleAddComment : undefined}
-            renderHtml={canPreview && !chatWorkspace}
+            onOpenPreview={canPreview && !chatWorkspace ? openFilePreview : undefined}
             onOpenFile={openChangedFile}
             isListed={isListedFile}
             listingTruncated={files.data?.truncated === true}
@@ -541,7 +555,7 @@ export function WorkspacePanel({
       case 'preview':
         return null
       default:
-        return <DockLauncher items={openItems} phone={phone} />
+        return <DockLauncher items={openItems} phone={phone} computer={computerName} />
     }
   }
 
@@ -603,6 +617,8 @@ export function WorkspacePanel({
         // Lets reading-column tabs (Plan, Side questions) drop their width cap.
         data-dock-maximized={maximizeState === true || undefined}
         inert={parked}
+        // A phone's page goes back to the chat by the stack's edge swipe.
+        {...(phone ? phoneBackHandlers : undefined)}
         className={cn('relative flex h-full min-h-0 w-full flex-col', !mobile && stagePanelClass, !mobile && captionInset && '[&_[data-dock-strip]]:pr-34.5')}
         onKeyDown={(event) => {
           // Escape gives the chat back from a maximized panel, unless a shell,
@@ -622,7 +638,7 @@ export function WorkspacePanel({
           chatTitle={chatTitle}
           tabStatus={planBarStatus}
           onActionsSlot={setPhoneBarSlot}
-          onRequestClose={onRequestClose}
+          onRequestClose={requestClose}
         />
         <div data-dock-canvas="" data-focus-region="dock" className="relative flex min-h-0 flex-1 flex-col">
           {/* A phone's "+" is in the page's navigation bar, which names the open
@@ -656,7 +672,7 @@ export function WorkspacePanel({
               maximized={maximizeState}
               onToggleMaximized={() => useLayoutStore.getState().toggleDockMaximized()}
               lead={mobile ? undefined : coverLead}
-              onHideCanvas={mobile ? undefined : onRequestClose}
+              onHideCanvas={mobile ? undefined : requestClose}
               covering={!mobile && overlay}
               dragHandlers={phone ? undefined : dragHandlers}
             />
@@ -672,7 +688,9 @@ export function WorkspacePanel({
             tabs={visibleTabs}
             activeTabId={activeTabId}
             onPreviewId={handlePreviewId}
+            onPageTitle={retitlePreviewTab}
             onSendComments={onSendPreviewComments}
+            onSendText={onSendPreviewText}
             onOpenTarget={openPreviewTarget}
             onRequestClose={closeTab}
           />

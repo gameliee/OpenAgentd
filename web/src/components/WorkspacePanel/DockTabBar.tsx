@@ -70,7 +70,8 @@ import { copyText } from '@/lib/copy-text'
 const STRIP_ICON = 14
 
 /** File, diff and commit tabs name a path or a sha: mono. Views and terminals are words. */
-const namesAPath = (tab: DockTab) => !isViewTab(tab) && tab.type !== 'terminal'
+// A page's address (or its own title) is not a path: only a file's name is set in code type.
+const namesAPath = (tab: DockTab) => !isViewTab(tab) && tab.type !== 'terminal' && !(tab.type === 'preview' && (tab.fromPage || tab.target.kind === 'url'))
 
 /** Which ends of the strip cut tabs off. */
 type Clipped = 'none' | 'start' | 'end' | 'both'
@@ -336,6 +337,17 @@ export function DockTabBar({
     enter: 'rise',
     skip: () => drag.draggingId !== null || drag.reorderedByDrag(),
   })
+  // The active tab is shown whole, its × included: a phone's strip fits
+  // about two tabs, and a third opened at the end was cut off at the edge.
+  useEffect(() => {
+    const node = scrollerRef.current
+    const active = node?.querySelector<HTMLElement>(`[${DOCK_TAB_ATTR}="${CSS.escape(activeTabId)}"]`)
+    if (!node || !active) return
+    const box = node.getBoundingClientRect()
+    const rect = active.getBoundingClientRect()
+    if (rect.right > box.right) node.scrollLeft += rect.right - box.right
+    else if (rect.left < box.left) node.scrollLeft -= box.left - rect.left
+  }, [tabs.length, activeTabId])
   const [view, setView] = useState<StripView>(ALL_SHOWN)
   useEffect(() => {
     const node = scrollerRef.current
@@ -498,7 +510,7 @@ export function DockTabBar({
             >
               <span className={cn('truncate', namesAPath(tab) && 'font-mono', preview && 'italic')}>{tab.title}</span>
               {counted && (
-                <span data-dock-tab-count="" aria-hidden="true" className="shrink-0 font-mono text-meta tabular-nums text-(--color-text-muted)">{count}</span>
+                <span data-dock-tab-count="" aria-hidden="true" className="shrink-0 font-mono phone:font-sans text-meta tabular-nums text-(--color-text-muted)">{count}</span>
               )}
             </button>
           )
@@ -540,7 +552,7 @@ export function DockTabBar({
                     sendMenu({ type: 'openList', at: { x: rect.right - OPEN_MENU_WIDTH, y: rect.bottom + 2 } })
                   }}
                   className={cn(
-                    'h-7 gap-0.5 px-1.5 py-0 font-mono text-meta tabular-nums',
+                    'h-7 gap-0.5 px-1.5 py-0 font-mono phone:font-sans text-meta tabular-nums',
                     listMenuAt !== null && 'bg-(--bg-key) text-(--color-text)',
                   )}
                   aria-label={`All tabs (${tabs.length})`}
