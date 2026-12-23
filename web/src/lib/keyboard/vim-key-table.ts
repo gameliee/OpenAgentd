@@ -225,10 +225,6 @@ export function isModifierKey(key: string): boolean {
   return MODIFIER_KEYS.has(key)
 }
 
-/**
- * The Latin letter a press types: the layout's own letter, or the physical
- * key's on a layout without Latin letters (a Cyrillic ``п`` on KeyG is g).
- */
 /** True when ``event`` types the table key ``key``. */
 export function keyMatches(key: string, event: KeyboardEvent): boolean {
   if (/^[a-z]$/i.test(key)) {

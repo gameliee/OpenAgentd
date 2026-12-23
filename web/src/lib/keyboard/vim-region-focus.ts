@@ -17,7 +17,6 @@ const FALLBACK = 'transcript'
 const nameOf = (region: Element) => region.getAttribute('data-focus-region') ?? ''
 
 export function enterRegionForCommands(region: HTMLElement): HTMLElement {
-  markKeyboardNavigation()
   if (nameOf(region) === 'composer') return focusSelf(region)
   // Inactive terminal tabs stay mounted but hidden, and refuse focus.
   for (const shell of region.querySelectorAll<HTMLElement>('.xterm textarea')) {
@@ -55,7 +54,9 @@ export function moveWindow(direction: WindowDirection): void {
     })
     .filter(({ gap, shared }) => gap >= -EDGE_SLACK && shared > 0)
     .sort((x, y) => x.gap - y.gap || y.shared - x.shared)[0]
-  if (found) enterRegionForCommands(found.region)
+  if (!found) return
+  markKeyboardNavigation()
+  enterRegionForCommands(found.region)
 }
 
 /**

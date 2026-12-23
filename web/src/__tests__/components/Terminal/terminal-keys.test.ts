@@ -148,8 +148,8 @@ describe('routeTerminalKey — layout keys on every OS', () => {
       for (const event of chords) expect(routeTerminalKey(event, os)).toBe(os === 'macos' || event.key !== 'k')
     })
 
-    // Review finding on OPE2-96: the shell and the window moves must read the
-    // same letter with Caps Lock on and on a layout without Latin letters.
+    // The shell and the window moves read the same letter with Caps Lock on
+    // and on a layout without Latin letters.
     it(`takes a window move with Caps Lock or a non-Latin layout, on ${os}`, () => {
       const unregister = registerBareKeyGate(vimKeyGate)
       try {

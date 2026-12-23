@@ -15,6 +15,7 @@
  * dock keeps its own Home and End.
  */
 import { focusChatComposer } from '@/lib/focus/chat-input'
+import { markKeyboardNavigation } from '@/lib/desktop-shell'
 import { adjacentRegion, enterRegion, visibleRegions } from '@/lib/focus-regions'
 
 import { activeArea } from './vim-area'
@@ -47,7 +48,9 @@ export function pressIntoArea(key: VimMotionKey): boolean {
  */
 export function moveToArea(delta: 1 | -1): void {
   const region = adjacentRegion(delta, activeArea()?.region ?? null)
-  if (region) enterRegionForCommands(region)
+  if (!region) return
+  markKeyboardNavigation()
+  enterRegionForCommands(region)
 }
 
 /** Put focus in the composer so the next keys are words. */

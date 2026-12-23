@@ -18,6 +18,7 @@ import { useFocusRegions } from '@/hooks/use-focus-regions'
 import { installDesktopShell } from '@/lib/desktop-shell'
 import { _resetKeyboardForTests, registerShortcut } from '@/lib/keyboard/dispatcher'
 import { installVimModeBindings } from '@/lib/keyboard/vim-bindings'
+import { keepRegionFocus } from '@/lib/keyboard/vim-region-focus'
 import { hideVimWriteHint, vimWriteHintElement } from '@/lib/keyboard/vim-hint'
 import { VIM_KEY_TABLE } from '@/lib/keyboard/vim-key-table'
 import { pendingVimPrefix, resetVimPrefix } from '@/lib/keyboard/vim-prefix'
@@ -380,7 +381,7 @@ describe('Vim mode — the w prefix is the same bare keys on every OS', () => {
   })
 })
 
-// The captain's words: mimic LazyVim, whose Ctrl+h, j, k, l move between windows.
+// As in LazyVim, Ctrl+h, j, k, l move between windows.
 describe('Vim mode — Ctrl+h, j, k, l window moves', () => {
   /** The desktop window at 1440 × 900: sidebar, chat over message box, canvas. */
   function renderWindows() {
@@ -409,8 +410,7 @@ describe('Vim mode — Ctrl+h, j, k, l window moves', () => {
     }
   })
 
-  // Review finding on OPE2-96: one chord, one letter, whatever Caps Lock or
-  // the layout says.
+  // One chord, one letter, whatever Caps Lock or the layout says.
   it('moves with Caps Lock on and on a layout without Latin letters', () => {
     const areas = renderWindows()
     areas.sidebar.focus()
@@ -420,8 +420,8 @@ describe('Vim mode — Ctrl+h, j, k, l window moves', () => {
     expect(region()).toBe('sidebar')
   })
 
-  // Review finding on OPE2-96: the desktop app hides the focus ring after a
-  // click until the keyboard moves focus (design/foundations.md → Focus).
+  // The desktop app hides the focus ring after a click until the keyboard
+  // moves focus (design/foundations.md → Focus).
   it('draws the desktop focus ring after a click once a Vim key moves areas', () => {
     const areas = renderWindows()
     const platform = navigator.platform
@@ -442,6 +442,25 @@ describe('Vim mode — Ctrl+h, j, k, l window moves', () => {
       uninstall()
       delete win.__TAURI_INTERNALS__
       Object.defineProperty(navigator, 'platform', { value: platform, configurable: true, writable: true })
+    }
+  })
+
+  // design/foundations.md → Focus: shortcuts never draw the ring, and putting
+  // focus back after a session step is one.
+  it('leaves the desktop focus ring hidden when a session step puts focus back', () => {
+    const areas = renderWindows()
+    areas.transcript.focus()
+    document.documentElement.setAttribute('data-shell', 'desktop')
+    document.documentElement.setAttribute('data-input-modality', 'pointer')
+    try {
+      const restore = keepRegionFocus()
+      areas.transcript.blur()
+      act(() => { restore() })
+      expect(region()).toBe('transcript')
+      expect(document.documentElement.getAttribute('data-input-modality')).toBe('pointer')
+    } finally {
+      document.documentElement.removeAttribute('data-shell')
+      document.documentElement.removeAttribute('data-input-modality')
     }
   })
 
