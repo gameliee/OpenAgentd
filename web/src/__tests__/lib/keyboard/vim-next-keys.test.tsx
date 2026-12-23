@@ -1,6 +1,6 @@
 /**
- * Vim mode's next-keys box. Intent: the request to sort the next keys and
- * show them as LazyVim's which-key box does, at the lower right. The leader
+ * Vim mode's next-keys box. It shows the next keys
+ * sorted, as a which-key box at the lower right. The leader
  * lists commands and groups only, rows sort groups last and letters before
  * symbols, tab rows appear only when a canvas tab can answer them, and every
  * key still does what it did.

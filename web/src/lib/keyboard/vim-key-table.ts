@@ -1,10 +1,10 @@
 /**
- * Vim mode's one key table: the only list of the mode's keys.
+ * Vim mode's key table: the only list of the mode's bare keys and prefix
+ * pairs. The Control window moves are apart, in ``VIM_WINDOW_KEYS``.
  *
- * Each entry has the shape of Infinitary's keyboard catalog — a stable id,
- * the label a person reads, the group it belongs to, its keys, and the
- * handler that runs — so the dispatcher, the shortcuts sheet and the
- * next-keys box all read this one list. No two entries share a key
+ * Each entry holds a stable id, the label a person reads, the group it
+ * belongs to, its keys, and the handler that runs, so the dispatcher, the
+ * shortcuts sheet and the next-keys box all read this one list. No two entries share a key
  * sequence or a place: a prefix entry (``g``, ``w``, the leader) may be the
  * first key of a longer entry, never a second command's whole key.
  *
@@ -24,16 +24,18 @@ import { useTouchFirst } from '@/hooks/use-touch-first'
 import { MOBILE_QUERY } from '@/lib/page/mobile-query'
 import { reloadWindow } from '@/lib/page/reload'
 import { useDisplayPrefsStore } from '@/stores/useDisplayPrefsStore'
-import { cycleRegion } from '@/lib/focus-regions'
 import { useUIStore } from '@/stores/useUIStore'
+import { focusSelf } from '@/lib/focus-regions'
 
-import type { KeyChord } from './chord'
-import { isFrameForwardedKey, isVimModeAvailable } from './frames'
-import { openVimFind, stepVimFind } from './vim-find'
+import { letterOf, type KeyChord } from './chord'
+import { isFrameFieldKey, isFrameForwardedKey, isVimModeAvailable } from './frames'
+import { closeVimFind, openVimFind, stepVimFind } from './vim-find'
 import { showVimWriteHint, hideVimWriteHint } from './vim-hint'
 import { vimCanvasTabActions } from './vim-canvas-tabs'
-import { focusComposer, leaveComposer, pressIntoArea, type VimMotionKey } from './vim-motion'
+import { focusComposer, leaveComposer, moveToArea, pressIntoArea, type VimMotionKey } from './vim-motion'
 import { vimSessionActions } from './vim-sessions'
+import { keepRegionFocus, moveWindow, type WindowDirection } from './vim-region-focus'
+import { isEditableTarget } from './is-editable-target'
 import {
   backVimPrefix,
   beginVimPrefix,
@@ -123,7 +125,7 @@ function openCanvasTab(slot: number): (event: KeyboardEvent) => void {
 }
 
 function stepSession(delta: 1 | -1): (event: KeyboardEvent) => void {
-  return () => { vimSessionActions()?.stepSessions(delta) }
+  return () => { vimSessionActions()?.stepSessions(delta, keepRegionFocus) }
 }
 
 function canvasTabEntry(slot: number, label: string): VimKeyEntry {
@@ -166,7 +168,7 @@ function startPrefix(first: string): (event: KeyboardEvent) => void {
 }
 
 function moveArea(delta: 1 | -1): () => void {
-  return () => { cycleRegion(delta) }
+  return () => { moveToArea(delta) }
 }
 
 /** The leader reads the device setting at press time, so a newly recorded leader takes over at once. */
@@ -223,15 +225,6 @@ export function isModifierKey(key: string): boolean {
   return MODIFIER_KEYS.has(key)
 }
 
-/**
- * The Latin letter a press types: the layout's own letter, or the physical
- * key's on a layout without Latin letters (a Cyrillic ``п`` on KeyG is g).
- */
-function letterOf(event: KeyboardEvent): string | undefined {
-  if (/^[a-z]$/i.test(event.key)) return event.key.toLowerCase()
-  return /^Key([A-Z])$/.exec(event.code)?.[1]?.toLowerCase()
-}
-
 /** True when ``event`` types the table key ``key``. */
 export function keyMatches(key: string, event: KeyboardEvent): boolean {
   if (/^[a-z]$/i.test(key)) {
@@ -262,17 +255,29 @@ export function entriesExtending(prefix: readonly string[], event: KeyboardEvent
 
 /**
  * Keys a preview page forwards besides its bare printable keys while the mode
- * is on: Backspace, so a pending prefix can go up a level. The page's own
+ * is on: the window moves, and Backspace so a pending prefix can go up a level. The page's own
  * handler runs first, so a page that uses Backspace itself still keeps it.
  */
 export function vimForwardedChords(): KeyChord[] {
-  return [{ key: 'Backspace' }]
+  return [{ key: 'Backspace' }, ...VIM_WINDOW_KEYS.map(({ key }) => ({ key, ctrl: true, outsideFields: true }))]
 }
 
 /** How a table key is drawn in the shortcuts sheet and the next-keys box: Space by name, the rest as typed. */
 export function vimKeyLabel(key: string): string {
   return key === ' ' ? 'Space' : key
 }
+
+function isBareEscape(event: KeyboardEvent): boolean {
+  return event.key === 'Escape' && !event.altKey && !event.ctrlKey && !event.metaKey && !event.shiftKey
+}
+
+/** LazyVim's window moves: Control, on every OS, with these letters. */
+export const VIM_WINDOW_KEYS: readonly { key: string; direction: WindowDirection }[] = [
+  { key: 'h', direction: 'left' },
+  { key: 'j', direction: 'down' },
+  { key: 'k', direction: 'up' },
+  { key: 'l', direction: 'right' },
+]
 
 /**
  * The dispatcher's bare-key gate, loaded with the mode: a pending prefix
@@ -284,6 +289,21 @@ export function vimKeyLabel(key: string): string {
  * its table entry or shows the quiet write hint.
  */
 export const vimKeyGate = {
+  /**
+   * Ctrl+h, j, k, l outside text fields, a terminal's shell included: LazyVim
+   * maps them in normal and terminal mode, not in insert mode.
+   */
+  windowKey(event: KeyboardEvent): boolean {
+    if (!event.ctrlKey || event.metaKey || event.altKey || event.shiftKey) return false
+    const letter = letterOf(event)
+    const move = VIM_WINDOW_KEYS.find(({ key }) => key === letter)
+    if (!move || isFrameFieldKey(event)) return false
+    const target = event.target
+    if (isEditableTarget(target, false) && !(target instanceof Element && target.closest('.xterm'))) return false
+    moveWindow(move.direction)
+    return true
+  },
+
   /** Returns true when the key was consumed as a prefix (Esc, Backspace, repeat, a group level or a full pair). */
   prefixKey(event: KeyboardEvent): boolean {
     const pending = pendingVimPrefix()
@@ -367,11 +387,19 @@ export const vimKeyGate = {
     return true
   },
 
-  /** Escape no tile, layer, region or shortcut took: Infinitary's last unused Escape leaves the composer. */
+  focusArea(region: HTMLElement): void {
+    focusSelf(region, { preventScroll: true })
+  },
+
+  /** Escape outside a text field closes the find bar of the area in front. */
+  areaEscape(event: KeyboardEvent): boolean {
+    return isBareEscape(event) && closeVimFind()
+  },
+
+  /** Escape no tile, layer, region or shortcut took: it leaves the composer. */
   unusedEscape(event: KeyboardEvent): boolean {
-    if (event.key !== 'Escape' || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return false
     const target = event.target
-    if (!(target instanceof Element) || target.closest('[data-focus-region="composer"]') === null) return false
+    if (!isBareEscape(event) || !(target instanceof Element) || target.closest('[data-focus-region="composer"]') === null) return false
     return leaveComposer()
   },
 }

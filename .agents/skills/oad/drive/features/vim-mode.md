@@ -25,13 +25,13 @@ ignored there.
   switch and run no Vim bindings even when the stored switch says on, so
   mobile keeps normal typing.
 - **The key table and the gate:** one table of keys (`id, label, group, keys,
-  handler`) is the only list of the mode's keys; the keyboard dispatcher, the
+  handler`) lists the mode's bare keys and prefix pairs; the keyboard dispatcher, the
   shortcuts sheet and the preview page's forwarded keys all read it. A bare
   printable key outside a text field runs its entry, or is swallowed with the
-  quiet “Press i to write” hint. Modifier chords (⌘, Ctrl, Alt) are never
-  touched, keys during IME composition are left alone, and a focused widget's
-  own handler runs first. Text fields, the terminal and the preview page's own
-  inputs keep every key.
+  quiet “Press i to write” hint. Of the modifier chords (⌘, Ctrl, Alt) it takes
+  only Ctrl+h, j, k and l, keys during IME composition are left alone, and a focused widget's
+  own handler runs first. Text fields and the preview page's own inputs keep
+  every key; the terminal keeps every key but Ctrl+h, j, k, l and F6.
 - **Writing with i and g i:** i moves focus into the composer and dismisses
   the hint; g i does the same from the g level. While the canvas covers the
   chat, both go back to it first, as the header's way back does: a maximized
@@ -42,18 +42,21 @@ ignored there.
 - **Finding with /, n and N:** / opens the find bar of the area in front: the
   transcript's find bar, the viewer find for a file or diff in the dock, or
   the terminal's find bar when focus is in the terminal's dock area outside
-  the shell input (the terminal shell keeps every key). The viewer find opens
+  the shell input (in the shell, / is typed). The viewer find opens
   only when its bar can show: in source view, with the file loaded and neither
   deleted nor too large, not on rendered markdown. An area with no find, such
   as the sidebar or a preview tab, opens nothing. n and N step the open
-  find bar of the area in front to the next and previous match by pressing the
-  same Next match and Previous match buttons as Enter and Shift+Enter; a
-  focused find field keeps typing, so move focus out of the field to step.
+  find bar of the area in front to the next and previous match by pressing its
+  Next match and Previous match buttons. Enter in the chat or file find field
+  keeps the current match and focuses the area searched, where n and N step,
+  / returns to the field and Esc closes the bar; with no match it stays in the
+  field. Closing either bar leaves focus on the area searched, not the
+  message input. The terminal find bar keeps Enter for stepping.
 - **Opening overlays with : and ?:** : opens the command palette and ?
   opens the keyboard shortcuts sheet through the same overlay state actions
   as their chords; the sheet's Vim keybindings group lists every table entry,
   including the new keys.
-- **Leaving the composer with Esc:** Infinitary's last unused Escape. An open
+- **Leaving the composer with Esc:** the last unused Escape. An open
   suggestion menu closes first, a running turn arms and stops on the double
   press, and the top layer closes, keeping focus and the draft in the
   composer. Only when none of those took the Escape does it move focus out of
@@ -78,7 +81,10 @@ ignored there.
   last tab or bottom.
   w then h moves to the previous area and w then l or w to the next one,
   through the existing focus-region functions: sidebar, transcript, composer,
-  dock, status bar, the same step F6 and Shift+F6 take. The prefix is inert
+  dock, status bar, in the order F6 and Shift+F6 take. Reaching the composer
+  focuses the area, not its field, so keys stay commands until i or a click;
+  F6 still focuses the field. After a click on chat text the chat is the area
+  w moves from. The prefix is inert
   while focus is in a text field; F6 still leaves one.
 - **Stepping sessions with H and L:** H goes to the previous session and L to
   the next top-level session in the sidebar's recent-activity order, wrapping
@@ -114,7 +120,8 @@ ignored there.
 - **Prefixes without a timeout:** g, w and the leader open a pending
   wait held by a state machine. No timer ends it: Esc ends it, a matching
   second key runs its entry, and any other key ends it and acts as itself.
-  A held first key keeps waiting. Space on a focused control that Space
+  A pointer press, focus entering a text
+  field or the window losing focus also ends it. A held first key keeps waiting. Space on a focused control that Space
   activates (native button, summary, link, checkbox/radio input, or a
   button/switch/tab/menuitem/checkbox/radio/option/link role) belongs to that
   control, not the leader, because a focused control keeps its own Space
@@ -217,8 +224,7 @@ ignored there.
 - Shift+g is G (go to the last item), Shift+H and Shift+L step sessions and
   Shift+T goes to the previous canvas tab; other shifted letters are unbound
   and swallowed with the write hint instead of typing.
-- Modifier chords (Cmd, Ctrl, Alt) are never touched; the mode only owns bare
-  keys.
+- The mode owns bare keys, and of the modifier chords only Ctrl+h, j, k and l.
 - A press in a field, the terminal's shell input or an input inside a dialog
   keeps typing behavior; other keys while a dialog is open do not move the app
   behind it. A focused control in the dock keeps its own Home and End instead
@@ -231,9 +237,8 @@ ignored there.
   when focus was on the page), so repeated H or L keep stepping without a
   click; a session opened by a click or Enter still starts in the composer as
   before.
-- A focused find field keeps typing, so n and N step matches only after focus
-  moves out of the field into the area (click the transcript or viewer, or
-  focus its scroll container).
+- A focused find field keeps typing, so n and N step matches only after Enter
+  or a click moves focus into the area.
 - The preview page's own handler on a key runs first; the mode only forwards
   keys the page left alone, and never from a field in the page (shadow DOM
   fields included).
@@ -243,9 +248,13 @@ ignored there.
 - After a strip key opens a terminal tab, focus stays in the strip; click in
   the terminal, or switch to another tab and back, to focus the shell as
   before.
-- The terminal keeps every key for its shell; F6 moves focus out of the
-  terminal's dock area and Shift+F6 returns to it. (xterm gives F6 and
-  Shift+F6 back to the window's area shortcut; a shell has no F6.)
+- Ctrl+h, j, k and l move to the area left, below, above or right, from the
+  terminal's shell too, and stop at the edge. A text field keeps them.
+  Moving into a terminal types into its shell again; no other move focuses a
+  text field. With text selected in the terminal, Ctrl+L adds it to the chat.
+- The terminal keeps every other key for its shell; while the mode is on, F6 moves
+  focus out of the terminal's dock area and Shift+F6 returns to it. With the
+  mode off, both stay with the shell.
 - On a long windowed transcript the first g g draws the earlier turns as Home
   does, and a second g g reaches the very first turn.
 - g, w and the leader wait with no timeout; Esc ends the wait, Backspace goes

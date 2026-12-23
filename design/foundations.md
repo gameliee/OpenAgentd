@@ -314,7 +314,8 @@ buttons) insets the outline 2px instead, so it is never cut to a stray bar:
 `focus-visible:ring-inset` (or `data-focus-ring="inset"`) does both, and
 `styles/focus-ring.test.ts` holds the rule. Tab in a modal stays in it,
 wrapping at the last control Tab reaches. In the desktop app the
-ring follows keyboard navigation only (Tab, F6; `lib/desktop-shell.ts`):
+ring follows keyboard navigation only (Tab, F6 and Vim mode's area moves:
+`w` then `h`, `l` or `w`, and Ctrl+h, j, k, l; `lib/desktop-shell.ts`):
 Escape, shortcuts and typing never draw it. Text fields mark focus with
 their edge stepping to `on-surface-subtle` (3:1 or more), never a blue glow
 (lint: `blue-field-focus`). Focus is never removed without an equally visible

@@ -7,10 +7,13 @@
  * the event, and handled events are skipped here. For the rest, the first
  * match wins, in this order:
  *
- * 1. keys owned by the top layer (lightbox arrows),
- * 2. Escape, which closes the top layer — one press, one thing,
- * 3. keys for the focused region (composer Escape, Settings save),
- * 4. app shortcuts — unless a dialog or overlay is open. Then only
+ * 1. with Vim mode on and no dialog or overlay open, a pending prefix's next
+ *    key and then the Control window moves,
+ * 2. keys owned by the top layer (lightbox arrows),
+ * 3. Escape, which closes the top layer — one press, one thing,
+ * 4. with Vim mode on, Escape outside a field closing an open find bar,
+ * 5. keys for the focused region (composer Escape, Settings save),
+ * 6. app shortcuts — unless a dialog or overlay is open. Then only
  *    switchers run (over overlays that allow it), and every other app
  *    chord is swallowed, so ⌘W never reaches the desktop window's native
  *    Close Window behind a dialog.
@@ -59,6 +62,12 @@ export interface BareKeyGate {
   abandonPrefix: (event: KeyboardEvent) => void
   /** Consume a bare printable key outside a text field; true when the gate took it. */
   bareKey: (event: KeyboardEvent) => boolean
+  /** Move between areas with a Control chord; true when the gate consumed it. */
+  windowKey?: (event: KeyboardEvent) => boolean
+  /** Focus a focus area itself, leaving its scroll where it is. */
+  focusArea: (region: HTMLElement) => void
+  /** Escape no layer took, before region and app keys: true when the gate consumed it. */
+  areaEscape?: (event: KeyboardEvent) => boolean
   /** Escape no tile, layer, region or shortcut took: true when the gate consumed it. */
   unusedEscape?: (event: KeyboardEvent) => boolean
 }
@@ -173,6 +182,12 @@ function dispatchKey(event: KeyboardEvent): void {
     }
   }
 
+  // Before app shortcuts: off macOS they share Ctrl+J, K and L.
+  if (!blocking && gate?.windowKey?.(event)) {
+    event.preventDefault()
+    return
+  }
+
   const matches = bindings
     .filter((binding) => {
       const options = binding.options()
@@ -193,6 +208,13 @@ function dispatchKey(event: KeyboardEvent): void {
   if (top && event.key === 'Escape') {
     event.preventDefault()
     top.close()
+    return
+  }
+
+  // An open find bar outranks the stop key: the Escape meant to close it must
+  // not start stopping the run.
+  if (!editable && gate?.areaEscape?.(event)) {
+    event.preventDefault()
     return
   }
 
@@ -221,7 +243,7 @@ function dispatchKey(event: KeyboardEvent): void {
       for (const layer of open) layer.close()
       return
     }
-    // Infinitary's last unused Escape: every earlier Escape job above had its
+    // The last unused Escape: every earlier Escape job above had its
     // turn, so the mode may move focus out of the composer with the draft kept.
     if (gate?.unusedEscape?.(event)) event.preventDefault()
     return

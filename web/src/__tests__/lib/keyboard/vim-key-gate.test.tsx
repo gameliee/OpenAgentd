@@ -8,6 +8,7 @@ import '@testing-library/jest-dom'
 import { afterEach, beforeEach, describe, expect, it, mock } from 'bun:test'
 import { act, render, screen } from '@testing-library/react'
 import type { RefObject } from 'react'
+import { restoreNavigatorOS, setNavigatorOS } from '@/__tests__/helpers/navigator-os'
 
 import { getPlatform } from '@/hooks/use-platform'
 import { useAutoFollowScroll } from '@/hooks/useAutoFollowScroll'
@@ -169,6 +170,7 @@ afterEach(() => {
   resetVimPrefix()
   hideVimWriteHint()
   setVimPreviewTarget(null)
+  restoreNavigatorOS()
   useDisplayPrefsStore.setState({ vimMode: false })
   document.body.innerHTML = ''
   hook = null
@@ -562,10 +564,10 @@ describe('Vim mode — modifiers, IME and widget handlers', () => {
     document.body.appendChild(transcript)
     const mod = mock(() => {})
     const alt = mock(() => {})
-    registerShortcut({ key: 'K', mod: true }, mod)
+    registerShortcut({ key: 'P', mod: true }, mod)
     registerShortcut({ key: 'X', alt: true }, alt)
     renderMode()
-    const chord = press(transcript, 'k', MOD)
+    const chord = press(transcript, 'p', MOD)
     expect(mod).toHaveBeenCalledTimes(1)
     expect(chord.defaultPrevented).toBe(true)
     const altChord = press(transcript, 'x', { altKey: true })
@@ -577,6 +579,20 @@ describe('Vim mode — modifiers, IME and widget handlers', () => {
     expect(ctrlJ.defaultPrevented).toBe(false)
     expect(pendingVimPrefix()).toBeNull()
     expect(vimWriteHintElement()).toBeNull()
+  })
+
+  // LazyVim's Ctrl+k is the window above, so it wins over the app's own Ctrl+K.
+  it('takes Ctrl+K as a window move off macOS, leaving the palette to text fields', () => {
+    setNavigatorOS('linux')
+    const transcript = renderTranscript()
+    const field = document.body.appendChild(document.createElement('input'))
+    const palette = mock(() => {})
+    registerShortcut({ key: 'K', mod: true }, palette)
+    renderMode()
+    press(transcript, 'k', { ctrlKey: true })
+    expect(palette).toHaveBeenCalledTimes(0)
+    press(field, 'k', { ctrlKey: true })
+    expect(palette).toHaveBeenCalledTimes(1)
   })
 
   it('ends a pending wait on a modifier chord and lets the chord act as itself', () => {

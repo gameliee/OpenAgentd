@@ -84,10 +84,8 @@ export function DiffPreview({ diff, autoScroll = true, wrap = true, layout = 'un
             texts={findTexts}
             root={findRoot}
             onReveal={(row) => windowRef.current?.reveal(row)}
-            onClose={() => {
-              setFindOpen(false)
-              scrollParent(rootRef.current)?.focus()
-            }}
+            onClose={() => setFindOpen(false)}
+            returnFocus={() => scrollParent(rootRef.current)?.focus()}
             className="absolute right-3 top-2"
           />
         </div>

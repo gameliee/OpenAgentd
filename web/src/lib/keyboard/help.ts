@@ -13,7 +13,7 @@ import { isPrimaryModifierOS } from '@/lib/keyboard-shortcut'
 
 import { formatChord, type KeyChord } from './chord'
 import { HISTORY_ALT_BACK, HISTORY_ALT_FORWARD, usesAltArrowHistory } from './history-keys'
-import { VIM_KEY_TABLE, vimKeyLabel } from './vim-key-table'
+import { VIM_KEY_TABLE, VIM_WINDOW_KEYS, vimKeyLabel } from './vim-key-table'
 
 interface ShortcutHelpEntry {
   label: string
@@ -133,7 +133,10 @@ export function shortcutHelp(os: OS, { desktopApp = false, vimMode = false }: Sh
     ...(vimMode
       ? [{
           title: 'Vim keybindings',
-          entries: VIM_KEY_TABLE.map((entry) => ({ label: entry.label, keys: entry.keys.map(vimKeyLabel) })),
+          entries: [
+            ...VIM_KEY_TABLE.map((entry) => ({ label: entry.label, keys: entry.keys.map(vimKeyLabel) })),
+            keys('Move to the area left, below, above or right', ...VIM_WINDOW_KEYS.map(({ key }) => ({ key, ctrl: true }))),
+          ],
         }]
       : []),
     {

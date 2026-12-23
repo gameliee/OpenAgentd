@@ -35,6 +35,8 @@ interface ForwardedChord {
   ctrl?: boolean
   shift: boolean
   alt: boolean
+  /** Not forwarded from a page's text field, which keeps it. */
+  outsideFields?: boolean
 }
 
 export interface FrameKeymap {
@@ -62,6 +64,7 @@ function forwardedChord(chord: KeyChord): ForwardedChord {
   }
   if (chord.ctrl) out.ctrl = true
   if (chord.code) out.code = chord.code
+  if (chord.outsideFields) out.outsideFields = true
   return out
 }
 
@@ -88,11 +91,15 @@ export function frameKeyForwarderScript(keymap: FrameKeymap): string {
     // A ``ctrl`` chord is Control on every OS, with ⌘ up.
     + 'for(var i=0;i<m.chords.length;i++){var c=m.chords[i];if(c.ctrl){if(!e.ctrlKey||e.metaKey)continue}else if(o||p!==c.mod)continue;'
     + 'if(e.altKey!==c.alt||e.shiftKey!==c.shift)continue;if(!c.mod&&!c.ctrl&&editable(e.target))continue;'
-    + 'if(c.code?e.code===c.code:norm(e.key)===c.key)return true}return false}'
+    + 'if(c.outsideFields&&editable(e.target))continue;'
+    // A window move is found by letter on a layout without Latin letters, as
+    // the host finds it.
+    + 'var k=c.outsideFields&&!/^[a-z]$/i.test(e.key)&&/^Key[A-Z]$/.test(e.code)?e.code.slice(3).toLowerCase():norm(e.key);'
+    + 'if(c.code?e.code===c.code:k===c.key)return true}return false}'
     + "window.addEventListener('keydown',function(e){if(e.defaultPrevented||e.isComposing)return;"
     + "var esc=m.escape&&e.key==='Escape'&&!e.metaKey&&!e.ctrlKey&&!e.altKey&&!e.shiftKey;"
     + 'if(!esc&&!hit(e))return;e.preventDefault();'
-    + "try{window.parent.postMessage({ns:NS,v:1,type:'key',key:e.key,code:e.code,metaKey:e.metaKey,ctrlKey:e.ctrlKey,shiftKey:e.shiftKey,altKey:e.altKey},'*')}catch(_){}"
+    + "try{window.parent.postMessage({ns:NS,v:1,type:'key',key:e.key,code:e.code,metaKey:e.metaKey,ctrlKey:e.ctrlKey,shiftKey:e.shiftKey,altKey:e.altKey,field:editable(e.target)},'*')}catch(_){}"
     + '})})();'
 }
 
@@ -114,15 +121,24 @@ function parseForwardedKey(data: unknown): KeyboardEventInit | null {
 /** Key events replayed from a frame's forwarder, so the key gate can refuse keys a page sent. */
 const forwardedKeys = new WeakSet<KeyboardEvent>()
 
+/** Replayed keys that were typed in one of the page's text fields. */
+const fieldKeys = new WeakSet<KeyboardEvent>()
+
+/** True when the replayed key was typed in a text field of the page. */
+export function isFrameFieldKey(event: KeyboardEvent): boolean {
+  return fieldKeys.has(event)
+}
+
 /** True for a key event the host replayed from an embedded page's forwarder. */
 export function isFrameForwardedKey(event: KeyboardEvent): boolean {
   return forwardedKeys.has(event)
 }
 
 /** Replay a forwarded key on the iframe, as if pressed there in the app. */
-function redispatchFrameKey(frame: HTMLIFrameElement, init: KeyboardEventInit): boolean {
+function redispatchFrameKey(frame: HTMLIFrameElement, init: KeyboardEventInit, field: boolean): boolean {
   const event = new KeyboardEvent('keydown', { ...init, bubbles: true, cancelable: true })
   forwardedKeys.add(event)
+  if (field) fieldKeys.add(event)
   frame.dispatchEvent(event)
   return event.defaultPrevented
 }
@@ -139,7 +155,7 @@ export function useFrameKeys(frameRef: RefObject<HTMLIFrameElement | null>, opti
       const init = parseForwardedKey(event.data)
       // Only while the user is actually in that page.
       if (!init || document.activeElement !== frame) return
-      redispatchFrameKey(frame, init)
+      redispatchFrameKey(frame, init, (event.data as { field?: unknown }).field === true)
     }
     window.addEventListener('message', onMessage)
     return () => window.removeEventListener('message', onMessage)

@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'bun:test'
 
 import { routeTerminalKey, terminalShortcut } from '@/components/Terminal/terminal-keys'
+import { registerBareKeyGate } from '@/lib/keyboard/dispatcher'
+import { vimKeyGate } from '@/lib/keyboard/vim-key-table'
 
 function keydown(key: string, mods: Partial<Pick<KeyboardEvent, 'metaKey' | 'ctrlKey' | 'shiftKey' | 'altKey' | 'code'>> = {}) {
   return new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true, ...mods })
@@ -133,15 +135,49 @@ describe('routeTerminalKey — layout keys on every OS', () => {
       expect(routeTerminalKey(keydown('ArrowLeft', { ctrlKey: true }), os)).toBe(true)
     })
 
-    it(`gives F6 and Shift+F6 to the app so focus can leave the terminal on ${os}`, () => {
-      for (const event of [keydown('F6'), keydown('F6', { shiftKey: true })]) {
-        expect(routeTerminalKey(event, os)).toBe(false)
-        // Left unclaimed for the window's F6 shortcut.
-        expect(event.defaultPrevented).toBe(false)
+    // LazyVim's terminal mode maps Ctrl+h, j, k, l to window moves.
+    it(`gives Ctrl+H, J, K and L to the app only while Vim mode is on, on ${os}`, () => {
+      const chords = ['h', 'j', 'k', 'l'].map((key) => keydown(key, { ctrlKey: true }))
+      const unregister = registerBareKeyGate(vimKeyGate)
+      try {
+        for (const event of chords) expect(routeTerminalKey(event, os)).toBe(false)
+      } finally {
+        unregister()
       }
-      // Modified F6 is not the area key and stays with the shell.
-      expect(routeTerminalKey(keydown('F6', { ctrlKey: true }), os)).toBe(true)
-      expect(routeTerminalKey(keydown('F6', { altKey: true }), os)).toBe(true)
+      // Off Vim mode the shell keeps them; Ctrl+K opens the palette off macOS.
+      for (const event of chords) expect(routeTerminalKey(event, os)).toBe(os === 'macos' || event.key !== 'k')
+    })
+
+    // The shell and the window moves read the same letter with Caps Lock on
+    // and on a layout without Latin letters.
+    it(`takes a window move with Caps Lock or a non-Latin layout, on ${os}`, () => {
+      const unregister = registerBareKeyGate(vimKeyGate)
+      try {
+        expect(routeTerminalKey(keydown('H', { ctrlKey: true, code: 'KeyH' }), os)).toBe(false)
+        expect(routeTerminalKey(keydown('р', { ctrlKey: true, code: 'KeyH' }), os)).toBe(false)
+      } finally {
+        unregister()
+      }
+    })
+
+    // With Vim mode on, F6 still leaves the terminal; without it, terminal
+    // programs that use F6 keep it.
+    it(`gives F6 and Shift+F6 to the app only while Vim mode is on, on ${os}`, () => {
+      const unregister = registerBareKeyGate(vimKeyGate)
+      try {
+        for (const event of [keydown('F6'), keydown('F6', { shiftKey: true })]) {
+          expect(routeTerminalKey(event, os)).toBe(false)
+          // Left unclaimed for the window's F6 shortcut.
+          expect(event.defaultPrevented).toBe(false)
+        }
+        // Modified F6 is not the area key and stays with the shell.
+        expect(routeTerminalKey(keydown('F6', { ctrlKey: true }), os)).toBe(true)
+        expect(routeTerminalKey(keydown('F6', { altKey: true }), os)).toBe(true)
+      } finally {
+        unregister()
+      }
+      expect(routeTerminalKey(keydown('F6'), os)).toBe(true)
+      expect(routeTerminalKey(keydown('F6', { shiftKey: true }), os)).toBe(true)
     })
   }
 })

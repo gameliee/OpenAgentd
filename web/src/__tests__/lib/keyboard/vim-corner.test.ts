@@ -1,5 +1,5 @@
 /**
- * Where Vim mode's key box and write hint sit. Intent: the approved box is at
+ * Where Vim mode's key box and write hint sit. The box is at
  * the lower right, never over the message box, in two columns when short. The
  * rectangles are the composer's and the box's as measured in the running app
  * at 768×590.

@@ -3,18 +3,20 @@
  * Escape: one test per key against the real find bars, the real composer,
  * the real overlay store and the real keyboard layers.
  *
- * Source: the task goal — / opens find in the area in front, n and N step
+ * / opens find in the area in front, n and N step
  * its matches, i and gi put the cursor in the composer, : opens the command
  * palette, ? opens the keyboard shortcuts sheet, r reloads the preview page,
  * R does what the palette's Reload window does, and Esc moves focus out of
- * the composer with the draft kept only after every earlier Esc job.
+ * the composer with the draft kept only after every earlier Esc job; after
+ * Enter in chat or file find n and N step, and closing find returns focus to
+ * the area searched.
  */
 import '@testing-library/jest-dom'
 import { afterEach, beforeEach, describe, expect, it, mock } from 'bun:test'
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import type { ComponentProps, RefObject } from 'react'
-import { useState } from 'react'
+import { useRef, useState } from 'react'
 
 import { mockPlatform } from '@/__tests__/helpers/comp-am/platform'
 import type { TerminalSearch } from '@/components/Terminal/terminal-search'
@@ -102,10 +104,11 @@ const VIEWER_TEXTS = ['alpha needle', 'beta needle', 'gamma needle']
 /** The dock viewer region and the real ViewerFind, registered the way TextPreview/DiffPreview register it. */
 function ViewerArea() {
   const [open, setOpen] = useState(false)
+  const viewer = useRef<HTMLDivElement>(null)
   useVimFindTarget('viewer', 'dock', () => setOpen(true))
   return (
     <div data-focus-region="dock">
-      <div data-scroll-capture="" tabIndex={-1}>
+      <div ref={viewer} data-scroll-capture="" tabIndex={-1}>
         {VIEWER_TEXTS.map((text) => <p key={text}>{text}</p>)}
       </div>
       {open && (
@@ -114,6 +117,7 @@ function ViewerArea() {
           root={() => null}
           onReveal={() => {}}
           onClose={() => setOpen(false)}
+          returnFocus={() => viewer.current?.focus()}
           label="Find in file"
         />
       )}
@@ -338,6 +342,113 @@ describe('Vim mode — n and N step the open find bar', () => {
     actPress(frame, 'N', { shiftKey: true })
     expect(fake.calls.length).toBeGreaterThan(before)
     expect(fake.calls.at(-1)).toMatchObject({ kind: 'prev', term: 'needle' })
+  })
+})
+
+describe('Vim mode — Enter leaves the find field', () => {
+  function searchChat(query: string) {
+    transcriptRegion().focus()
+    actPress(transcriptRegion(), '/')
+    const input = screen.getByRole('searchbox', { name: 'Find in session' })
+    fireEvent.change(input, { target: { value: query } })
+    actPress(input, 'Enter')
+    return input
+  }
+
+  it('keeps the current match in chat find so n and N step from it, and / returns to the field', () => {
+    render(<TranscriptArea />)
+    renderMode()
+    const input = searchChat('pool')
+    expect(document.activeElement).toBe(transcriptRegion())
+    expect(screen.getByRole('status').textContent).toBe('1 of 3')
+    actPress(transcriptRegion(), 'n')
+    expect(screen.getByRole('status').textContent).toBe('2 of 3')
+    actPress(transcriptRegion(), 'N', { shiftKey: true })
+    expect(screen.getByRole('status').textContent).toBe('1 of 3')
+    actPress(transcriptRegion(), '/')
+    expect(document.activeElement).toBe(input)
+  })
+
+  it('does the same in file find', () => {
+    const { container } = render(<ViewerArea />)
+    renderMode()
+    const viewer = container.querySelector<HTMLElement>('[data-scroll-capture]')!
+    viewer.focus()
+    actPress(viewer, '/')
+    const input = screen.getByRole('searchbox', { name: 'Find in file' })
+    fireEvent.change(input, { target: { value: 'needle' } })
+    actPress(input, 'Enter')
+    expect(document.activeElement).toBe(viewer)
+    actPress(viewer, 'n')
+    expect(screen.getByRole('status').textContent).toBe('2 of 3')
+  })
+
+  it('stays in the field when nothing matches, and when Enter only commits composed text', () => {
+    render(<TranscriptArea />)
+    renderMode()
+    const input = searchChat('absent')
+    expect(document.activeElement).toBe(input)
+    fireEvent.change(input, { target: { value: 'pool' } })
+    actPress(input, 'Enter', { isComposing: true })
+    expect(document.activeElement).toBe(input)
+    expect(screen.getByRole('status').textContent).toBe('1 of 3')
+  })
+
+  it('keeps Enter stepping inside the field with Vim mode off', () => {
+    render(<TranscriptFind onClose={() => {}} />, { wrapper: ({ children }) => <div id="main"><div className="oa-chat-scroll">pool pool</div>{children}</div> })
+    renderMode(false)
+    const input = screen.getByRole('searchbox', { name: 'Find in session' })
+    fireEvent.change(input, { target: { value: 'pool' } })
+    actPress(input, 'Enter')
+    expect(screen.getByRole('status').textContent).toBe('2 of 2')
+    expect(document.activeElement).toBe(input)
+  })
+
+  it('closes chat find on Esc from the transcript and leaves focus there', () => {
+    render(<TranscriptArea />)
+    renderMode()
+    searchChat('pool')
+    actPress(transcriptRegion(), 'Escape')
+    expect(screen.queryByRole('searchbox')).toBeNull()
+    expect(document.activeElement).toBe(transcriptRegion())
+  })
+
+  it('closes chat find on the first Esc while a run can be stopped, without starting to stop it', () => {
+    let stops = 0
+    function RunningChat() {
+      const [open, setOpen] = useState(false)
+      useVimFindTarget('transcript', 'transcript', () => setOpen(true))
+      return (
+        <main id="main">
+          <div data-focus-region="transcript" data-region-self="" tabIndex={-1} aria-label="Transcript" className="oa-chat-scroll">
+            <p>The pool rotates keys.</p>
+          </div>
+          {open && <TranscriptFind onClose={() => setOpen(false)} />}
+          <InputComposer onSubmit={() => {}} isStreaming onStop={() => { stops += 1 }} />
+        </main>
+      )
+    }
+    render(<RunningChat />)
+    renderMode()
+    searchChat('pool')
+    actPress(transcriptRegion(), 'Escape')
+    expect(screen.queryByRole('searchbox')).toBeNull()
+    actPress(transcriptRegion(), 'Escape')
+    expect(stops).toBe(0)
+  })
+
+  it('closes file find on Esc from the file and leaves focus there', () => {
+    const { container } = render(<ViewerArea />)
+    renderMode()
+    const viewer = container.querySelector<HTMLElement>('[data-scroll-capture]')!
+    viewer.focus()
+    actPress(viewer, '/')
+    const input = screen.getByRole('searchbox', { name: 'Find in file' })
+    fireEvent.change(input, { target: { value: 'needle' } })
+    actPress(input, 'Enter')
+    actPress(viewer, 'Escape')
+    expect(screen.queryByRole('searchbox')).toBeNull()
+    expect(document.activeElement).toBe(viewer)
   })
 })
 

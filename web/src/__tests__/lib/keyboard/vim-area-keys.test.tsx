@@ -5,7 +5,9 @@
  * direction and wrap-around through the real focus regions, the same target
  * F6 reaches, the prefix as a no-op in text fields, the next-keys box mark
  * while w waits (no timer, Esc ends it, an unmatched key drops the prefix and
- * acts as itself), and the same bare keys on every OS.
+ * acts as itself), and the same bare keys on every OS. Area keys reaching
+ * the message box do not start typing until i or a click, and after a mouse
+ * click on the chat w l and w h move from the chat area.
  */
 import '@testing-library/jest-dom'
 import { afterEach, beforeEach, describe, expect, it, mock } from 'bun:test'
@@ -13,8 +15,10 @@ import { act, render } from '@testing-library/react'
 
 import { restoreNavigatorOS, setNavigatorOS } from '@/__tests__/helpers/navigator-os'
 import { useFocusRegions } from '@/hooks/use-focus-regions'
+import { installDesktopShell } from '@/lib/desktop-shell'
 import { _resetKeyboardForTests, registerShortcut } from '@/lib/keyboard/dispatcher'
 import { installVimModeBindings } from '@/lib/keyboard/vim-bindings'
+import { keepRegionFocus } from '@/lib/keyboard/vim-region-focus'
 import { hideVimWriteHint, vimWriteHintElement } from '@/lib/keyboard/vim-hint'
 import { VIM_KEY_TABLE } from '@/lib/keyboard/vim-key-table'
 import { pendingVimPrefix, resetVimPrefix } from '@/lib/keyboard/vim-prefix'
@@ -63,7 +67,7 @@ function AreasHarness() {
       <div data-focus-region="dock"><button id="tab-a">a.ts</button><button id="tab-git" aria-current="true">Git</button><input id="filter" aria-label="Filter" /></div>
       <nav data-focus-region="sidebar"><button id="row-1">One</button><button id="row-2" aria-current="page">Two</button></nav>
       <div data-focus-region="transcript" data-region-self="" id="transcript" tabIndex={-1}><p>Turn</p></div>
-      <div data-focus-region="composer">
+      <div data-focus-region="composer" id="composer">
         <button id="queued">Remove</button>
         <textarea id="input" data-region-entry="" aria-label="Composer" />
         <div id="note" contentEditable suppressContentEditableWarning>Note</div>
@@ -113,7 +117,7 @@ describe('Vim mode — w area keys through the real focus regions', () => {
     expect(pendingVimPrefix()).toBe('w')
     actPress(areas.dock, 'h')
     expect(pendingVimPrefix()).toBeNull()
-    expect(id()).toBe('input')
+    expect(id()).toBe('composer')
 
     areas.transcript.focus()
     actPress(areas.transcript, 'w')
@@ -142,7 +146,7 @@ describe('Vim mode — w area keys through the real focus regions', () => {
     areas.transcript.focus()
     actPress(areas.transcript, 'w')
     actPress(areas.transcript, 'l')
-    expect(id()).toBe('input')
+    expect(id()).toBe('composer')
 
     // The composer's own button is not a text field, so the prefix runs there.
     areas.composerButton.focus()
@@ -167,7 +171,7 @@ describe('Vim mode — w area keys through the real focus regions', () => {
     actPress(areas.transcript, 'w')
     actPress(areas.transcript, 'w')
     expect(pendingVimPrefix()).toBeNull()
-    expect(id()).toBe('input')
+    expect(id()).toBe('composer')
 
     areas.dock.focus()
     actPress(areas.dock, 'w')
@@ -180,7 +184,7 @@ describe('Vim mode — w area keys through the real focus regions', () => {
     expect(id()).toBe('row-2')
   })
 
-  it('takes the same focus step F6 and Shift+F6 take', () => {
+  it('takes F6 and Shift+F6 area steps, but stops at the composer without entering its field', () => {
     const areas = renderAreas()
     areas.dock.focus()
     actPress(areas.dock, 'F6', { shiftKey: true })
@@ -188,7 +192,7 @@ describe('Vim mode — w area keys through the real focus regions', () => {
     areas.dock.focus()
     actPress(areas.dock, 'w')
     actPress(areas.dock, 'h')
-    expect(id()).toBe('input')
+    expect(id()).toBe('composer')
 
     areas.dock.focus()
     actPress(areas.dock, 'F6')
@@ -197,10 +201,35 @@ describe('Vim mode — w area keys through the real focus regions', () => {
     actPress(areas.dock, 'w')
     actPress(areas.dock, 'l')
     expect(id()).toBe('health')
-    areas.dock.focus()
-    actPress(areas.dock, 'w')
-    actPress(areas.dock, 'w')
-    expect(id()).toBe('health')
+  })
+
+  it('keeps later area keys as commands after they reach the composer', () => {
+    const areas = renderAreas()
+    areas.transcript.focus()
+    actPress(areas.transcript, 'w')
+    actPress(areas.transcript, 'l')
+    const composer = document.activeElement!
+    expect(id()).toBe('composer')
+
+    actPress(composer, 'w')
+    actPress(composer, 'h')
+    expect(id()).toBe('transcript')
+    expect(areas.composerField.value).toBe('')
+  })
+
+  it('moves from the chat when a click on its text left nothing focused', () => {
+    renderAreas()
+    const clickChat = () => (document.activeElement as HTMLElement).blur()
+
+    clickChat()
+    actPress(document.body, 'w')
+    actPress(document.body, 'l')
+    expect(id()).toBe('composer')
+
+    clickChat()
+    actPress(document.body, 'w')
+    actPress(document.body, 'h')
+    expect(id()).toBe('row-2')
   })
 })
 
@@ -349,5 +378,124 @@ describe('Vim mode — the w prefix is the same bare keys on every OS', () => {
         expect([os, mod, pendingVimPrefix(), id(), chord.defaultPrevented]).toEqual([os, mod, null, 'transcript', false])
       }
     }
+  })
+})
+
+// As in LazyVim, Ctrl+h, j, k, l move between windows.
+describe('Vim mode — Ctrl+h, j, k, l window moves', () => {
+  /** The desktop window at 1440 × 900: sidebar, chat over message box, canvas. */
+  function renderWindows() {
+    const areas = renderAreas()
+    const boxes = { sidebar: [9, 9, 275, 891], transcript: [285, 9, 953, 760], composer: [285, 760, 953, 891], dock: [963, 9, 1431, 891] } as const
+    for (const [name, [left, top, right, bottom]] of Object.entries(boxes)) {
+      const region = document.querySelector<HTMLElement>(`[data-focus-region="${name}"]`)!
+      region.getBoundingClientRect = () => ({ left, top, right, bottom }) as DOMRect
+    }
+    document.querySelector('footer')!.setAttribute('inert', '')
+    return areas
+  }
+  const region = () => document.activeElement?.closest('[data-focus-region]')?.getAttribute('data-focus-region')
+  const move = (key: string) => actPress(document.activeElement as HTMLElement, key, { ctrlKey: true })
+
+  it('moves to the area in that direction on every OS and stays at the edge', () => {
+    const areas = renderWindows()
+    for (const os of ['macos', 'windows', 'linux'] as const) {
+      setNavigatorOS(os)
+      areas.sidebar.focus()
+      const seen = ['l', 'j', 'j', 'k', 'l', 'l', 'h', 'h', 'h'].map((key) => {
+        expect(move(key).defaultPrevented).toBe(true)
+        return region()
+      })
+      expect([os, seen]).toEqual([os, ['transcript', 'composer', 'composer', 'transcript', 'dock', 'dock', 'transcript', 'sidebar', 'sidebar']])
+    }
+  })
+
+  // One chord, one letter, whatever Caps Lock or the layout says.
+  it('moves with Caps Lock on and on a layout without Latin letters', () => {
+    const areas = renderWindows()
+    areas.sidebar.focus()
+    actPress(areas.sidebar, 'L', { ctrlKey: true, code: 'KeyL' })
+    expect(region()).toBe('transcript')
+    actPress(document.activeElement as HTMLElement, 'р', { ctrlKey: true, code: 'KeyH' })
+    expect(region()).toBe('sidebar')
+  })
+
+  // The desktop app hides the focus ring after a click until the keyboard
+  // moves focus (design/foundations.md → Focus).
+  it('draws the desktop focus ring after a click once a Vim key moves areas', () => {
+    const areas = renderWindows()
+    const platform = navigator.platform
+    const win = window as unknown as { __TAURI_INTERNALS__?: unknown }
+    setNavigatorOS('macos')
+    win.__TAURI_INTERNALS__ = {}
+    const uninstall = installDesktopShell()
+    const modality = () => document.documentElement.getAttribute('data-input-modality')
+    try {
+      for (const step of [() => actPress(areas.sidebar, 'l', { ctrlKey: true }), () => { actPress(areas.sidebar, 'w'); actPress(areas.sidebar, 'l') }]) {
+        areas.sidebar.focus()
+        act(() => { window.dispatchEvent(new Event('pointerdown')) })
+        expect(modality()).toBe('pointer')
+        step()
+        expect(modality()).toBe('keyboard')
+      }
+    } finally {
+      uninstall()
+      delete win.__TAURI_INTERNALS__
+      Object.defineProperty(navigator, 'platform', { value: platform, configurable: true, writable: true })
+    }
+  })
+
+  // design/foundations.md → Focus: shortcuts never draw the ring, and putting
+  // focus back after a session step is one.
+  it('leaves the desktop focus ring hidden when a session step puts focus back', () => {
+    const areas = renderWindows()
+    areas.transcript.focus()
+    document.documentElement.setAttribute('data-shell', 'desktop')
+    document.documentElement.setAttribute('data-input-modality', 'pointer')
+    try {
+      const restore = keepRegionFocus()
+      areas.transcript.blur()
+      act(() => { restore() })
+      expect(region()).toBe('transcript')
+      expect(document.documentElement.getAttribute('data-input-modality')).toBe('pointer')
+    } finally {
+      document.documentElement.removeAttribute('data-shell')
+      document.documentElement.removeAttribute('data-input-modality')
+    }
+  })
+
+  it('leaves the chord to a text field', () => {
+    const areas = renderWindows()
+    areas.composerField.focus()
+    move('h')
+    expect(document.activeElement).toBe(areas.composerField)
+  })
+
+  it('types into a terminal shell on moving in, and enters no text field', () => {
+    const areas = renderWindows()
+    const dock = document.querySelector('[data-focus-region="dock"]')!
+    areas.transcript.focus()
+    // A canvas whose first control is a text field.
+    for (const button of dock.querySelectorAll('button')) button.disabled = true
+    move('l')
+    expect(document.activeElement).toBe(dock as HTMLElement)
+
+    dock.insertAdjacentHTML('beforeend', '<div class="xterm"><textarea id="shell"></textarea></div>')
+    areas.transcript.focus()
+    move('l')
+    expect(document.activeElement).toBe(document.getElementById('shell'))
+    move('h')
+    expect(region()).toBe('transcript')
+  })
+
+  it('does nothing of its own while Vim mode is off', () => {
+    const areas = renderWindows()
+    act(() => {
+      dispose?.()
+      dispose = null
+    })
+    areas.sidebar.focus()
+    move('l')
+    expect(document.activeElement).toBe(areas.sidebar)
   })
 })

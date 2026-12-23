@@ -269,7 +269,9 @@ async fn every_tool_schema_reaches_every_provider_intact() {
 /// to install or remove a plugin in Settings, or offer a plugin's link.
 /// Raised by 790 for `app_guide`'s Vim mode line, so a model can tell a user
 /// which keys move, find, write and reload when Vim mode is on.
-const LEAD_ALWAYS_ON_CHARS: usize = 37_547;
+/// Raised by 109 for that line's Ctrl+h, j, k, l window moves, which, with
+/// F6, the terminal does not keep.
+const LEAD_ALWAYS_ON_CHARS: usize = 37_656;
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_coding_leads_always_on_text_stays_within_its_budget() {

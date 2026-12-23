@@ -1,6 +1,6 @@
 /**
  * Vim mode's motion keys: they press the arrow, Home or End key into the
- * area in front, as Infinitary's move commands do, so each area's own
+ * area in front, so each area's own
  * arrow handling answers (the sidebar row walker, a tablist's arrow keys,
  * the transcript's three-line scroll).
  *
@@ -15,9 +15,11 @@
  * dock keeps its own Home and End.
  */
 import { focusChatComposer } from '@/lib/focus/chat-input'
-import { enterRegion, visibleRegions } from '@/lib/focus-regions'
+import { markKeyboardNavigation } from '@/lib/desktop-shell'
+import { adjacentRegion, enterRegion, visibleRegions } from '@/lib/focus-regions'
 
 import { activeArea } from './vim-area'
+import { enterRegionForCommands } from './vim-region-focus'
 import { VIM_SCROLL_LINES } from './scroll-step'
 import { vimPreviewTarget } from './vim-preview'
 
@@ -38,6 +40,17 @@ export function pressIntoArea(key: VimMotionKey): boolean {
   }
   area.target.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true }))
   return true
+}
+
+/**
+ * ``w`` then ``h`` or ``l``: the neighbour of the area in front. A click on
+ * chat text leaves nothing focused, and the chat is then the area in front.
+ */
+export function moveToArea(delta: 1 | -1): void {
+  const region = adjacentRegion(delta, activeArea()?.region ?? null)
+  if (!region) return
+  markKeyboardNavigation()
+  enterRegionForCommands(region)
 }
 
 /** Put focus in the composer so the next keys are words. */

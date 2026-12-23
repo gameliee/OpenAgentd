@@ -9,8 +9,12 @@
  */
 
 export interface VimSessionActions {
-  /** Move ``delta`` sessions along the list, wrapping at both ends. */
-  stepSessions: (delta: 1 | -1) => void
+  /**
+   * Move ``delta`` sessions along the list, wrapping at both ends.
+   * ``keepFocus`` is called before the switch and returns what restores the
+   * area the key came from (``keepRegionFocus``).
+   */
+  stepSessions: (delta: 1 | -1, keepFocus: () => () => void) => void
 }
 
 let activeSessions: VimSessionActions | null = null

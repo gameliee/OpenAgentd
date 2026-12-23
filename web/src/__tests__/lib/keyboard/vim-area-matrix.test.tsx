@@ -3,7 +3,7 @@
  * sidebar, the transcript, the canvas (tab strip, file viewer, diff viewer)
  * and the preview page.
  *
- * Source: the task goal — a generated test expands VIM_KEY_TABLE against all
+ * A generated test expands VIM_KEY_TABLE against all
  * six areas and fails when a key has no defined result in an area, when a
  * key's result differs from the declared matrix, or when any printable key
  * types outside a text field. Each cell drives the real dispatcher, the real
@@ -499,7 +499,7 @@ function CanvasTabsFixture() {
         {FIND_LINES.map((line) => <p key={line}>{line}</p>)}
       </div>
       {findOpen && (
-        <ViewerFind texts={FIND_LINES} root={() => null} onReveal={() => {}} onClose={() => setFindOpen(false)} label="Find in file" />
+        <ViewerFind texts={FIND_LINES} root={() => null} onReveal={() => {}} onClose={() => setFindOpen(false)} returnFocus={() => {}} label="Find in file" />
       )}
     </div>
   )
@@ -559,7 +559,9 @@ async function mount(area: AreaId) {
   }
   render(<MatrixShell area={area} />)
   if (area === 'canvas-viewer') {
-    await waitFor(() => expect(viewerEl()).not.toBeNull())
+    // The viewer registers its find in an effect that can run after its rows are in the DOM.
+    await waitFor(() => expect(vimFindTargetFor('dock')).not.toBeNull())
+    expect(viewerEl()).not.toBeNull()
   }
   if (area === 'canvas-diff') {
     await waitFor(() => expect(diffEl()?.textContent ?? '').toContain('value9'))

@@ -62,7 +62,7 @@ import { stagePanelClass } from '../stage/StageLayout'
 import { workspaceLabel } from '@/utils/workspace'
 import type { ContentBlock } from '@/api/types'
 import { ConnectionBanner } from '@/components/ConnectionBanner'
-import { TranscriptFind } from '@/components/TranscriptFind'
+import { TranscriptFind, focusTranscriptInVimMode } from '@/components/TranscriptFind'
 import { AgentChatHeader, ChatHeaderLead } from './AgentChatHeader'
 import { CanvasCoverLead } from './CanvasCoverLead'
 import { PluginStatusChips } from '../plugins/PluginStatusChips'
@@ -357,7 +357,7 @@ export function AgentChatView({ sessionId, workspace = null, sessionLoading = fa
   useVimFindTarget('transcript', 'transcript', handleFindInSession, Boolean(sessionIdState) && !isMobile)
   const closeFind = useCallback(() => {
     setFindOpen(false)
-    returnFocusToComposer()
+    if (!focusTranscriptInVimMode()) returnFocusToComposer()
   }, [returnFocusToComposer])
   useEffect(() => {
     setFindOpen(false)

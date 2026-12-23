@@ -14,7 +14,6 @@ import type { SessionResponse } from '@/api/types'
 import { usePlatform } from '@/hooks/use-platform'
 import { isMobileApp } from '@/lib/mobile-app'
 import { sessionWorking } from '@/lib/active-sessions'
-import { captureRegionFocus, restoreRegionFocus, type RegionFocusSnapshot } from '@/lib/focus-regions'
 import { clearVimSessionActions, setVimSessionActions } from '@/lib/keyboard/vim-sessions'
 import { queryKeys } from '@/queries/keys'
 import {
@@ -115,8 +114,8 @@ export function useSessionActions({
   // activity order, calling the same row open action as a click. The session
   // switch would otherwise leave focus stranded (or start in the composer when
   // the mode is on), so the area the key came from keeps focus for the next key.
-  const pendingRegionFocus = useRef<{ snapshot: RegionFocusSnapshot; sessionId: string } | null>(null)
-  const stepSession = (delta: 1 | -1) => {
+  const pendingRegionFocus = useRef<{ restore: () => void; sessionId: string } | null>(null)
+  const stepSession = (delta: 1 | -1, keepFocus: () => () => void) => {
     const sessions = workspaceSessions.filter((session) => !session.parent_session_id)
     if (sessions.length === 0) return
     const current = sessions.findIndex((session) => session.id === currentSessionId)
@@ -125,22 +124,21 @@ export function useSessionActions({
       : (current + delta + sessions.length) % sessions.length
     const next = sessions[nextIndex]
     if (!next || next.id === currentSessionId) return
-    const region = captureRegionFocus()
+    const restore = keepFocus()
     handleSessionSelect(next, next.workspace ?? '')
-    if (!region) return
-    pendingRegionFocus.current = { snapshot: region, sessionId: next.id }
-    restoreRegionFocus(region)
+    pendingRegionFocus.current = { restore, sessionId: next.id }
+    restore()
   }
   useEffect(() => {
     const pending = pendingRegionFocus.current
     if (!pending || pending.sessionId !== currentSessionId) return
     pendingRegionFocus.current = null
-    restoreRegionFocus(pending.snapshot)
+    pending.restore()
   }, [currentSessionId])
   const stepSessionRef = useRef(stepSession)
   stepSessionRef.current = stepSession
   useEffect(() => {
-    const actions = { stepSessions: (delta: 1 | -1) => stepSessionRef.current(delta) }
+    const actions = { stepSessions: (delta: 1 | -1, keepFocus: () => () => void) => stepSessionRef.current(delta, keepFocus) }
     setVimSessionActions(actions)
     return () => clearVimSessionActions(actions)
   }, [])
