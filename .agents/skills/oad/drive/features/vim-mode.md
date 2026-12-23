@@ -46,9 +46,12 @@ ignored there.
   only when its bar can show: in source view, with the file loaded and neither
   deleted nor too large, not on rendered markdown. An area with no find, such
   as the sidebar or a preview tab, opens nothing. n and N step the open
-  find bar of the area in front to the next and previous match by pressing the
-  same Next match and Previous match buttons as Enter and Shift+Enter; a
-  focused find field keeps typing, so move focus out of the field to step.
+  find bar of the area in front to the next and previous match by pressing its
+  Next match and Previous match buttons. Enter in the chat or file find field
+  keeps the current match and focuses the area searched, where n and N step,
+  / returns to the field and Esc closes the bar; with no match it stays in the
+  field. Closing either bar leaves focus on the area searched, not the
+  message input. The terminal find bar keeps Enter for stepping.
 - **Opening overlays with : and ?:** : opens the command palette and ?
   opens the keyboard shortcuts sheet through the same overlay state actions
   as their chords; the sheet's Vim keybindings group lists every table entry,
@@ -78,7 +81,10 @@ ignored there.
   last tab or bottom.
   w then h moves to the previous area and w then l or w to the next one,
   through the existing focus-region functions: sidebar, transcript, composer,
-  dock, status bar, the same step F6 and Shift+F6 take. The prefix is inert
+  dock, status bar, in the order F6 and Shift+F6 take. Reaching the composer
+  focuses the area, not its field, so keys stay commands until i or a click;
+  F6 still focuses the field. After a click on chat text the chat is the area
+  w moves from. The prefix is inert
   while focus is in a text field; F6 still leaves one.
 - **Stepping sessions with H and L:** H goes to the previous session and L to
   the next top-level session in the sidebar's recent-activity order, wrapping
@@ -231,9 +237,8 @@ ignored there.
   when focus was on the page), so repeated H or L keep stepping without a
   click; a session opened by a click or Enter still starts in the composer as
   before.
-- A focused find field keeps typing, so n and N step matches only after focus
-  moves out of the field into the area (click the transcript or viewer, or
-  focus its scroll container).
+- A focused find field keeps typing, so n and N step matches only after Enter
+  or a click moves focus into the area.
 - The preview page's own handler on a key runs first; the mode only forwards
   keys the page left alone, and never from a field in the page (shadow DOM
   fields included).

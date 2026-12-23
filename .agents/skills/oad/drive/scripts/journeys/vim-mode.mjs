@@ -442,16 +442,41 @@ export default async function vimMode({ page, expect, step, open, phone, sandbox
     await page.keyboard.press("h")
     await expect.poll(focusedRegion).toBe("sidebar")
     // w l moves from the sidebar to the transcript, and w w cycles forward
-    // from the transcript into the composer.
+    // from the transcript to the message box without starting to type, so the
+    // area keys keep moving from there.
     await page.keyboard.press("w")
     await page.keyboard.press("l")
     await expect.poll(focusedRegion).toBe("transcript")
     await page.keyboard.press("w")
     await page.keyboard.press("w")
     await expect.poll(focusedRegion).toBe("composer")
+    await expect(input).not.toBeFocused()
+    await shot("area-composer")
+    await page.keyboard.press("w")
+    await page.keyboard.press("h")
+    await expect.poll(focusedRegion).toBe("transcript")
+    await expect(input).toHaveValue("")
+    // A click on chat text leaves nothing focused: the chat is still the area
+    // w l and w h move from.
+    const clickChat = () => transcript.getByText(/First turn /).click()
+    await clickChat()
+    await page.keyboard.press("w")
+    await page.keyboard.press("l")
+    await expect.poll(focusedRegion).toBe("composer")
+    await expect(input).not.toBeFocused()
+    await clickChat()
+    await page.keyboard.press("w")
+    await page.keyboard.press("h")
+    await expect.poll(focusedRegion).toBe("sidebar")
+    // i starts typing; in the field the prefix is inert and F6 still leaves.
+    await page.keyboard.press("w")
+    await page.keyboard.press("l")
+    await page.keyboard.press("w")
+    await page.keyboard.press("l")
+    await expect.poll(focusedRegion).toBe("composer")
+    await page.keyboard.press("i")
     await expect(input).toBeFocused()
     await expect(nextKeys).toHaveCount(0)
-    // In a text field the prefix is inert: w types, and F6 still leaves.
     await page.keyboard.press("w")
     await expect(input).toHaveValue("w")
     await expect(nextKeys).toHaveCount(0)
@@ -459,6 +484,13 @@ export default async function vimMode({ page, expect, step, open, phone, sandbox
     await expect(input).toHaveValue("")
     await page.keyboard.press("F6")
     await expect.poll(focusedRegion).not.toBe("composer")
+    // A click on the message box starts typing too.
+    await input.click()
+    await page.keyboard.press("w")
+    await expect(input).toHaveValue("w")
+    await page.keyboard.press("Backspace")
+    await page.keyboard.press("Escape")
+    await expect(input).not.toBeFocused()
   })
 
   await step("a bare letter never types: the quiet hint names i, which puts focus in the composer", async () => {
@@ -531,14 +563,27 @@ export default async function vimMode({ page, expect, step, open, phone, sandbox
     await expect.poll(async () => (await count.textContent()) ?? "").toMatch(/^1 of \d+$/)
     const first = (await count.textContent()) ?? ""
     const total = first.split(" of ")[1]
-    // A field keeps typing; moving focus to the transcript lets n and N step.
-    await transcript.getByText(`Final turn ${run}`).click()
+    // Enter keeps the match and leaves the field, so n and N step.
+    await page.keyboard.press("Enter")
+    await expect(box).not.toBeFocused()
     await page.keyboard.press("n")
     await expect(count).toHaveText(`2 of ${total}`)
+    await expect(box).toHaveValue("turn")
+    await shot("chat-find-n")
     await page.keyboard.press("Shift+N")
     await expect(count).toHaveText(`1 of ${total}`)
-    await find.getByRole("button", { name: "Close find" }).click()
+    // Esc closes the bar and stays on the chat: the next keys are commands.
+    await page.keyboard.press("Escape")
     await expect(find).toHaveCount(0)
+    await expect(transcript).toBeFocused()
+    await page.keyboard.press("j")
+    await expect(input).toHaveValue("")
+    await shot("chat-find-closed")
+    await page.keyboard.press("/")
+    await expect(box).toBeFocused()
+    await page.keyboard.press("Escape")
+    await expect(find).toHaveCount(0)
+    await expect(transcript).toBeFocused()
   })
 
   await step("g i puts focus in the composer from the transcript", async () => {
@@ -760,13 +805,19 @@ export default async function vimMode({ page, expect, step, open, phone, sandbox
     await box.fill("vimLong")
     const count = find.getByRole("status")
     await expect(count).toHaveText("1 of 500")
-    await fileScroller.focus()
+    await page.keyboard.press("Enter")
+    await expect(fileScroller).toBeFocused()
     await page.keyboard.press("n")
     await expect(count).toHaveText("2 of 500")
+    await expect(box).toHaveValue("vimLong")
+    await shot("file-find-n")
     await page.keyboard.press("Shift+N")
     await expect(count).toHaveText("1 of 500")
-    await find.getByRole("button", { name: "Close find" }).click()
+    await page.keyboard.press("Escape")
     await expect(find).toHaveCount(0)
+    await expect(fileScroller).toBeFocused()
+    await expect(input).toHaveValue("")
+    await shot("file-find-closed")
   })
 
   await step("the canvas tab strip takes h and l as previous and next tab, moving focus", async () => {

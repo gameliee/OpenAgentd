@@ -12,8 +12,9 @@
  * open session, a pane's active tab), its first focusable control, or the
  * area itself (made focusable with ``tabindex=-1``). An area marked
  * ``data-region-self`` (the transcript) takes focus itself unless focus was
- * in it before, so the arrow and page keys scroll it. Vim session steps use
- * the same areas to return focus to the area a step came from.
+ * in it before, so the arrow and page keys scroll it. Vim's ``w`` keys and
+ * session steps use the same areas, but enter the composer without focusing
+ * its field, so the next keys stay commands until ``i`` or a click.
  */
 import type { KeyChord } from '@/lib/keyboard/chord'
 
@@ -86,10 +87,27 @@ export function enterRegion(region: HTMLElement): HTMLElement {
   return focusSelf(region)
 }
 
-function focusSelf(region: HTMLElement): HTMLElement {
+/** Focus the area itself, not a control in it. */
+export function focusSelf(region: HTMLElement, options?: FocusOptions): HTMLElement {
   if (!region.hasAttribute('tabindex')) region.setAttribute('tabindex', '-1')
-  region.focus()
+  region.focus(options)
   return region
+}
+
+/** ``enterRegion`` for a Vim command key: the composer's field would turn the next keys into text. */
+export function enterRegionForCommands(region: HTMLElement): HTMLElement {
+  return region.getAttribute(REGION_ATTR) === 'composer' ? focusSelf(region) : enterRegion(region)
+}
+
+/** The area after (``1``) or before (``-1``) the one holding ``from``; null when there is none. */
+export function adjacentRegion(delta: 1 | -1, from: Element | null, root: ParentNode = document): HTMLElement | null {
+  const regions = visibleRegions(root)
+  if (regions.length === 0) return null
+  const current = from ? regions.findIndex((region) => region.contains(from)) : -1
+  const next = current < 0
+    ? (delta === 1 ? 0 : regions.length - 1)
+    : (current + delta + regions.length) % regions.length
+  return regions[next]
 }
 
 /**
@@ -112,7 +130,7 @@ export function captureRegionFocus(fallback = 'transcript'): RegionFocusSnapshot
 
 /**
  * Put focus back in a captured area after a step. Focus already inside the
- * area stays where it is; otherwise the area is entered as F6 enters it,
+ * area stays where it is; otherwise the area is entered for command keys,
  * falling back to ``fallback`` when the step closed it.
  */
 export function restoreRegionFocus(snapshot: RegionFocusSnapshot, fallback = 'transcript'): boolean {
@@ -127,18 +145,12 @@ export function restoreRegionFocus(snapshot: RegionFocusSnapshot, fallback = 'tr
         ? undefined
         : visibleRegions().find((el) => el.getAttribute(REGION_ATTR) === fallback))
   if (!region) return false
-  enterRegion(region)
+  enterRegionForCommands(region)
   return true
 }
 
 /** Move to the next (``1``) or previous (``-1``) area; null when there is none. */
 export function cycleRegion(delta: 1 | -1, root: ParentNode = document): HTMLElement | null {
-  const regions = visibleRegions(root)
-  if (regions.length === 0) return null
-  const active = document.activeElement
-  const current = active ? regions.findIndex((region) => region.contains(active)) : -1
-  const next = current < 0
-    ? (delta === 1 ? 0 : regions.length - 1)
-    : (current + delta + regions.length) % regions.length
-  return enterRegion(regions[next])
+  const region = adjacentRegion(delta, document.activeElement, root)
+  return region ? enterRegion(region) : null
 }

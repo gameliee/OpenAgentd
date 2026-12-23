@@ -24,15 +24,15 @@ import { useTouchFirst } from '@/hooks/use-touch-first'
 import { MOBILE_QUERY } from '@/lib/page/mobile-query'
 import { reloadWindow } from '@/lib/page/reload'
 import { useDisplayPrefsStore } from '@/stores/useDisplayPrefsStore'
-import { cycleRegion } from '@/lib/focus-regions'
 import { useUIStore } from '@/stores/useUIStore'
 
 import type { KeyChord } from './chord'
 import { isFrameForwardedKey, isVimModeAvailable } from './frames'
-import { openVimFind, stepVimFind } from './vim-find'
+import { closeVimFind, openVimFind, stepVimFind } from './vim-find'
+import { isEditableTarget } from './is-editable-target'
 import { showVimWriteHint, hideVimWriteHint } from './vim-hint'
 import { vimCanvasTabActions } from './vim-canvas-tabs'
-import { focusComposer, leaveComposer, pressIntoArea, type VimMotionKey } from './vim-motion'
+import { focusComposer, leaveComposer, moveToArea, pressIntoArea, type VimMotionKey } from './vim-motion'
 import { vimSessionActions } from './vim-sessions'
 import {
   backVimPrefix,
@@ -166,7 +166,7 @@ function startPrefix(first: string): (event: KeyboardEvent) => void {
 }
 
 function moveArea(delta: 1 | -1): () => void {
-  return () => { cycleRegion(delta) }
+  return () => { moveToArea(delta) }
 }
 
 /** The leader reads the device setting at press time, so a newly recorded leader takes over at once. */
@@ -367,11 +367,15 @@ export const vimKeyGate = {
     return true
   },
 
-  /** Escape no tile, layer, region or shortcut took: Infinitary's last unused Escape leaves the composer. */
+  /**
+   * Escape no tile, layer, region or shortcut took: it closes the find bar of
+   * the area in front, else Infinitary's last unused Escape leaves the composer.
+   */
   unusedEscape(event: KeyboardEvent): boolean {
     if (event.key !== 'Escape' || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return false
     const target = event.target
-    if (!(target instanceof Element) || target.closest('[data-focus-region="composer"]') === null) return false
+    if (!(target instanceof Element)) return false
+    if (target.closest('[data-focus-region="composer"]') === null) return !isEditableTarget(target, false) && closeVimFind()
     return leaveComposer()
   },
 }

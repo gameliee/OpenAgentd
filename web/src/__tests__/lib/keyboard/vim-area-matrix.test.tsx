@@ -499,7 +499,7 @@ function CanvasTabsFixture() {
         {FIND_LINES.map((line) => <p key={line}>{line}</p>)}
       </div>
       {findOpen && (
-        <ViewerFind texts={FIND_LINES} root={() => null} onReveal={() => {}} onClose={() => setFindOpen(false)} label="Find in file" />
+        <ViewerFind texts={FIND_LINES} root={() => null} onReveal={() => {}} onClose={() => setFindOpen(false)} returnFocus={() => {}} label="Find in file" />
       )}
     </div>
   )
@@ -559,7 +559,9 @@ async function mount(area: AreaId) {
   }
   render(<MatrixShell area={area} />)
   if (area === 'canvas-viewer') {
-    await waitFor(() => expect(viewerEl()).not.toBeNull())
+    // The viewer registers its find in an effect that can run after its rows are in the DOM.
+    await waitFor(() => expect(vimFindTargetFor('dock')).not.toBeNull())
+    expect(viewerEl()).not.toBeNull()
   }
   if (area === 'canvas-diff') {
     await waitFor(() => expect(diffEl()?.textContent ?? '').toContain('value9'))

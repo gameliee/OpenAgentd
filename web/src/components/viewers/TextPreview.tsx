@@ -416,10 +416,8 @@ export function TextPreview({
           texts={findTexts}
           root={findRoot}
           onReveal={(row) => windowRef.current?.reveal(row)}
-          onClose={() => {
-            setFindOpen(false)
-            sourceScrollEl.current?.focus()
-          }}
+          onClose={() => setFindOpen(false)}
+          returnFocus={() => sourceScrollEl.current?.focus()}
           className="absolute right-3 top-2"
         />
       )}

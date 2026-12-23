@@ -15,7 +15,7 @@
  * dock keeps its own Home and End.
  */
 import { focusChatComposer } from '@/lib/focus/chat-input'
-import { enterRegion, visibleRegions } from '@/lib/focus-regions'
+import { adjacentRegion, enterRegion, enterRegionForCommands, visibleRegions } from '@/lib/focus-regions'
 
 import { activeArea } from './vim-area'
 import { VIM_SCROLL_LINES } from './scroll-step'
@@ -38,6 +38,15 @@ export function pressIntoArea(key: VimMotionKey): boolean {
   }
   area.target.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true }))
   return true
+}
+
+/**
+ * ``w`` then ``h`` or ``l``: the neighbour of the area in front. A click on
+ * chat text leaves nothing focused, and the chat is then the area in front.
+ */
+export function moveToArea(delta: 1 | -1): void {
+  const region = adjacentRegion(delta, activeArea()?.region ?? null)
+  if (region) enterRegionForCommands(region)
 }
 
 /** Put focus in the composer so the next keys are words. */

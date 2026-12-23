@@ -5,7 +5,10 @@
  * direction and wrap-around through the real focus regions, the same target
  * F6 reaches, the prefix as a no-op in text fields, the next-keys box mark
  * while w waits (no timer, Esc ends it, an unmatched key drops the prefix and
- * acts as itself), and the same bare keys on every OS.
+ * acts as itself), and the same bare keys on every OS. Source for the message
+ * box and clicked-chat cases: the task goal — area keys reaching the message
+ * box do not start typing until i or a click, and after a mouse click on the
+ * chat w l and w h move from the chat area.
  */
 import '@testing-library/jest-dom'
 import { afterEach, beforeEach, describe, expect, it, mock } from 'bun:test'
@@ -63,7 +66,7 @@ function AreasHarness() {
       <div data-focus-region="dock"><button id="tab-a">a.ts</button><button id="tab-git" aria-current="true">Git</button><input id="filter" aria-label="Filter" /></div>
       <nav data-focus-region="sidebar"><button id="row-1">One</button><button id="row-2" aria-current="page">Two</button></nav>
       <div data-focus-region="transcript" data-region-self="" id="transcript" tabIndex={-1}><p>Turn</p></div>
-      <div data-focus-region="composer">
+      <div data-focus-region="composer" id="composer">
         <button id="queued">Remove</button>
         <textarea id="input" data-region-entry="" aria-label="Composer" />
         <div id="note" contentEditable suppressContentEditableWarning>Note</div>
@@ -113,7 +116,7 @@ describe('Vim mode — w area keys through the real focus regions', () => {
     expect(pendingVimPrefix()).toBe('w')
     actPress(areas.dock, 'h')
     expect(pendingVimPrefix()).toBeNull()
-    expect(id()).toBe('input')
+    expect(id()).toBe('composer')
 
     areas.transcript.focus()
     actPress(areas.transcript, 'w')
@@ -142,7 +145,7 @@ describe('Vim mode — w area keys through the real focus regions', () => {
     areas.transcript.focus()
     actPress(areas.transcript, 'w')
     actPress(areas.transcript, 'l')
-    expect(id()).toBe('input')
+    expect(id()).toBe('composer')
 
     // The composer's own button is not a text field, so the prefix runs there.
     areas.composerButton.focus()
@@ -167,7 +170,7 @@ describe('Vim mode — w area keys through the real focus regions', () => {
     actPress(areas.transcript, 'w')
     actPress(areas.transcript, 'w')
     expect(pendingVimPrefix()).toBeNull()
-    expect(id()).toBe('input')
+    expect(id()).toBe('composer')
 
     areas.dock.focus()
     actPress(areas.dock, 'w')
@@ -180,7 +183,7 @@ describe('Vim mode — w area keys through the real focus regions', () => {
     expect(id()).toBe('row-2')
   })
 
-  it('takes the same focus step F6 and Shift+F6 take', () => {
+  it('takes F6 and Shift+F6 area steps, but stops at the composer without entering its field', () => {
     const areas = renderAreas()
     areas.dock.focus()
     actPress(areas.dock, 'F6', { shiftKey: true })
@@ -188,7 +191,7 @@ describe('Vim mode — w area keys through the real focus regions', () => {
     areas.dock.focus()
     actPress(areas.dock, 'w')
     actPress(areas.dock, 'h')
-    expect(id()).toBe('input')
+    expect(id()).toBe('composer')
 
     areas.dock.focus()
     actPress(areas.dock, 'F6')
@@ -197,10 +200,35 @@ describe('Vim mode — w area keys through the real focus regions', () => {
     actPress(areas.dock, 'w')
     actPress(areas.dock, 'l')
     expect(id()).toBe('health')
-    areas.dock.focus()
-    actPress(areas.dock, 'w')
-    actPress(areas.dock, 'w')
-    expect(id()).toBe('health')
+  })
+
+  it('keeps later area keys as commands after they reach the composer', () => {
+    const areas = renderAreas()
+    areas.transcript.focus()
+    actPress(areas.transcript, 'w')
+    actPress(areas.transcript, 'l')
+    const composer = document.activeElement!
+    expect(id()).toBe('composer')
+
+    actPress(composer, 'w')
+    actPress(composer, 'h')
+    expect(id()).toBe('transcript')
+    expect(areas.composerField.value).toBe('')
+  })
+
+  it('moves from the chat when a click on its text left nothing focused', () => {
+    renderAreas()
+    const clickChat = () => (document.activeElement as HTMLElement).blur()
+
+    clickChat()
+    actPress(document.body, 'w')
+    actPress(document.body, 'l')
+    expect(id()).toBe('composer')
+
+    clickChat()
+    actPress(document.body, 'w')
+    actPress(document.body, 'h')
+    expect(id()).toBe('row-2')
   })
 })
 
