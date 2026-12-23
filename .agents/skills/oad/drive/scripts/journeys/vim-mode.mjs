@@ -7,8 +7,10 @@
 // F6 and Shift+F6 (and staying inert in a text field), Space leading off
 // controls while a focused button keeps Space, the sheet's Vim mode group
 // built from the one key table, and the same table in the sidebar, file and
-// diff viewers, canvas tab strip, preview page and terminal. A phone never
-// shows the switch.
+// diff viewers, canvas tab strip, preview page and terminal, and a key-by-area
+// walk of one key from each family (Moving j, Reading /, Writing i, App ?)
+// through the sidebar, transcript, canvas and preview page at both widths. A
+// phone never shows the switch and keeps native keys in every area.
 // Feature notes: ../../features/vim-mode.md
 import { execFileSync } from "node:child_process"
 import { mkdirSync, writeFileSync } from "node:fs"
@@ -27,6 +29,18 @@ export default async function vimMode({ page, expect, step, open, phone, sandbox
   const stripRows = () => nextKeys.locator("[data-vim-next-key]").evaluateAll((els) => els.map((el) => el.getAttribute("data-vim-next-key")))
   const scrollTop = () => transcript.evaluate((el) => el.scrollTop)
   const fromEnd = () => transcript.evaluate((el) => el.scrollHeight - el.clientHeight - el.scrollTop)
+  // A reloaded session restores its terminal tab, whose open-time autofocus
+  // can land after the first click; wait for the restored dock tab and, when
+  // it is a terminal, for its input to attach and take focus before moving on.
+  const settleRestoredTerminalFocus = async () => {
+    const activeTab = page.locator('[data-focus-region="dock"] button[aria-current="true"]').first()
+    await expect(activeTab).toBeVisible()
+    const tabId = await activeTab.evaluate((el) => el.closest("[data-dock-tab]")?.getAttribute("data-dock-tab") ?? "")
+    if (!tabId.startsWith("terminal:")) return
+    const terminalInput = page.getByRole("textbox", { name: "Terminal input" })
+    await expect(terminalInput).toBeAttached()
+    await expect.poll(() => terminalInput.evaluate((el) => el === document.activeElement)).toBe(true)
+  }
   const windowRows = () => transcript.locator("[data-window-row]").evaluateAll((els) => els.map((el) => el.getAttribute("data-window-row")))
   // Home scrolls to the top of the drawn rows; the row window brings in
   // earlier ones a frame later and holds the view, so let it redraw before
@@ -100,6 +114,148 @@ export default async function vimMode({ page, expect, step, open, phone, sandbox
     await page.keyboard.press("Escape")
   })
 
+  const phoneFamilies = async () => {
+    for (const key of ["j", "/", "i", "?"]) {
+      await page.keyboard.press(key)
+      await expect(hint).toHaveCount(0)
+      await expect(nextKeys).toHaveCount(0)
+      await expect(page.getByRole("dialog")).toHaveCount(0)
+      await expect(page.getByRole("search")).toHaveCount(0)
+    }
+  }
+
+  // Reach the other areas with the same table: files and sessions for the
+  // area walk at both widths; the area-specific steps below run only on a
+  // desktop because a phone has no Vim mode switch and returns after its walk.
+  const sidebarOne = `Sidebar one ${run}`
+  const sidebarTwo = `Sidebar two ${run}`
+  const sidebarOneId = await seedSession(sidebarOne)
+  const sidebarTwoId = await seedSession(sidebarTwo)
+  const longFile = `vim-long-${run}.ts`
+  const diffFile = `vim-diff-${run}.ts`
+  const previewFile = `vim-preview-${run}.html`
+  const git = (...args) => execFileSync("git", ["-C", demo, ...args]).toString()
+  writeFileSync(`${demo}/${longFile}`, Array.from({ length: 500 }, (_, i) => `export const vimLong${i} = ${i} // ${run}`).join("\n") + "\n")
+  writeFileSync(`${demo}/${diffFile}`, Array.from({ length: 20 }, (_, i) => `export const vimDiff${i} = ${i} // ${run}`).join("\n") + "\n")
+  git("add", longFile, diffFile)
+  git("-c", "user.name=drive", "-c", "user.email=drive@example.test", "commit", "-qm", `add vim reach files ${run}`)
+  writeFileSync(`${demo}/${diffFile}`, Array.from({ length: 300 }, (_, i) => `export const vimDiff${i} = ${i * 2} // ${run}`).join("\n") + "\n")
+  writeFileSync(`${demo}/${previewFile}`, `<!doctype html><html><head><meta charset="utf-8"><title>Vim preview ${run}</title><style>html,body{margin:0}body{font:16px/24px sans-serif}#tall{height:4000px;padding:16px}#field{display:block;margin:16px;width:240px}#claimed{display:inline-block;margin:16px;padding:4px 8px}</style></head><body><h1>Preview ${run}</h1><div id="tall">A tall page for Vim scrolling ${run}.</div><input id="field" aria-label="Preview field"><div id="claimed" tabindex="0" role="button">Claimed</div><script>document.getElementById("claimed").addEventListener("keydown", function (event) { if (event.key === "j") { event.preventDefault(); this.textContent = "Claimed j ${run}"; } });</script></body></html>\n`)
+
+  if (phone) {
+    await step("key-by-area walk at phone width: sidebar keeps native keys", async () => {
+      await open("/")
+      const back = page.getByRole("button", { name: "Back to Sessions" })
+      if (await back.waitFor({ timeout: 3000 }).then(() => true, () => false)) await back.click()
+      await expect(page.locator("[data-sessions-page-bar]")).toBeVisible()
+      await expect(page.getByRole("button", { name: "Search sessions" })).toBeVisible()
+      const rows = page.locator("[data-sidebar-session]")
+      await expect(rows.first()).toBeVisible()
+      await rows.first().focus()
+      const urlBefore = page.url()
+      await phoneFamilies()
+      expect(page.url()).toBe(urlBefore)
+      // The sessions search keeps native typing.
+      await page.getByRole("button", { name: "Search sessions" }).click()
+      const search = page.getByPlaceholder("Search sessions")
+      await expect(search).toBeFocused()
+      await page.keyboard.type("j/:?i")
+      await expect(search).toHaveValue("j/:?i")
+      await page.keyboard.press("Escape")
+      await shot("walk-sidebar")
+    })
+
+    await step("key-by-area walk at phone width: transcript keeps native keys and typing", async () => {
+      await open(`/${id}`)
+      const finalTurn = transcript.getByText(`Final turn ${run}`)
+      await expect(finalTurn).toBeVisible()
+      await finalTurn.click()
+      const before = await scrollTop()
+      await phoneFamilies()
+      expect(await scrollTop()).toBe(before)
+      await expect(input).toHaveValue("")
+      await input.click()
+      await page.keyboard.type("j/:?i")
+      await expect(input).toHaveValue("j/:?i")
+      await input.fill("")
+      await shot("walk-transcript")
+    })
+
+    await step("key-by-area walk at phone width: canvas viewers keep native keys and typing", async () => {
+      await open(`/${id}`)
+      await send(`Look at \`${longFile}:1\``)
+      const citation = page.getByRole("button", { name: `${longFile}:1`, exact: true }).last()
+      await expect(citation).toBeVisible()
+      await citation.click()
+      const canvas = page.getByRole("complementary", { name: "Canvas" })
+      const scroller = canvas.locator('[data-scroll-capture="true"]').first()
+      await expect(scroller).toBeVisible()
+      await scroller.focus()
+      const before = await scroller.evaluate((el) => el.scrollTop)
+      await phoneFamilies()
+      expect(await scroller.evaluate((el) => el.scrollTop)).toBe(before)
+      await canvas.getByRole("button", { name: "Find in file" }).click()
+      const find = page.getByRole("search", { name: "Find in file" })
+      await expect(find).toBeVisible()
+      const box = find.getByRole("searchbox", { name: "Find in file" })
+      await expect(box).toBeFocused()
+      await page.keyboard.type("j/:?i")
+      await expect(box).toHaveValue("j/:?i")
+      await find.getByRole("button", { name: "Close find" }).click()
+      await expect(find).toHaveCount(0)
+      await shot("walk-canvas-viewer")
+    })
+
+    await step("key-by-area walk at phone width: canvas diff keeps native keys and typing", async () => {
+      await open(`/${id}`)
+      const changes = await openInReviewPanel("Changes", (p) => p.getByRole("region", { name: "Changes" }))
+      await changes.getByRole("button", { name: `More actions for ${diffFile}` }).click()
+      const menu = page.getByRole("menu").getByRole("menuitem", { name: "Open diff in tab" })
+      const sheetAction = page.getByRole("dialog").getByRole("button", { name: "Open diff in tab" })
+      await menu.or(sheetAction).first().click()
+      const canvas = page.getByRole("complementary", { name: "Canvas" })
+      await expect(canvas.getByRole("button", { name: "Find in diff" })).toBeVisible()
+      const scroller = canvas.locator('[data-scroll-view]').first()
+      await scroller.focus()
+      const before = await scroller.evaluate((el) => el.scrollTop)
+      await phoneFamilies()
+      expect(await scroller.evaluate((el) => el.scrollTop)).toBe(before)
+      await canvas.getByRole("button", { name: "Find in diff" }).click()
+      const find = page.getByRole("search", { name: "Find in diff" })
+      const box = find.getByRole("searchbox", { name: "Find in diff" })
+      await expect(box).toBeFocused()
+      await page.keyboard.type("j/:?i")
+      await expect(box).toHaveValue("j/:?i")
+      await find.getByRole("button", { name: "Close find" }).click()
+      await expect(find).toHaveCount(0)
+      await shot("walk-canvas-diff")
+    })
+
+    await step("key-by-area walk at phone width: preview page keeps native keys and fields", async () => {
+      await open(`/${id}`)
+      await send(`drive:preview {"action": "open", "path": "${previewFile}"}`)
+      await expect(page.locator("p").filter({ hasText: /^Stub \(chat\): the tool finished\.$/ })).toBeVisible()
+      const iframe = page.locator(`iframe[title="Preview page of ${previewFile}"]`)
+      if (!(await iframe.isVisible())) await page.getByRole("button", { name: "Open in Preview" }).last().click()
+      await expect(iframe).toBeVisible()
+      const frame = page.frameLocator(`iframe[title="Preview page of ${previewFile}"]`)
+      const heading = frame.getByRole("heading", { name: `Preview ${run}` })
+      await expect(heading).toBeVisible()
+      const frameBody = frame.locator("body")
+      const frameScroll = () => frameBody.evaluate(() => window.scrollY)
+      await heading.click()
+      const before = await frameScroll()
+      await phoneFamilies()
+      expect(await frameScroll()).toBe(before)
+      const field = frame.getByRole("textbox", { name: "Preview field" })
+      await field.click()
+      await page.keyboard.type("j/:?i")
+      await expect(field).toHaveValue("j/:?i")
+      await expect(input).toHaveValue("")
+      await shot("walk-preview")
+    })
+  }
+
   if (phone) return
 
   await step("the leader key is recorded beside the switch and drives the prefix and the strip", async () => {
@@ -163,13 +319,18 @@ export default async function vimMode({ page, expect, step, open, phone, sandbox
     await expect(input).not.toBeFocused()
     await page.keyboard.press("Shift+G")
     await expect.poll(fromEnd).toBeLessThanOrEqual(1)
-    const atEnd = await scrollTop()
-    // On Linux Ctrl+D is also the app's Mod+D canvas toggle, so pair it to
-    // return the canvas while still checking the transcript does not scroll.
+    // On Linux Ctrl+D is also the app's Mod+D canvas toggle. Opening the
+    // canvas reflows the transcript and can bring in rows, so the live end
+    // moves by itself; wait for the pair to restore the canvas, then check
+    // Vim kept the reading position at the live end and Ctrl+D typed nothing.
+    const canvas = page.getByRole("complementary", { name: "Canvas" })
+    const canvasWasVisible = await canvas.isVisible()
     await page.keyboard.press("Control+d")
-    expect(await scrollTop()).toBe(atEnd)
+    await expect.poll(() => canvas.isVisible()).toBe(!canvasWasVisible)
+    await expect(input).toHaveValue("")
     await page.keyboard.press("Control+d")
-    expect(await scrollTop()).toBe(atEnd)
+    await expect.poll(() => canvas.isVisible()).toBe(canvasWasVisible)
+    await expect.poll(fromEnd).toBeLessThanOrEqual(1)
     // Closing the canvas returns focus to the composer by the app's own focus
     // rule; click the reading area again so the next keys test the Vim gate.
     await transcript.getByText(`Final turn ${run}`).click()
@@ -455,23 +616,6 @@ export default async function vimMode({ page, expect, step, open, phone, sandbox
     await transcript.getByText(`Final turn ${run}`).click()
   })
 
-  // Reach the other areas with the same table. These run only on a desktop:
-  // a phone has no Vim mode switch and returns above.
-  const sidebarOne = `Sidebar one ${run}`
-  const sidebarTwo = `Sidebar two ${run}`
-  const sidebarOneId = await seedSession(sidebarOne)
-  const sidebarTwoId = await seedSession(sidebarTwo)
-  const longFile = `vim-long-${run}.ts`
-  const diffFile = `vim-diff-${run}.ts`
-  const previewFile = `vim-preview-${run}.html`
-  const git = (...args) => execFileSync("git", ["-C", demo, ...args]).toString()
-  writeFileSync(`${demo}/${longFile}`, Array.from({ length: 500 }, (_, i) => `export const vimLong${i} = ${i} // ${run}`).join("\n") + "\n")
-  writeFileSync(`${demo}/${diffFile}`, Array.from({ length: 20 }, (_, i) => `export const vimDiff${i} = ${i} // ${run}`).join("\n") + "\n")
-  git("add", longFile, diffFile)
-  git("-c", "user.name=drive", "-c", "user.email=drive@example.test", "commit", "-qm", `add vim reach files ${run}`)
-  writeFileSync(`${demo}/${diffFile}`, Array.from({ length: 300 }, (_, i) => `export const vimDiff${i} = ${i * 2} // ${run}`).join("\n") + "\n")
-  writeFileSync(`${demo}/${previewFile}`, `<!doctype html><html><head><meta charset="utf-8"><title>Vim preview ${run}</title><style>html,body{margin:0}body{font:16px/24px sans-serif}#tall{height:4000px;padding:16px}#field{display:block;margin:16px;width:240px}#claimed{display:inline-block;margin:16px;padding:4px 8px}</style></head><body><h1>Preview ${run}</h1><div id="tall">A tall page for Vim scrolling ${run}.</div><input id="field" aria-label="Preview field"><div id="claimed" tabindex="0" role="button">Claimed</div><script>document.getElementById("claimed").addEventListener("keydown", function (event) { if (event.key === "j") { event.preventDefault(); this.textContent = "Claimed j ${run}"; } });</script></body></html>\n`)
-
   await step("the sidebar walks rows with j and k, climbs and folds with h, enters with l, and Enter opens the row", async () => {
     await open(`/${id}`)
     const list = page.getByRole("complementary").first()
@@ -539,8 +683,9 @@ export default async function vimMode({ page, expect, step, open, phone, sandbox
   await step("file and diff viewers scroll on j and k, and g g and G reach their ends", async () => {
     // A fresh chat keeps the citation reply on the first screen, as viewers.mjs does.
     await newSessionInDemo()
-    viewerId = sessionId() ?? ""
     await send(`Look at \`${longFile}:1\``)
+    await expect.poll(() => sessionId() ?? "").not.toBe("")
+    viewerId = sessionId() ?? ""
     await page.getByRole("button", { name: `${longFile}:1`, exact: true }).click()
     const canvas = page.getByRole("complementary", { name: "Canvas" })
     await expect(canvas.getByRole("button", { name: "Add comment for line 1" })).toBeVisible()
@@ -815,5 +960,196 @@ export default async function vimMode({ page, expect, step, open, phone, sandbox
     await expect(page.locator("[data-dock-maximized]")).toHaveCount(0)
     await expect(page.locator("#main")).not.toHaveAttribute("inert", "")
     await expect(input).toHaveValue("")
+  })
+
+  await step("key-by-area walk at desktop width: sidebar takes j, /, i and ? to their defined results", async () => {
+    await open(`/${id}`)
+    await settleRestoredTerminalFocus()
+    const list = page.getByRole("complementary").first()
+    const header = list.getByRole("button", { name: "Open workspace demo", exact: true })
+    const expand = list.getByRole("button", { name: "Expand workspace demo", exact: true })
+    if (await expand.isVisible()) await expand.click()
+    await expect(header).toBeVisible()
+    const rows = list.locator("[data-sidebar-session]")
+    await expect(rows.nth(1)).toBeVisible()
+    const firstText = (await rows.nth(0).textContent()) ?? ""
+    await rows.nth(0).focus()
+    // Moving: j walks to the next sidebar row.
+    await page.keyboard.press("j")
+    await expect.poll(() => page.evaluate(() => document.activeElement?.hasAttribute("data-sidebar-session") ?? false)).toBe(true)
+    await expect.poll(() => page.evaluate(() => document.activeElement?.textContent ?? "")).not.toBe(firstText)
+    // Reading: / has no find bar in the sidebar, so it stays and offers nothing.
+    await page.keyboard.press("/")
+    await expect(page.getByRole("search")).toHaveCount(0)
+    await expect(hint).toHaveCount(0)
+    // Writing: i puts focus in the composer; Esc leaves it.
+    await page.keyboard.press("i")
+    await expect(input).toBeFocused()
+    await page.keyboard.press("Escape")
+    await expect(input).not.toBeFocused()
+    // App: ? opens the keyboard shortcuts sheet.
+    await rows.nth(0).focus()
+    await page.keyboard.press("?")
+    const sheet = page.getByRole("dialog", { name: "Keyboard shortcuts" })
+    await expect(sheet.getByRole("heading", { name: "Vim keybindings", exact: true })).toBeVisible()
+    await page.keyboard.press("Escape")
+    await expect(sheet).toHaveCount(0)
+    await shot("walk-sidebar")
+  })
+
+  await step("key-by-area walk at desktop width: transcript takes j, /, i and ? to their defined results", async () => {
+    await open(`/${id}`)
+    await settleRestoredTerminalFocus()
+    const finalTurn = transcript.getByText(`Final turn ${run}`)
+    await expect(finalTurn).toBeVisible()
+    await finalTurn.click()
+    await expect(input).not.toBeFocused()
+    // Moving: k moves up away from the end, then j scrolls down again.
+    await page.keyboard.press("k")
+    await expect.poll(fromEnd).toBeGreaterThan(40)
+    const before = await fromEnd()
+    await page.keyboard.press("j")
+    await expect.poll(fromEnd).toBeLessThan(before)
+    // Reading: / opens Find in session and focuses its searchbox.
+    await finalTurn.click()
+    await page.keyboard.press("/")
+    const find = page.getByRole("search", { name: "Find in session" })
+    await expect(find).toBeVisible()
+    await expect(find.getByRole("searchbox", { name: "Find in session" })).toBeFocused()
+    await find.getByRole("button", { name: "Close find" }).click()
+    await expect(find).toHaveCount(0)
+    // Writing: i puts focus in the composer; Esc leaves it.
+    await finalTurn.click()
+    await page.keyboard.press("i")
+    await expect(input).toBeFocused()
+    await page.keyboard.press("Escape")
+    await expect(input).not.toBeFocused()
+    // App: ? opens the keyboard shortcuts sheet.
+    await finalTurn.click()
+    await page.keyboard.press("?")
+    const sheet = page.getByRole("dialog", { name: "Keyboard shortcuts" })
+    await expect(sheet.getByRole("heading", { name: "Vim keybindings", exact: true })).toBeVisible()
+    await page.keyboard.press("Escape")
+    await expect(sheet).toHaveCount(0)
+    await shot("walk-transcript")
+  })
+
+  await step("key-by-area walk at desktop width: canvas tabs, file viewer and diff take j, /, i and ? to their defined results", async () => {
+    await open(`/${viewerId}`)
+    await settleRestoredTerminalFocus()
+    const canvas = page.getByRole("complementary", { name: "Canvas" })
+    // Open the long file's preview tab so the tab strip and the viewer share it.
+    const citation = page.getByRole("button", { name: `${longFile}:1`, exact: true }).last()
+    await expect(citation).toBeVisible()
+    await citation.click()
+    const fileScroller = canvas.locator('[data-scroll-capture="true"]').first()
+    await expect(fileScroller).toBeVisible()
+    const activeTab = () => canvas.locator('button[aria-current="true"]').first()
+    const activeTabId = () => activeTab().evaluate((el) => el.closest("[data-dock-tab]")?.getAttribute("data-dock-tab") ?? null)
+    // Tabs: j stays on the strip; / opens the tab's find; i writes; ? opens the sheet.
+    await activeTab().focus()
+    const tabBefore = await activeTabId()
+    await page.keyboard.press("j")
+    await expect.poll(activeTabId).toBe(tabBefore)
+    await expect(activeTab()).toBeFocused()
+    await page.keyboard.press("/")
+    const tabFind = page.getByRole("search", { name: "Find in file" })
+    await expect(tabFind).toBeVisible()
+    await tabFind.getByRole("button", { name: "Close find" }).click()
+    await expect(tabFind).toHaveCount(0)
+    await activeTab().focus()
+    await page.keyboard.press("i")
+    await expect(input).toBeFocused()
+    await page.keyboard.press("Escape")
+    await activeTab().focus()
+    await page.keyboard.press("?")
+    const sheet = page.getByRole("dialog", { name: "Keyboard shortcuts" })
+    await expect(sheet.getByRole("heading", { name: "Vim keybindings", exact: true })).toBeVisible()
+    await page.keyboard.press("Escape")
+    await expect(sheet).toHaveCount(0)
+    await shot("walk-canvas-tabs")
+    // File viewer: j scrolls; / opens Find in file; i writes; ? opens the sheet.
+    await fileScroller.focus()
+    const fileBefore = await fileScroller.evaluate((el) => el.scrollTop)
+    await page.keyboard.press("j")
+    await expect.poll(() => fileScroller.evaluate((el) => el.scrollTop)).toBeGreaterThan(fileBefore)
+    await page.keyboard.press("/")
+    const fileFind = page.getByRole("search", { name: "Find in file" })
+    await expect(fileFind).toBeVisible()
+    await fileFind.getByRole("button", { name: "Close find" }).click()
+    await expect(fileFind).toHaveCount(0)
+    await fileScroller.focus()
+    await page.keyboard.press("i")
+    await expect(input).toBeFocused()
+    await page.keyboard.press("Escape")
+    await fileScroller.focus()
+    await page.keyboard.press("?")
+    await expect(page.getByRole("dialog", { name: "Keyboard shortcuts" }).getByRole("heading", { name: "Vim keybindings", exact: true })).toBeVisible()
+    await page.keyboard.press("Escape")
+    await expect(page.getByRole("dialog", { name: "Keyboard shortcuts" })).toHaveCount(0)
+    await shot("walk-canvas-viewer")
+    // Diff viewer: open the diff tab and walk the same four keys.
+    const changes = await openInReviewPanel("Changes", (p) => p.getByRole("region", { name: "Changes" }))
+    await changes.getByRole("button", { name: `More actions for ${diffFile}` }).click()
+    const menu = page.getByRole("menu").getByRole("menuitem", { name: "Open diff in tab" })
+    const sheetAction = page.getByRole("dialog").getByRole("button", { name: "Open diff in tab" })
+    await menu.or(sheetAction).first().click()
+    await expect(canvas.getByRole("button", { name: "Find in diff" })).toBeVisible()
+    const diffScroller = canvas.locator('[data-scroll-view]').first()
+    await diffScroller.focus()
+    const diffBefore = await diffScroller.evaluate((el) => el.scrollTop)
+    await page.keyboard.press("j")
+    await expect.poll(() => diffScroller.evaluate((el) => el.scrollTop)).toBeGreaterThan(diffBefore)
+    await page.keyboard.press("/")
+    const diffFind = page.getByRole("search", { name: "Find in diff" })
+    await expect(diffFind).toBeVisible()
+    await diffFind.getByRole("button", { name: "Close find" }).click()
+    await expect(diffFind).toHaveCount(0)
+    await diffScroller.focus()
+    await page.keyboard.press("i")
+    await expect(input).toBeFocused()
+    await page.keyboard.press("Escape")
+    await diffScroller.focus()
+    await page.keyboard.press("?")
+    await expect(page.getByRole("dialog", { name: "Keyboard shortcuts" }).getByRole("heading", { name: "Vim keybindings", exact: true })).toBeVisible()
+    await page.keyboard.press("Escape")
+    await expect(page.getByRole("dialog", { name: "Keyboard shortcuts" })).toHaveCount(0)
+    await shot("walk-canvas-diff")
+  })
+
+  await step("key-by-area walk at desktop width: preview page takes j, /, i and ? to their defined results", async () => {
+    await open(`/${viewerId}`)
+    await settleRestoredTerminalFocus()
+    await send(`drive:preview {"action": "open", "path": "${previewFile}"}`)
+    await expect(page.locator("p").filter({ hasText: /^Stub \(chat\): the tool finished\.$/ })).toBeVisible()
+    const frame = page.frameLocator(`iframe[title="Preview page of ${previewFile}"]`)
+    const heading = frame.getByRole("heading", { name: `Preview ${run}` })
+    await expect(heading).toBeVisible()
+    const frameBody = frame.locator("body")
+    const frameScroll = () => frameBody.evaluate(() => window.scrollY)
+    // Moving: j scrolls the preview page.
+    await heading.click()
+    const start = await frameScroll()
+    await page.keyboard.press("j")
+    await expect.poll(frameScroll).toBeGreaterThan(start)
+    // Reading: / has no find bar on a preview page, so it stays.
+    await heading.click()
+    await page.keyboard.press("/")
+    await expect(page.getByRole("search")).toHaveCount(0)
+    await expect(hint).toHaveCount(0)
+    // Writing: i puts focus in the composer from the preview page; Esc leaves it.
+    await heading.click()
+    await page.keyboard.press("i")
+    await expect(input).toBeFocused()
+    await page.keyboard.press("Escape")
+    await expect(input).not.toBeFocused()
+    // App: ? opens the keyboard shortcuts sheet from the preview page.
+    await heading.click()
+    await page.keyboard.press("?")
+    const sheet = page.getByRole("dialog", { name: "Keyboard shortcuts" })
+    await expect(sheet.getByRole("heading", { name: "Vim keybindings", exact: true })).toBeVisible()
+    await page.keyboard.press("Escape")
+    await expect(sheet).toHaveCount(0)
+    await shot("walk-preview")
   })
 }

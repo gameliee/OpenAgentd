@@ -1,7 +1,7 @@
 /**
- * Stepping onto a terminal tab with a strip key (Left/Right or Vim h/l)
- * keeps focus in the strip: the loaded terminal view skips its open-time
- * autofocus, while clicking the tab still opens it focused.
+ * Stepping onto a terminal tab with a strip key (Left/Right, Vim h/l, or Vim
+ * gt/gT and g1-g9) keeps focus where it was: the loaded terminal view skips
+ * its open-time autofocus, while clicking the tab still opens it focused.
  */
 import { afterEach, beforeEach, describe, expect, it, mock } from 'bun:test'
 import { act, cleanup, screen, waitFor } from '@testing-library/react'
@@ -60,7 +60,7 @@ afterEach(() => {
   cleanup()
 })
 
-async function renderDock() {
+async function renderDock({ review = true } = {}) {
   for (let i = 0; i < 2; i++) useTerminalStore.getState().open({ workspace: WORKSPACE }, WORKSPACE)
   const { WorkspacePanel } = await import('@/components/WorkspacePanel')
   await renderWithQueryAct(
@@ -68,7 +68,7 @@ async function renderDock() {
       workspace={WORKSPACE}
       open
       terminalOpenKey={0}
-      viewRequest={{ view: 'review', key: 1 }}
+      viewRequest={review ? { view: 'review', key: 1 } : null}
     />,
   )
   await waitFor(() => expect(screen.getByRole('button', { name: 'Terminal 2' })).toBeTruthy())
@@ -76,7 +76,46 @@ async function renderDock() {
 
 const tab = (name: string) => screen.getByRole('button', { name })
 
+async function pressVim(keys: string[], target: EventTarget) {
+  for (const key of keys) {
+    await act(async () => {
+      target.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true }))
+    })
+  }
+}
+
 describe('terminal tab focus after a strip key', () => {
+  it('keeps focus out of the shell when gt and g1 pick terminal tabs', async () => {
+    await renderDock({ review: false })
+    const ids = useTerminalStore.getState().sessionsForContext(WORKSPACE).map((session) => session.id)
+    expect(ids).toHaveLength(2)
+    const outside = document.createElement('button')
+    document.body.appendChild(outside)
+    try {
+      // Terminal 1 is active at start; gt steps onto Terminal 2 without autofocus.
+      outside.focus()
+      await pressVim(['g', 't'], outside)
+      await waitFor(() => expect(tab('Terminal 2').getAttribute('aria-current')).toBe('true'))
+      expect(document.activeElement).toBe(outside)
+      expect(seen.filter((view) => view.sessionId === ids[1]).at(-1)?.autoFocus).toBe(false)
+      // A second gt wraps onto Terminal 1; focus is still outside, not in the shell.
+      await pressVim(['g', 't'], outside)
+      await waitFor(() => expect(tab('Terminal 1').getAttribute('aria-current')).toBe('true'))
+      expect(document.activeElement).toBe(outside)
+      expect(seen.filter((view) => view.sessionId === ids[0]).at(-1)?.autoFocus).toBe(false)
+      // g1 from Terminal 2 also picks a terminal tab without autofocus.
+      await act(async () => { tab('Terminal 2').click() })
+      await waitFor(() => expect(tab('Terminal 2').getAttribute('aria-current')).toBe('true'))
+      outside.focus()
+      await pressVim(['g', '1'], outside)
+      await waitFor(() => expect(tab('Terminal 1').getAttribute('aria-current')).toBe('true'))
+      expect(document.activeElement).toBe(outside)
+      expect(seen.filter((view) => view.sessionId === ids[0]).at(-1)?.autoFocus).toBe(false)
+    } finally {
+      outside.remove()
+    }
+  })
+
   it('skips the terminal’s autofocus when l steps onto it, but not when the tab is clicked', async () => {
     await renderDock()
     const ids = useTerminalStore.getState().sessionsForContext(WORKSPACE).map((session) => session.id)

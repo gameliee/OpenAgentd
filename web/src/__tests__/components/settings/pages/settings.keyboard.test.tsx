@@ -104,6 +104,9 @@ describe('KeyboardSettingsPage', () => {
     window.matchMedia = ((query: string) => ({ matches: query === '(pointer: fine)', media: query, addEventListener() {}, removeEventListener() {} })) as unknown as typeof window.matchMedia
     renderPage()
     const toggle = await screen.findByRole('switch', { name: 'Vim keybindings' })
+    expect(screen.getByText('Use Vim keybindings')).toBeInTheDocument()
+    // The label says what the switch does, so only the per-device scope gets a line.
+    expect(screen.getByText('Use Vim keybindings').nextElementSibling?.textContent).toBe('Stored on this device.')
     expect(toggle).toHaveAttribute('aria-checked', 'false')
     fireEvent.click(toggle)
     expect(useDisplayPrefsStore.getState().vimMode).toBe(true)

@@ -267,7 +267,9 @@ async fn every_tool_schema_reaches_every_provider_intact() {
 /// co-author unless `settings.yaml` turns it off.
 /// Raised by 235 for `app_guide`'s Plugins line, so a model can send a user
 /// to install or remove a plugin in Settings, or offer a plugin's link.
-const LEAD_ALWAYS_ON_CHARS: usize = 36_757;
+/// Raised by 790 for `app_guide`'s Vim mode line, so a model can tell a user
+/// which keys move, find, write and reload when Vim mode is on.
+const LEAD_ALWAYS_ON_CHARS: usize = 37_547;
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_coding_leads_always_on_text_stays_within_its_budget() {

@@ -320,6 +320,42 @@ describe('dock tab keys', () => {
     }
   })
 
+  // Focus that was in the dock follows the switch, also when the switch
+  // removes the focused content.
+  it('focuses the new tab when the switch removes the focused tab content', async () => {
+    await renderDock()
+    const content = (await screen.findByRole('region', { name: 'Changes' })).querySelector('button')!
+    act(() => content.focus())
+    expect(document.activeElement).toBe(content)
+    await press('3')
+    await frame()
+    expect(content.isConnected).toBe(false)
+    expect(document.activeElement).toBe(tab('Terminal 2'))
+  })
+
+  it('keeps focus on the tab picked by gg when g9 was pressed in the same frame on the last tab', async () => {
+    await renderDock({ terminals: 9 })
+    const dispose = installVim()
+    const realRaf = globalThis.requestAnimationFrame
+    const frames: FrameRequestCallback[] = []
+    globalThis.requestAnimationFrame = ((cb: FrameRequestCallback) => {
+      frames.push(cb)
+      return frames.length
+    }) as typeof requestAnimationFrame
+    try {
+      await pick('Terminal 9')
+      act(() => tab('Terminal 9').focus())
+      await pressVim(['g', '9'], tab('Terminal 9'))
+      await pressVim(['g', 'g'], tab('Terminal 9'))
+      act(() => { for (const cb of frames.splice(0)) cb(performance.now()) })
+      expect(isActive('Changes')).toBe(true)
+      expect(document.activeElement).toBe(tab('Changes'))
+    } finally {
+      globalThis.requestAnimationFrame = realRaf
+      dispose()
+    }
+  })
+
   it('does nothing for a digit past the end of the strip and keeps focus outside the dock', async () => {
     await renderDock({ terminals: 2 })
     const dispose = installVim()

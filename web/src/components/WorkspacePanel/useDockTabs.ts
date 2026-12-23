@@ -98,6 +98,8 @@ interface DockTabsOptions {
   onTabClosed?: (tab: DockTab) => void
   /** Move keyboard focus to a tab's button (after ⌘1–9 / ⌃Tab from the dock). */
   focusTab?: (id: string) => void
+  /** Called before Vim's canvas-tab keys pick a tab so a terminal tab keeps focus where it was. */
+  onStripKeyTab?: (id: string) => void
   /** Mod+W with no tab open: close the dock. */
   onCloseDock?: () => void
 }
@@ -162,6 +164,7 @@ export function useDockTabs({
   onRequestHandled,
   onTabClosed,
   focusTab,
+  onStripKeyTab,
   onCloseDock,
 }: DockTabsOptions) {
   // Each session keeps its own strip. A switch shows the next session's (or
@@ -514,19 +517,20 @@ export function useDockTabs({
   // elsewhere. Only while the dock is open. Focus
   // follows only when it was already in the dock, so
   // switching the file beside the composer does not pull the caret out of it.
-  const activateByKey = (id: string | undefined) => {
+  const activateByKey = (id: string | undefined, fromStripKey = false) => {
     if (!id) return
     const follow = focusIsInDock()
+    if (fromStripKey) onStripKeyTab?.(id)
     activate(id)
     if (follow) focusTab?.(id)
   }
-  const activateSlot = (slot: number) => {
-    activateByKey(slot === DOCK_TAB_SHORTCUTS.length ? visibleTabs.at(-1)?.id : visibleTabs[slot - 1]?.id)
+  const activateSlot = (slot: number, fromStripKey = false) => {
+    activateByKey(slot === DOCK_TAB_SHORTCUTS.length ? visibleTabs.at(-1)?.id : visibleTabs[slot - 1]?.id, fromStripKey)
   }
-  const stepTab = (delta: number) => {
+  const stepTab = (delta: number, fromStripKey = false) => {
     if (visibleTabs.length === 0) return
     const index = Math.max(0, visibleTabs.findIndex((tab) => tab.id === activeTabId))
-    activateByKey(visibleTabs[(index + delta + visibleTabs.length) % visibleTabs.length]?.id)
+    activateByKey(visibleTabs[(index + delta + visibleTabs.length) % visibleTabs.length]?.id, fromStripKey)
   }
   const stepKeys = dockTabStepKeys(getPlatform().os)
   useShortcuts([
@@ -538,14 +542,16 @@ export function useDockTabs({
   ], { enabled: open && visibleTabs.length > 0 })
   // Vim mode's gt/gT and g1-g9 call these same actions, only while the dock
   // is open with tabs so a closed or empty dock answers them as its chords do.
+  // They mark the target as a strip-key tab so a terminal tab does not steal
+  // focus into its shell, while the app's tab chords keep their own behavior.
   const vimTabActions = useRef({ stepTab, activateSlot })
   vimTabActions.current = { stepTab, activateSlot }
   const canvasTabsAnswer = open && visibleTabs.length > 0
   useEffect(() => {
     if (!canvasTabsAnswer) return undefined
     const actions = {
-      stepTabs: (delta: 1 | -1) => vimTabActions.current.stepTab(delta),
-      openTab: (slot: number) => vimTabActions.current.activateSlot(slot),
+      stepTabs: (delta: 1 | -1) => vimTabActions.current.stepTab(delta, true),
+      openTab: (slot: number) => vimTabActions.current.activateSlot(slot, true),
     }
     setVimCanvasTabActions(actions)
     return () => clearVimCanvasTabActions(actions)
