@@ -1,6 +1,6 @@
 // Vim mode: the switch in Settings → Keyboard shortcuts (desktop only), the
 // leader key setting beside it, bare keys that never type and show the quiet
-// i strip, i putting focus in the composer, j/k/gg/G reading the transcript,
+// i hint, i putting focus in the composer, j/k/gg/G reading the transcript,
 // the next-keys box at the lower right opening on a prefix (leader, g, w),
 // opening a group key's level, Backspace going up and Esc ending it, w then h, l or w moving
 // focus between the sidebar, transcript, composer, dock and status bar like
@@ -461,7 +461,7 @@ export default async function vimMode({ page, expect, step, open, phone, sandbox
     await expect.poll(focusedRegion).not.toBe("composer")
   })
 
-  await step("a bare letter never types: the quiet strip names i, which puts focus in the composer", async () => {
+  await step("a bare letter never types: the quiet hint names i, which puts focus in the composer", async () => {
     // g g left the view at the top, where the first turn is on screen.
     await transcript.getByText(/First turn /).click()
     await expect(input).not.toBeFocused()
@@ -820,7 +820,7 @@ export default async function vimMode({ page, expect, step, open, phone, sandbox
     await expect(field).toHaveValue("jhx")
     await expect(input).toHaveValue("")
     await expect(hint).toHaveCount(0)
-    // A page that handles j itself keeps it: no host scroll and no strip.
+    // A page that handles j itself keeps it: no host scroll and no hint.
     const claimed = frame.getByText("Claimed", { exact: true })
     await claimed.click()
     const beforeClaim = await frameScroll()

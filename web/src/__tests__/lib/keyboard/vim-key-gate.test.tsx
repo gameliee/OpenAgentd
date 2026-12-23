@@ -1,7 +1,7 @@
 /**
  * The Vim mode key gate: one key table, the bare-key matrix over every
  * area, the pending-prefix machine, motion keys pressed into each area,
- * the quiet write strip, and the guards that keep fields, IME, modifier
+ * the quiet write hint, and the guards that keep fields, IME, modifier
  * chords, widget handlers and dialogs as they were.
  */
 import '@testing-library/jest-dom'
@@ -772,7 +772,7 @@ describe('Vim mode — preview frames and the terminal', () => {
   })
 })
 
-describe('Vim mode — the quiet write strip', () => {
+describe('Vim mode — the quiet write hint', () => {
   it('shows i for an unbound bare key and goes on the next key or press', () => {
     const transcript = document.createElement('div')
     transcript.setAttribute('data-focus-region', 'transcript')
@@ -795,7 +795,7 @@ describe('Vim mode — the quiet write strip', () => {
     expect(vimWriteHintElement()).toBeNull()
   })
 
-  it('ends a pending prefix and hides the strip when focus enters a field', () => {
+  it('ends a pending prefix and hides the hint when focus enters a field', () => {
     const transcript = document.createElement('div')
     transcript.setAttribute('data-focus-region', 'transcript')
     document.body.appendChild(transcript)

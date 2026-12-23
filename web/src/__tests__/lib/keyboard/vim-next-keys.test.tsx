@@ -36,18 +36,18 @@ function actPressKey(target: EventTarget, key: string) {
   return actPress(target, key, { shiftKey: /^[A-Z]$/.test(key) })
 }
 
-const strip = () => document.querySelector<HTMLElement>('[data-vim-next-keys]')
+const box = () => document.querySelector<HTMLElement>('[data-vim-next-keys]')
 
 /** The box as read: its rows in order, each ``[key, label]``. */
 function rows(): [string, string][] {
-  return [...(strip()?.querySelectorAll<HTMLElement>('[data-vim-next-key]') ?? [])].map((row) => [
+  return [...(box()?.querySelectorAll<HTMLElement>('[data-vim-next-key]') ?? [])].map((row) => [
     row.querySelector('kbd')?.textContent ?? '',
     row.lastElementChild?.textContent ?? '',
   ])
 }
 
-const title = () => strip()?.firstElementChild?.textContent ?? null
-const footer = () => strip()?.lastElementChild?.textContent ?? null
+const title = () => box()?.firstElementChild?.textContent ?? null
+const footer = () => box()?.lastElementChild?.textContent ?? null
 
 const openCanvas = () => setVimCanvasTabActions({ stepTabs: () => {}, openTab: () => {} })
 
@@ -117,7 +117,7 @@ describe('Vim mode — the next-keys box', () => {
   it('lists the leader’s commands, then its groups, under the prefix, taking no pointer or focus', () => {
     const transcript = renderTranscript()
     renderMode()
-    expect(strip()).toBeNull()
+    expect(box()).toBeNull()
 
     expect(actPress(transcript, ' ').defaultPrevented).toBe(true)
     expect(pendingVimPrefix()).toBe(' ')
@@ -125,7 +125,7 @@ describe('Vim mode — the next-keys box', () => {
     expect(title()).toBe('Space')
     expect(rows()).toEqual(LEADER_ROWS)
     expect(footer()).toBe('esc close')
-    const el = strip()
+    const el = box()
     expect(el).toHaveAttribute('role', 'status')
     expect(el).toHaveAttribute('aria-label', 'Next keys')
     expect(el).toHaveClass('pointer-events-none', 'fixed', 'right-4')
@@ -162,14 +162,14 @@ describe('Vim mode — the next-keys box', () => {
     ])
 
     expect(actPress(transcript, 'Escape').defaultPrevented).toBe(true)
-    expect(strip()).toBeNull()
+    expect(box()).toBeNull()
 
     actPressKey(transcript, 'w')
     expect(title()).toBe('w')
     expect(footer()).toBe('esc close')
     actPress(transcript, 'Backspace')
     expect(pendingVimPrefix()).toBeNull()
-    expect(strip()).toBeNull()
+    expect(box()).toBeNull()
   })
 
   it('leaves out the tab rows while no canvas tab could answer them', () => {
@@ -193,7 +193,7 @@ describe('Vim mode — the next-keys box', () => {
     actPress(transcript, ' ')
     actPress(transcript, 'j')
 
-    expect(strip()).toBeNull()
+    expect(box()).toBeNull()
     expect(transcript.scrollTop).toBe(360)
   })
 
@@ -205,7 +205,7 @@ describe('Vim mode — the next-keys box', () => {
     actPress(transcript, 'x')
 
     expect(pendingVimPrefix()).toBeNull()
-    expect(strip()).toBeNull()
+    expect(box()).toBeNull()
     expect(vimWriteHintElement()).toHaveClass('fixed', 'right-4')
   })
 
@@ -229,7 +229,7 @@ describe('Vim mode — the next-keys box', () => {
     expect(event.defaultPrevented).toBe(true)
     expect(transcript.scrollTop).toBe(300)
     expect(pendingVimPrefix()).toBe(' ')
-    expect(strip()).not.toBeNull()
+    expect(box()).not.toBeNull()
     actPress(transcript, 'Escape')
 
     useDisplayPrefsStore.setState({ vimLeader: ',' })

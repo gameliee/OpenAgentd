@@ -410,7 +410,7 @@ const sidebarFocusedText = () => {
 const findBar = () => document.querySelector<HTMLElement>('[data-find-bar]')
 const findStatus = () => findBar()?.querySelector<HTMLElement>('[role="status"]')?.textContent ?? null
 const findLabel = () => findBar()?.querySelector<HTMLInputElement>('input')?.getAttribute('aria-label') ?? null
-const stripRows = () =>
+const boxRows = () =>
   Array.from(document.querySelectorAll<HTMLElement>('[data-vim-next-keys] [data-vim-next-key]'))
     .map((row) => row.getAttribute('data-vim-next-key') ?? '')
 
@@ -613,7 +613,7 @@ function snapshot() {
     focusedTab: focusedTabId(),
     pending: pendingVimPrefix(),
     hint: vimWriteHintElement() !== null,
-    strip: stripRows(),
+    box: boxRows(),
     palette: isOverlayOpen(useUIStore.getState(), 'palette'),
     shortcuts: isOverlayOpen(useUIStore.getState(), 'shortcutsHelp'),
     composer: counters.composer,
@@ -700,10 +700,10 @@ async function drive(area: AreaId, entry: VimKeyEntry): Promise<Effect> {
     if (effect[0] === 'prefix') {
       const pending = pendingVimPrefix()
       expect(pending).toBe(effect[1])
-      expect(after.strip).toEqual(BOX_KEYS[pending!])
+      expect(after.box).toEqual(BOX_KEYS[pending!])
     } else {
       expect(pendingVimPrefix()).toBeNull()
-      expect(after.strip).toEqual([])
+      expect(after.box).toEqual([])
       if (effect[0] === 'stay') {
         expect(after.focus).toBe(before.focus)
         expect(after.region).toBe(before.region)

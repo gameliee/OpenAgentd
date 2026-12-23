@@ -2,7 +2,7 @@
 
 An off-by-default reading mode on a device with a fine pointer. With it on,
 bare printable keys never type: they run from one key table, or do nothing and
-show a quiet strip that names i for writing. j k h l and gg G are the arrow,
+show a quiet hint that names i for writing. j k h l and gg G are the arrow,
 Home and End keys pressed into the area in front, H and L step to the previous
 and next session, gt and gT step to the previous and next canvas tab, g1 to g9
 pick the canvas tab at that position (g9 the last), / opens find there with n

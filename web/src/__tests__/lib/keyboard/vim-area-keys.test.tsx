@@ -3,7 +3,7 @@
  * l or w moves to the next, through cycleRegion and enterRegion in
  * lib/focus-regions, the same step Shift+F6 and F6 take. Covers each
  * direction and wrap-around through the real focus regions, the same target
- * F6 reaches, the prefix as a no-op in text fields, the next-keys strip mark
+ * F6 reaches, the prefix as a no-op in text fields, the next-keys box mark
  * while w waits (no timer, Esc ends it, an unmatched key drops the prefix and
  * acts as itself), and the same bare keys on every OS.
  */
@@ -39,10 +39,10 @@ function renderMode() {
   dispose = installVimModeBindings()
 }
 
-const strip = () => document.querySelector<HTMLElement>('[data-vim-next-keys]')
+const box = () => document.querySelector<HTMLElement>('[data-vim-next-keys]')
 
 function stripRows(): { key: string; label: string }[] {
-  const el = strip()
+  const el = box()
   if (!el) return []
   return [...el.querySelectorAll<HTMLElement>('[data-vim-next-key]')].map((row) => ({
     key: row.getAttribute('data-vim-next-key') ?? '',
@@ -221,7 +221,7 @@ describe('Vim mode — the w prefix is inert in text fields', () => {
         expect([name, second, event.defaultPrevented, pendingVimPrefix(), id()]).toEqual([name, second, false, null, field.id])
       }
     }
-    expect(strip()).toBeNull()
+    expect(box()).toBeNull()
     expect(vimWriteHintElement()).toBeNull()
   })
 
@@ -237,7 +237,7 @@ describe('Vim mode — the w prefix is inert in text fields', () => {
 })
 
 describe('Vim mode — the prefix mark while w waits', () => {
-  it('shows the Next keys strip with h, l and w from the table and waits with no timer', () => {
+  it('shows the Next keys box with h, l and w from the table and waits with no timer', () => {
     const areas = renderAreas()
     areas.transcript.focus()
     const original = globalThis.setTimeout
@@ -254,7 +254,7 @@ describe('Vim mode — the prefix mark while w waits', () => {
     expect(timers).toEqual([])
     expect(pendingVimPrefix()).toBe('w')
 
-    const el = strip()
+    const el = box()
     expect(el).not.toBeNull()
     expect(el?.getAttribute('role')).toBe('status')
     expect(el?.getAttribute('aria-label')).toBe('Next keys')
@@ -276,11 +276,11 @@ describe('Vim mode — the prefix mark while w waits', () => {
     const shortcut = mock(() => {})
     registerShortcut({ key: 'Escape' }, shortcut)
     actPress(areas.transcript, 'w')
-    expect(strip()).not.toBeNull()
+    expect(box()).not.toBeNull()
     const away = actPress(areas.transcript, 'Escape')
     expect(away.defaultPrevented).toBe(true)
     expect(pendingVimPrefix()).toBeNull()
-    expect(strip()).toBeNull()
+    expect(box()).toBeNull()
     expect(shortcut).not.toHaveBeenCalled()
     expect(id()).toBe('transcript')
   })
@@ -294,34 +294,34 @@ describe('Vim mode — the prefix mark while w waits', () => {
     areas.transcript.focus()
     actPress(areas.transcript, 'w')
     expect(pendingVimPrefix()).toBe('w')
-    expect(strip()).not.toBeNull()
+    expect(box()).not.toBeNull()
     const jumped = actPress(areas.transcript, 'j')
     expect(jumped.defaultPrevented).toBe(true)
     expect(pendingVimPrefix()).toBeNull()
-    expect(strip()).toBeNull()
+    expect(box()).toBeNull()
     // j acted as itself: the transcript's arrow key was pressed once.
     expect(arrows).toEqual(['ArrowDown'])
     expect(id()).toBe('transcript')
 
-    // An unbound key acts as itself too: it is swallowed with the quiet write strip.
+    // An unbound key acts as itself too: it is swallowed with the quiet write hint.
     actPress(areas.transcript, 'w')
-    expect(strip()).not.toBeNull()
+    expect(box()).not.toBeNull()
     const unbound = actPress(areas.transcript, 'x')
     expect(unbound.defaultPrevented).toBe(true)
     expect(pendingVimPrefix()).toBeNull()
-    expect(strip()).toBeNull()
+    expect(box()).toBeNull()
     expect(vimWriteHintElement()).not.toBeNull()
   })
 
-  it('clears the strip and runs the area move when w is followed by its listed key', () => {
+  it('clears the box and runs the area move when w is followed by its listed key', () => {
     const areas = renderAreas()
     areas.transcript.focus()
     actPress(areas.transcript, 'w')
-    expect(strip()).not.toBeNull()
+    expect(box()).not.toBeNull()
     const moved = actPress(areas.transcript, 'l')
     expect(moved.defaultPrevented).toBe(true)
     expect(pendingVimPrefix()).toBeNull()
-    expect(strip()).toBeNull()
+    expect(box()).toBeNull()
     expect(regionOfFocus()).toBe('composer')
   })
 })
