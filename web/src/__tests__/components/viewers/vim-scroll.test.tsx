@@ -13,6 +13,7 @@ mock.module('lucide-react', () => new Proxy({}, { get: () => () => null }))
 import { FilePreviewContent } from '@/components/FileViewerPanel'
 import { DiffTabView } from '@/components/WorkspacePanel/DiffTabView'
 import { installVimModeBindings } from '@/lib/keyboard/vim-bindings'
+import { vimFindTargetFor } from '@/lib/keyboard/vim-find-target'
 import { queryKeys } from '@/queries/keys'
 import { useDisplayPrefsStore } from '@/stores/useDisplayPrefsStore'
 import type { WorkspaceFileInfo } from '@/api/types'
@@ -165,6 +166,8 @@ describe('Vim mode in a table\'s find', () => {
     const file: WorkspaceFileInfo = { path: 'data/f.csv', name: 'f.csv', size: text.length, mtime: 1, mime: 'text/csv' }
     const scroller = await renderFile(file, text, 'rendered')
     expect(scroller.querySelector('[role="table"]')).not.toBeNull()
+    // The find target registers in an effect, which can trail the first paint.
+    await waitFor(() => expect(vimFindTargetFor('dock')).not.toBeNull())
     scroller.focus()
 
     await press(scroller, '/')
@@ -181,6 +184,29 @@ describe('Vim mode in a table\'s find', () => {
     await press(box, 'Escape')
     expect(screen.queryByRole('searchbox', { name: 'Find in file' })).toBeNull()
     expect(document.activeElement).toBe(scroller)
+  })
+})
+
+describe('Vim mode\'s G in a table that measures its rows as they are drawn', () => {
+  const frames = () => act(() => new Promise<void>((done) => setTimeout(done, 150)))
+
+  it('follows the end as it moves, until the next key', async () => {
+    const text = `a,b\n${Array.from({ length: 80 }, (_, i) => `row${i},${i}`).join('\n')}`
+    const file: WorkspaceFileInfo = { path: 'data/big.csv', name: 'big.csv', size: text.length, mtime: 1, mime: 'text/csv' }
+    const scroller = await renderFile(file, text, 'rendered')
+    layOut(scroller)
+    scroller.focus()
+
+    await press(scroller, 'G')
+    Object.defineProperty(scroller, 'scrollHeight', { value: 1040, configurable: true, writable: true })
+    await frames()
+    expect(scroller.scrollTop).toBe(840)
+
+    await press(scroller, 'G')
+    await press(scroller, 'g')
+    await press(scroller, 'g')
+    await frames()
+    expect(scroller.scrollTop).toBe(0)
   })
 })
 
