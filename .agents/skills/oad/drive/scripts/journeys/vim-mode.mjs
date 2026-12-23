@@ -464,6 +464,26 @@ export default async function vimMode({ page, expect, step, open, phone, sandbox
     await page.keyboard.press("l")
     await expect.poll(focusedRegion).toBe("composer")
     await expect(input).not.toBeFocused()
+    // The desktop app hides the ring after a click until a key moves focus
+    // (index.css, lib/desktop-shell); the move must show it on the message box.
+    await page.evaluate(() => {
+      document.documentElement.setAttribute("data-shell", "desktop")
+      document.documentElement.setAttribute("data-input-modality", "pointer")
+    })
+    await clickChat()
+    await page.keyboard.press("w")
+    await page.keyboard.press("l")
+    await expect.poll(focusedRegion).toBe("composer")
+    const ring = () => page.evaluate(() => {
+      const style = getComputedStyle(document.activeElement)
+      return { style: style.outlineStyle, width: style.outlineWidth, shown: style.outlineColor !== "rgba(0, 0, 0, 0)" }
+    })
+    await expect.poll(ring).toEqual({ style: "solid", width: "2px", shown: true })
+    await shot("area-composer-desktop-app")
+    await page.evaluate(() => {
+      document.documentElement.removeAttribute("data-shell")
+      document.documentElement.removeAttribute("data-input-modality")
+    })
     await clickChat()
     await page.keyboard.press("w")
     await page.keyboard.press("h")
@@ -1000,7 +1020,7 @@ export default async function vimMode({ page, expect, step, open, phone, sandbox
     await expect(tabButton(tabCount - 1)).toBeFocused()
   })
 
-  await step("the terminal keeps every key for its shell and F6 still leaves it", async () => {
+  await step("the terminal keeps its keys for the shell, and Ctrl+h, j, k, l and F6 leave it", async () => {
     await open(`/${viewerId}`)
     await expect(input).toBeVisible()
     await input.click()

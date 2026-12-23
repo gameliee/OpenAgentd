@@ -7,10 +7,13 @@
  * the event, and handled events are skipped here. For the rest, the first
  * match wins, in this order:
  *
- * 1. keys owned by the top layer (lightbox arrows),
- * 2. Escape, which closes the top layer — one press, one thing,
- * 3. keys for the focused region (composer Escape, Settings save),
- * 4. app shortcuts — unless a dialog or overlay is open. Then only
+ * 1. with Vim mode on and no dialog or overlay open, a pending prefix's next
+ *    key and then the Control window moves,
+ * 2. keys owned by the top layer (lightbox arrows),
+ * 3. Escape, which closes the top layer — one press, one thing,
+ * 4. with Vim mode on, Escape outside a field closing an open find bar,
+ * 5. keys for the focused region (composer Escape, Settings save),
+ * 6. app shortcuts — unless a dialog or overlay is open. Then only
  *    switchers run (over overlays that allow it), and every other app
  *    chord is swallowed, so ⌘W never reaches the desktop window's native
  *    Close Window behind a dialog.

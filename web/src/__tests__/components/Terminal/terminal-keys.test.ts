@@ -148,6 +148,18 @@ describe('routeTerminalKey — layout keys on every OS', () => {
       for (const event of chords) expect(routeTerminalKey(event, os)).toBe(os === 'macos' || event.key !== 'k')
     })
 
+    // Review finding on OPE2-96: the shell and the window moves must read the
+    // same letter with Caps Lock on and on a layout without Latin letters.
+    it(`takes a window move with Caps Lock or a non-Latin layout, on ${os}`, () => {
+      const unregister = registerBareKeyGate(vimKeyGate)
+      try {
+        expect(routeTerminalKey(keydown('H', { ctrlKey: true, code: 'KeyH' }), os)).toBe(false)
+        expect(routeTerminalKey(keydown('р', { ctrlKey: true, code: 'KeyH' }), os)).toBe(false)
+      } finally {
+        unregister()
+      }
+    })
+
     // With Vim mode on, F6 still leaves the terminal; without it, terminal
     // programs that use F6 keep it.
     it(`gives F6 and Shift+F6 to the app only while Vim mode is on, on ${os}`, () => {

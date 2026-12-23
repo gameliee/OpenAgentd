@@ -6,6 +6,7 @@
  * Apart from ``lib/focus-regions``, which loads at startup: only the lazy key
  * table needs this.
  */
+import { markKeyboardNavigation } from '@/lib/desktop-shell'
 import { enterRegion, focusSelf, visibleRegions } from '@/lib/focus-regions'
 
 import { activeArea } from './vim-area'
@@ -16,6 +17,7 @@ const FALLBACK = 'transcript'
 const nameOf = (region: Element) => region.getAttribute('data-focus-region') ?? ''
 
 export function enterRegionForCommands(region: HTMLElement): HTMLElement {
+  markKeyboardNavigation()
   if (nameOf(region) === 'composer') return focusSelf(region)
   // Inactive terminal tabs stay mounted but hidden, and refuse focus.
   for (const shell of region.querySelectorAll<HTMLElement>('.xterm textarea')) {

@@ -404,8 +404,9 @@ describe('preview inspector', () => {
       const field = frame.document.getElementById('field') as HTMLElement
       expect(press(field, { key: 'h', ctrlKey: true }).defaultPrevented).toBe(false)
       expect(press(frame.document.body, { key: 'h', ctrlKey: true }).defaultPrevented).toBe(true)
+      expect(press(frame.document.body, { key: 'р', code: 'KeyH', ctrlKey: true }).defaultPrevented).toBe(true)
       await settle()
-      expect(keys.map((m) => [m.key, m.field])).toEqual([['h', false]])
+      expect(keys.map((m) => [m.key, m.field])).toEqual([['h', false], ['р', false]])
     })
 
     it('forwards Control chords on macOS (⌃`, ⌃⌥←), from fields too, but not with ⌘', async () => {

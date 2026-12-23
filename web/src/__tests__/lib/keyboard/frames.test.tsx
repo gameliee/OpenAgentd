@@ -122,7 +122,9 @@ describe('frame key forwarder', () => {
     field.dispatchEvent(inField)
     const onPage = ctrlH()
     frame.document.body.dispatchEvent(onPage)
-    expect([inField.defaultPrevented, onPage.defaultPrevented]).toEqual([false, true])
+    const cyrillic = new frame.KeyboardEvent('keydown', { key: 'р', code: 'KeyH', ctrlKey: true, bubbles: true, cancelable: true })
+    frame.document.body.dispatchEvent(cyrillic)
+    expect([inField.defaultPrevented, onPage.defaultPrevented, cyrillic.defaultPrevented]).toEqual([false, true, true])
   })
 })
 

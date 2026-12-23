@@ -29,7 +29,7 @@
  * ⌘C / ⌘V are the browser's copy and paste events, which xterm handles.
  */
 import type { OS } from '@/hooks/use-platform'
-import { formatChord } from '@/lib/keyboard/chord'
+import { formatChord, letterOf } from '@/lib/keyboard/chord'
 import { bareKeyGate } from '@/lib/keyboard/dispatcher'
 import { isPrimaryModifierOS } from '@/lib/keyboard-shortcut'
 
@@ -81,7 +81,7 @@ export function routeTerminalKey(event: KeyboardEvent, os: OS, hasSelection = fa
   if (event.type !== 'keydown') return true
   if (terminalShortcut(event, os, hasSelection)) return false
   if (event.key === 'Tab' && event.ctrlKey && !event.metaKey && !event.altKey) return false
-  if (bareKeyGate && WINDOW_KEYS.has(event.key.toLowerCase()) && event.ctrlKey && !event.metaKey && !event.altKey && !event.shiftKey) return false
+  if (bareKeyGate && WINDOW_KEYS.has(letterOf(event) ?? '') && event.ctrlKey && !event.metaKey && !event.altKey && !event.shiftKey) return false
   if (event.key === 'F6' && bareKeyGate && !event.ctrlKey && !event.metaKey && !event.altKey) return false
   if (ARROWS.has(event.key) && event.ctrlKey && event.altKey && !event.metaKey && !event.shiftKey) return false
   if (isPrimaryModifierOS(os)) return true

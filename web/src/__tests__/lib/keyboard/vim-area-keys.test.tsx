@@ -15,6 +15,7 @@ import { act, render } from '@testing-library/react'
 
 import { restoreNavigatorOS, setNavigatorOS } from '@/__tests__/helpers/navigator-os'
 import { useFocusRegions } from '@/hooks/use-focus-regions'
+import { installDesktopShell } from '@/lib/desktop-shell'
 import { _resetKeyboardForTests, registerShortcut } from '@/lib/keyboard/dispatcher'
 import { installVimModeBindings } from '@/lib/keyboard/vim-bindings'
 import { hideVimWriteHint, vimWriteHintElement } from '@/lib/keyboard/vim-hint'
@@ -405,6 +406,42 @@ describe('Vim mode — Ctrl+h, j, k, l window moves', () => {
         return region()
       })
       expect([os, seen]).toEqual([os, ['transcript', 'composer', 'composer', 'transcript', 'dock', 'dock', 'transcript', 'sidebar', 'sidebar']])
+    }
+  })
+
+  // Review finding on OPE2-96: one chord, one letter, whatever Caps Lock or
+  // the layout says.
+  it('moves with Caps Lock on and on a layout without Latin letters', () => {
+    const areas = renderWindows()
+    areas.sidebar.focus()
+    actPress(areas.sidebar, 'L', { ctrlKey: true, code: 'KeyL' })
+    expect(region()).toBe('transcript')
+    actPress(document.activeElement as HTMLElement, 'р', { ctrlKey: true, code: 'KeyH' })
+    expect(region()).toBe('sidebar')
+  })
+
+  // Review finding on OPE2-96: the desktop app hides the focus ring after a
+  // click until the keyboard moves focus (design/foundations.md → Focus).
+  it('draws the desktop focus ring after a click once a Vim key moves areas', () => {
+    const areas = renderWindows()
+    const platform = navigator.platform
+    const win = window as unknown as { __TAURI_INTERNALS__?: unknown }
+    setNavigatorOS('macos')
+    win.__TAURI_INTERNALS__ = {}
+    const uninstall = installDesktopShell()
+    const modality = () => document.documentElement.getAttribute('data-input-modality')
+    try {
+      for (const step of [() => actPress(areas.sidebar, 'l', { ctrlKey: true }), () => { actPress(areas.sidebar, 'w'); actPress(areas.sidebar, 'l') }]) {
+        areas.sidebar.focus()
+        act(() => { window.dispatchEvent(new Event('pointerdown')) })
+        expect(modality()).toBe('pointer')
+        step()
+        expect(modality()).toBe('keyboard')
+      }
+    } finally {
+      uninstall()
+      delete win.__TAURI_INTERNALS__
+      Object.defineProperty(navigator, 'platform', { value: platform, configurable: true, writable: true })
     }
   })
 

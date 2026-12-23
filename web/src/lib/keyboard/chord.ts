@@ -49,6 +49,15 @@ export function matchChord(event: KeyboardEvent, chord: KeyChord, os: OS): boole
   return normalizeKey(event.key) === normalizeKey(chord.key)
 }
 
+/**
+ * The Latin letter a press types, in lower case whatever Caps Lock says; on a
+ * layout without Latin letters, the one on its physical key.
+ */
+export function letterOf(event: Pick<KeyboardEvent, 'key' | 'code'>): string | undefined {
+  if (/^[a-z]$/i.test(event.key)) return event.key.toLowerCase()
+  return /^Key([A-Z])$/.exec(event.code)?.[1]?.toLowerCase()
+}
+
 /** True while an input method is still composing (the key belongs to it). */
 export function isImeComposing(event: KeyboardEvent): boolean {
   return event.isComposing || event.keyCode === 229

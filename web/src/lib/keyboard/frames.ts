@@ -92,7 +92,10 @@ export function frameKeyForwarderScript(keymap: FrameKeymap): string {
     + 'for(var i=0;i<m.chords.length;i++){var c=m.chords[i];if(c.ctrl){if(!e.ctrlKey||e.metaKey)continue}else if(o||p!==c.mod)continue;'
     + 'if(e.altKey!==c.alt||e.shiftKey!==c.shift)continue;if(!c.mod&&!c.ctrl&&editable(e.target))continue;'
     + 'if(c.outsideFields&&editable(e.target))continue;'
-    + 'if(c.code?e.code===c.code:norm(e.key)===c.key)return true}return false}'
+    // A window move is found by letter on a layout without Latin letters, as
+    // the host finds it.
+    + 'var k=c.outsideFields&&!/^[a-z]$/i.test(e.key)&&/^Key[A-Z]$/.test(e.code)?e.code.slice(3).toLowerCase():norm(e.key);'
+    + 'if(c.code?e.code===c.code:k===c.key)return true}return false}'
     + "window.addEventListener('keydown',function(e){if(e.defaultPrevented||e.isComposing)return;"
     + "var esc=m.escape&&e.key==='Escape'&&!e.metaKey&&!e.ctrlKey&&!e.altKey&&!e.shiftKey;"
     + 'if(!esc&&!hit(e))return;e.preventDefault();'

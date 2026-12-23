@@ -25,13 +25,13 @@ ignored there.
   switch and run no Vim bindings even when the stored switch says on, so
   mobile keeps normal typing.
 - **The key table and the gate:** one table of keys (`id, label, group, keys,
-  handler`) is the only list of the mode's keys; the keyboard dispatcher, the
+  handler`) lists the mode's bare keys and prefix pairs; the keyboard dispatcher, the
   shortcuts sheet and the preview page's forwarded keys all read it. A bare
   printable key outside a text field runs its entry, or is swallowed with the
-  quiet “Press i to write” hint. Modifier chords (⌘, Ctrl, Alt) are never
-  touched, keys during IME composition are left alone, and a focused widget's
-  own handler runs first. Text fields, the terminal and the preview page's own
-  inputs keep every key.
+  quiet “Press i to write” hint. Of the modifier chords (⌘, Ctrl, Alt) it takes
+  only Ctrl+h, j, k and l, keys during IME composition are left alone, and a focused widget's
+  own handler runs first. Text fields and the preview page's own inputs keep
+  every key; the terminal keeps every key but Ctrl+h, j, k, l and F6.
 - **Writing with i and g i:** i moves focus into the composer and dismisses
   the hint; g i does the same from the g level. While the canvas covers the
   chat, both go back to it first, as the header's way back does: a maximized
@@ -42,7 +42,7 @@ ignored there.
 - **Finding with /, n and N:** / opens the find bar of the area in front: the
   transcript's find bar, the viewer find for a file or diff in the dock, or
   the terminal's find bar when focus is in the terminal's dock area outside
-  the shell input (the terminal shell keeps every key). The viewer find opens
+  the shell input (in the shell, / is typed). The viewer find opens
   only when its bar can show: in source view, with the file loaded and neither
   deleted nor too large, not on rendered markdown. An area with no find, such
   as the sidebar or a preview tab, opens nothing. n and N step the open
@@ -224,8 +224,7 @@ ignored there.
 - Shift+g is G (go to the last item), Shift+H and Shift+L step sessions and
   Shift+T goes to the previous canvas tab; other shifted letters are unbound
   and swallowed with the write hint instead of typing.
-- Modifier chords (Cmd, Ctrl, Alt) are never touched; the mode only owns bare
-  keys.
+- The mode owns bare keys, and of the modifier chords only Ctrl+h, j, k and l.
 - A press in a field, the terminal's shell input or an input inside a dialog
   keeps typing behavior; other keys while a dialog is open do not move the app
   behind it. A focused control in the dock keeps its own Home and End instead

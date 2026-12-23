@@ -1,5 +1,6 @@
 /**
- * Vim mode's one key table: the only list of the mode's keys.
+ * Vim mode's key table: the only list of the mode's bare keys and prefix
+ * pairs. The Control window moves are apart, in ``VIM_WINDOW_KEYS``.
  *
  * Each entry holds a stable id, the label a person reads, the group it
  * belongs to, its keys, and the handler that runs, so the dispatcher, the
@@ -26,7 +27,7 @@ import { useDisplayPrefsStore } from '@/stores/useDisplayPrefsStore'
 import { useUIStore } from '@/stores/useUIStore'
 import { focusSelf } from '@/lib/focus-regions'
 
-import type { KeyChord } from './chord'
+import { letterOf, type KeyChord } from './chord'
 import { isFrameFieldKey, isFrameForwardedKey, isVimModeAvailable } from './frames'
 import { closeVimFind, openVimFind, stepVimFind } from './vim-find'
 import { showVimWriteHint, hideVimWriteHint } from './vim-hint'
@@ -228,11 +229,6 @@ export function isModifierKey(key: string): boolean {
  * The Latin letter a press types: the layout's own letter, or the physical
  * key's on a layout without Latin letters (a Cyrillic ``п`` on KeyG is g).
  */
-function letterOf(event: KeyboardEvent): string | undefined {
-  if (/^[a-z]$/i.test(event.key)) return event.key.toLowerCase()
-  return /^Key([A-Z])$/.exec(event.code)?.[1]?.toLowerCase()
-}
-
 /** True when ``event`` types the table key ``key``. */
 export function keyMatches(key: string, event: KeyboardEvent): boolean {
   if (/^[a-z]$/i.test(key)) {
@@ -303,7 +299,8 @@ export const vimKeyGate = {
    */
   windowKey(event: KeyboardEvent): boolean {
     if (!event.ctrlKey || event.metaKey || event.altKey || event.shiftKey) return false
-    const move = VIM_WINDOW_KEYS.find(({ key }) => keyMatches(key, event))
+    const letter = letterOf(event)
+    const move = VIM_WINDOW_KEYS.find(({ key }) => key === letter)
     if (!move || isFrameFieldKey(event)) return false
     const target = event.target
     if (isEditableTarget(target, false) && !(target instanceof Element && target.closest('.xterm'))) return false

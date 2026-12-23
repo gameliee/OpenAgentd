@@ -754,7 +754,10 @@
         if (!c.alt && !c.shift && key === ' ' && spaceActivates(origin)) continue;
       }
       if (c.outsideFields && isEditable(origin)) continue;
-      if (c.code ? event.code === c.code : key === c.key) return true;
+      // A window move is found by letter on a layout without Latin letters,
+      // as the dock finds it.
+      var typed = c.outsideFields && !/^[a-z]$/i.test(event.key) && /^Key[A-Z]$/.test(event.code) ? event.code.slice(3).toLowerCase() : key;
+      if (c.code ? event.code === c.code : typed === c.key) return true;
     }
     return false;
   }
