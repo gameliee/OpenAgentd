@@ -413,6 +413,30 @@ describe('Vim mode — Enter leaves the find field', () => {
     expect(document.activeElement).toBe(transcriptRegion())
   })
 
+  it('closes chat find on Esc from the message box area', () => {
+    function ChatColumn() {
+      const [open, setOpen] = useState(false)
+      useVimFindTarget('transcript', 'transcript', () => setOpen(true))
+      return (
+        <main id="main">
+          <div data-focus-region="transcript" data-region-self="" tabIndex={-1} aria-label="Transcript" className="oa-chat-scroll">
+            <p>The pool rotates keys.</p>
+          </div>
+          {open && <TranscriptFind onClose={() => setOpen(false)} />}
+          <div data-focus-region="composer" tabIndex={-1} aria-label="Message box area" />
+        </main>
+      )
+    }
+    render(<ChatColumn />)
+    renderMode()
+    searchChat('pool')
+    const area = screen.getByLabelText('Message box area')
+    act(() => area.focus())
+    const event = actPress(area, 'Escape')
+    expect(event.defaultPrevented).toBe(true)
+    expect(screen.queryByRole('searchbox')).toBeNull()
+  })
+
   it('closes chat find on the first Esc while a run can be stopped, without starting to stop it', () => {
     let stops = 0
     function RunningChat() {

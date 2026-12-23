@@ -391,7 +391,7 @@ export const vimKeyGate = {
     focusSelf(region, { preventScroll: true })
   },
 
-  /** Escape outside a text field closes the find bar of the area in front. */
+  /** Escape outside a text field closes the find bar of the area in front, or the chat's from the message box area. */
   areaEscape(event: KeyboardEvent): boolean {
     return isBareEscape(event) && closeVimFind()
   },

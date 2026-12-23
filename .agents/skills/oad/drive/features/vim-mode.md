@@ -51,7 +51,8 @@ ignored there.
   find bar of the area in front to the next and previous match by pressing its
   Next match and Previous match buttons. Enter in the chat or file find field
   keeps the current match and focuses the area searched, where n and N step,
-  / returns to the field and Esc closes the bar; with no match it stays in the
+  / returns to the field and Esc closes the bar, the chat's from the message
+  box area under it too; with no match it stays in the
   field. Closing either bar leaves focus on the area searched, not the
   message input. The terminal find bar keeps Enter for stepping.
 - **Opening overlays with : and ?:** : opens the command palette and ?
@@ -253,7 +254,8 @@ ignored there.
 - Ctrl+h, j, k and l move to the area left, below, above or right, from the
   terminal's shell too, and stop at the edge. A text field keeps them.
   Moving into a terminal types into its shell again; no other move focuses a
-  text field. With text selected in the terminal, Ctrl+L adds it to the chat.
+  text field. With text selected in the terminal, ⌘L on macOS and Ctrl+L
+  elsewhere add it to the chat.
 - The terminal keeps every other key for its shell; while the mode is on, F6 moves
   focus out of the terminal's dock area and Shift+F6 returns to it. With the
   mode off, both stay with the shell.

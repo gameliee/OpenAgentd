@@ -606,6 +606,20 @@ export default async function vimMode({ page, expect, step, open, phone, sandbox
     await page.keyboard.press("Escape")
     await expect(find).toHaveCount(0)
     await expect(transcript).toBeFocused()
+    // The same Esc from the message box area, reached with the area keys.
+    await page.keyboard.press("/")
+    // The last turn, so the transcript stays at its end for the next step.
+    await box.fill(`Final turn ${run}`)
+    await expect(count).toHaveText(/^1 of \d+$/)
+    await page.keyboard.press("Enter")
+    await page.keyboard.press("w")
+    await page.keyboard.press("l")
+    await expect.poll(() => page.evaluate(() => document.activeElement?.getAttribute("data-focus-region"))).toBe("composer")
+    await shot("chat-find-composer-area")
+    await page.keyboard.press("Escape")
+    await expect(find).toHaveCount(0)
+    await expect(input).toHaveValue("")
+    await shot("chat-find-composer-area-closed")
   })
 
   await step("Esc closes chat find during a running turn without starting to stop it", async () => {

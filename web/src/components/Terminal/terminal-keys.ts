@@ -19,7 +19,7 @@
  * with the shell: the app has no terminal key. While Vim mode is on, Ctrl+H,
  * J, K and L (as in LazyVim) and F6 / Shift+F6 also skip the shell and move
  * focus between the window's areas; otherwise terminal programs keep them.
- * Ctrl+L with text selected still adds it to the chat.
+ * With text selected, ⌘L on macOS and Ctrl+L elsewhere add it to the chat.
  *
  * The terminal also owns a few chords of its own (``terminalShortcut``): find
  * (⌘F, or Ctrl+Shift+F elsewhere, so plain Ctrl+F still reaches the shell),
