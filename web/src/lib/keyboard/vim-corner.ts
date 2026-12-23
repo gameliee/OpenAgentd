@@ -59,7 +59,8 @@ export function vimCornerPlacement(
  * Returns the cleanup.
  */
 export function pinVimCorner(card: HTMLElement, layouts: readonly (() => void)[], headroom = 0): () => void {
-  const messageBoxes = () => [...document.querySelectorAll<HTMLElement>('[data-composer-surface]')]
+  // A chat the canvas covers stays mounted but inert: its message box is not on screen.
+  const messageBoxes = () => [...document.querySelectorAll<HTMLElement>('[data-composer-surface]')].filter((box) => !box.closest('[inert]'))
   const place = () => {
     const sizes = layouts.map((apply) => {
       apply()

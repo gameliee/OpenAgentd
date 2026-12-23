@@ -6,7 +6,7 @@
  */
 import { describe, expect, it } from 'bun:test'
 
-import { vimCornerPlacement } from '@/lib/keyboard/vim-corner'
+import { pinVimCorner, vimCornerPlacement } from '@/lib/keyboard/vim-corner'
 
 const viewport = { width: 768, height: 590 }
 const oneColumn = { width: 208, height: 198 }
@@ -33,5 +33,29 @@ describe('Vim mode — the lower-right place', () => {
     const newChat = { left: 64, right: 704, top: 119, bottom: 461, width: 640, height: 342 }
     const sizes = [{ width: 207, height: 192 }, { width: 379, height: 132 }]
     expect(vimCornerPlacement(sizes, { width: 768, height: 581 }, [newChat])).toEqual({ size: 1, bottom: 441 })
+  })
+})
+
+describe('Vim mode — the message boxes it keeps clear of', () => {
+  it('ignores one in a chat the canvas covers, which is inert', () => {
+    const size = { width: window.innerWidth, height: window.innerHeight }
+    Object.assign(window, { innerWidth: viewport.width, innerHeight: viewport.height })
+    const chat = document.body.appendChild(document.createElement('section'))
+    const surface = chat.appendChild(document.createElement('div'))
+    surface.setAttribute('data-composer-surface', '')
+    surface.getBoundingClientRect = () => messageBox(486) as DOMRect
+    const card = document.body.appendChild(document.createElement('div'))
+    Object.defineProperties(card, { offsetWidth: { value: oneColumn.width }, offsetHeight: { value: oneColumn.height } })
+    const bottomWhenPinned = () => {
+      pinVimCorner(card, [() => {}])()
+      return card.style.bottom
+    }
+
+    expect(bottomWhenPinned()).toBe('112px')
+    chat.setAttribute('inert', '')
+    expect(bottomWhenPinned()).toBe('16px')
+
+    document.body.innerHTML = ''
+    Object.assign(window, { innerWidth: size.width, innerHeight: size.height })
   })
 })
