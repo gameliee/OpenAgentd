@@ -25,7 +25,7 @@ import { _resetKeyboardForTests } from '@/lib/keyboard/dispatcher'
 import { FRAME_KEYS_NS, useFrameKeys } from '@/lib/keyboard/frames'
 import { installVimModeBindings } from '@/lib/keyboard/vim-bindings'
 import { setVimCanvasTabActions } from '@/lib/keyboard/vim-canvas-tabs'
-import { useVimFindTarget } from '@/lib/keyboard/vim-find-target'
+import { useVimFindTarget, vimFindTargetFor } from '@/lib/keyboard/vim-find-target'
 import { hideVimWriteHint, vimWriteHintElement } from '@/lib/keyboard/vim-hint'
 import { VIM_KEY_TABLE, type VimKeyEntry, vimKeyLabel } from '@/lib/keyboard/vim-key-table'
 import { pendingVimPrefix, resetVimPrefix } from '@/lib/keyboard/vim-prefix'
@@ -563,6 +563,10 @@ async function mount(area: AreaId) {
   }
   if (area === 'canvas-diff') {
     await waitFor(() => expect(diffEl()?.textContent ?? '').toContain('value9'))
+  }
+  // A viewer offers ``/`` from an effect that can land after its rows are drawn.
+  if (area === 'canvas-viewer' || area === 'canvas-diff') {
+    await waitFor(() => expect(vimFindTargetFor('dock')).not.toBeNull())
   }
   const transcript = transcriptEl()
   layOut(transcript)
