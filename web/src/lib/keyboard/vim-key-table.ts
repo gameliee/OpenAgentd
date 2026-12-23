@@ -279,6 +279,14 @@ function isBareEscape(event: KeyboardEvent): boolean {
   return event.key === 'Escape' && !event.altKey && !event.ctrlKey && !event.metaKey && !event.shiftKey
 }
 
+/** LazyVim's window moves: Control, on every OS, with these letters. */
+export const VIM_WINDOW_KEYS: readonly { key: string; direction: WindowDirection }[] = [
+  { key: 'h', direction: 'left' },
+  { key: 'j', direction: 'down' },
+  { key: 'k', direction: 'up' },
+  { key: 'l', direction: 'right' },
+]
+
 /**
  * The dispatcher's bare-key gate, loaded with the mode: a pending prefix
  * sees the key first when no layer blocks the app (Esc ends it and is
@@ -288,14 +296,6 @@ function isBareEscape(event: KeyboardEvent): boolean {
  * prefix's second key. A bare printable key outside text fields then runs
  * its table entry or shows the quiet write hint.
  */
-/** LazyVim's window moves: Control, on every OS, with these letters. */
-export const VIM_WINDOW_KEYS: readonly { key: string; direction: WindowDirection }[] = [
-  { key: 'h', direction: 'left' },
-  { key: 'j', direction: 'down' },
-  { key: 'k', direction: 'up' },
-  { key: 'l', direction: 'right' },
-]
-
 export const vimKeyGate = {
   /**
    * Ctrl+h, j, k, l outside text fields, a terminal's shell included: LazyVim
