@@ -54,6 +54,3 @@ export const vimPrefixMachine = defineMachine<VimPrefix, VimPrefixEvent>('vim pr
     reset: () => VIM_PREFIX_IDLE,
   },
 })
-
-/** The prefix key a wait holds, or null when idle. */
-export const pendingPrefix = (state: VimPrefix): string | null => (state.kind === 'pending' ? state.first : null)
