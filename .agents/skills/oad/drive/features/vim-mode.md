@@ -28,7 +28,9 @@ ignored there.
   handler`) lists the mode's bare keys and prefix pairs; the keyboard dispatcher, the
   shortcuts sheet and the preview page's forwarded keys all read it. A bare
   printable key outside a text field runs its entry, or is swallowed with the
-  quiet “Press i to write” hint. Of the modifier chords (⌘, Ctrl, Alt) it takes
+  quiet “Press i to write” hint. From the moment the mode is on, also while
+  the table is still loading after a page opens, such a key never moves to the
+  composer and types there. Of the modifier chords (⌘, Ctrl, Alt) it takes
   only Ctrl+h, j, k and l, keys during IME composition are left alone, and a focused widget's
   own handler runs first. Text fields and the preview page's own inputs keep
   every key; the terminal keeps every key but Ctrl+h, j, k, l and F6.

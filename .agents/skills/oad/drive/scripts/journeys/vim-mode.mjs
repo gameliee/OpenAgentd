@@ -682,6 +682,31 @@ export default async function vimMode({ page, expect, step, open, phone, sandbox
     await expect.poll(() => page.evaluate(() => window.__vimMarker ?? null)).toBeNull()
   })
 
+  await step("keys pressed while the key table is still loading never type", async () => {
+    let release
+    const held = new Promise((resolve) => { release = resolve })
+    const keyTable = /\/vim-bindings\./
+    await page.route(keyTable, async (route) => { await held; await route.continue() })
+    const asked = page.waitForRequest(keyTable)
+    await open(`/${id}`)
+    await asked
+    const finalTurn = transcript.getByText(`Final turn ${run}`)
+    await finalTurn.click()
+    await expect(input).not.toBeFocused()
+    await page.keyboard.type("wlww")
+    await expect(input).toHaveValue("")
+    await expect(input).not.toBeFocused()
+    await shot("loading-keys")
+    release()
+    // Once it arrives the same keys are commands again.
+    await expect.poll(async () => {
+      await page.keyboard.press("x")
+      return hint.count()
+    }).toBeGreaterThan(0)
+    await expect(input).toHaveValue("")
+    await page.unroute(keyTable)
+  })
+
   await step("stored Vim mode switches off and unmounts its bindings at phone width", async () => {
     await page.evaluate(() => {
       const raw = JSON.parse(localStorage.getItem("oa.display.v1") ?? '{"state":{},"version":0}')
