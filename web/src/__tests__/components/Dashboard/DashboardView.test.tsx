@@ -197,7 +197,7 @@ describe('Dashboard', () => {
         <div data-review-dock="">
           <div data-focus-region="dock">
             <div tabIndex={-1} data-testid="file">needle</div>
-            {open && <ViewerFind contentKey="f" root={() => null} onReveal={() => {}} onClose={() => setOpen(false)} returnFocus={() => {}} label="Find in file" />}
+            {open && <ViewerFind texts={['needle']} root={() => null} onReveal={() => {}} onClose={() => setOpen(false)} returnFocus={() => {}} label="Find in file" />}
           </div>
         </div>
       )
