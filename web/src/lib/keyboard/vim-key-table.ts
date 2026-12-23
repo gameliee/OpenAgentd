@@ -4,7 +4,7 @@
  * Each entry has the shape of Infinitary's keyboard catalog — a stable id,
  * the label a person reads, the group it belongs to, its keys, and the
  * handler that runs — so the dispatcher, the shortcuts sheet and the
- * next-keys strip all read this one list. No two entries share a key
+ * next-keys box all read this one list. No two entries share a key
  * sequence or a place: a prefix entry (``g``, ``w``, the leader) may be the
  * first key of a longer entry, never a second command's whole key.
  *
@@ -15,7 +15,7 @@
  * leader changes which key opens the menu without a second table.
  *
  * The mode is off by default; the table, its handlers, the hint, the motion
- * mapping, the next-keys strip and the prefix machine load with the shortcuts
+ * mapping, the next-keys box and the prefix machine load with the shortcuts
  * sheet or keyboard settings, or with the gate once a device turns the mode
  * on, so they stay out of startup code.
  */
@@ -58,6 +58,12 @@ export interface VimKeyEntry {
   keys: readonly string[]
   /** A group key: pressing it in the leader opens its next level instead of running. */
   opensLevel?: true
+  /** The short name a group key has in the next-keys box. */
+  menuName?: string
+  /** A command the leader's top level lists; other single keys run from it unlisted. */
+  command?: true
+  /** Does something only while the canvas is open with a tab. */
+  canvasTab?: true
   handler: (event: KeyboardEvent) => void
 }
 
@@ -121,7 +127,7 @@ function stepSession(delta: 1 | -1): (event: KeyboardEvent) => void {
 }
 
 function canvasTabEntry(slot: number, label: string): VimKeyEntry {
-  return { id: `tab-${slot}`, label, group: 'Moving', keys: ['g', String(slot)], handler: openCanvasTab(slot) }
+  return { id: `tab-${slot}`, label, group: 'Moving', keys: ['g', String(slot)], canvasTab: true, handler: openCanvasTab(slot) }
 }
 
 function reloadPreview(): void {
@@ -169,11 +175,11 @@ function startLeaderPrefix(): void {
 }
 
 export const VIM_KEY_TABLE: readonly VimKeyEntry[] = [
-  { id: 'prefix-g', label: 'Go to…', group: 'Moving', keys: ['g'], opensLevel: true, handler: startPrefix('g') },
+  { id: 'prefix-g', label: 'Go to…', group: 'Moving', keys: ['g'], opensLevel: true, menuName: 'go to', handler: startPrefix('g') },
   { id: 'move-first', label: 'Go to the first item', group: 'Moving', keys: ['g', 'g'], handler: move('Home') },
   { id: 'move-last', label: 'Go to the last item', group: 'Moving', keys: ['G'], handler: move('End') },
-  { id: 'tab-next', label: 'Go to the next canvas tab', group: 'Moving', keys: ['g', 't'], handler: stepCanvasTab(1) },
-  { id: 'tab-prev', label: 'Go to the previous canvas tab', group: 'Moving', keys: ['g', 'T'], handler: stepCanvasTab(-1) },
+  { id: 'tab-next', label: 'Go to the next canvas tab', group: 'Moving', keys: ['g', 't'], canvasTab: true, handler: stepCanvasTab(1) },
+  { id: 'tab-prev', label: 'Go to the previous canvas tab', group: 'Moving', keys: ['g', 'T'], canvasTab: true, handler: stepCanvasTab(-1) },
   ...[1, 2, 3, 4, 5, 6, 7, 8].map((slot) => canvasTabEntry(slot, `Open canvas tab ${slot}`)),
   canvasTabEntry(9, 'Open the last canvas tab'),
   { id: 'move-left', label: 'Move left', group: 'Moving', keys: ['h'], handler: move('ArrowLeft') },
@@ -182,18 +188,18 @@ export const VIM_KEY_TABLE: readonly VimKeyEntry[] = [
   { id: 'move-right', label: 'Move right', group: 'Moving', keys: ['l'], handler: move('ArrowRight') },
   { id: 'session-prev', label: 'Go to the previous session', group: 'Moving', keys: ['H'], handler: stepSession(-1) },
   { id: 'session-next', label: 'Go to the next session', group: 'Moving', keys: ['L'], handler: stepSession(1) },
-  { id: 'prefix-w', label: 'Move to another area…', group: 'Moving', keys: ['w'], opensLevel: true, handler: startPrefix('w') },
+  { id: 'prefix-w', label: 'Move to another area…', group: 'Moving', keys: ['w'], opensLevel: true, menuName: 'areas', handler: startPrefix('w') },
   { id: 'area-previous', label: 'Move to the previous area', group: 'Moving', keys: ['w', 'h'], handler: moveArea(-1) },
   { id: 'area-next', label: 'Move to the next area', group: 'Moving', keys: ['w', 'l'], handler: moveArea(1) },
   { id: 'area-cycle', label: 'Cycle to the next area', group: 'Moving', keys: ['w', 'w'], handler: moveArea(1) },
   { id: 'leader', label: 'Leader key', group: 'Moving', get keys() { return [vimLeaderKey()] }, handler: startLeaderPrefix },
-  { id: 'find', label: 'Find in the area in front', group: 'Reading', keys: ['/'], handler: findInFront },
+  { id: 'find', label: 'Find in the area in front', group: 'Reading', keys: ['/'], command: true, handler: findInFront },
   { id: 'find-next', label: 'Next match', group: 'Reading', keys: ['n'], handler: findNext },
   { id: 'find-previous', label: 'Previous match', group: 'Reading', keys: ['N'], handler: findPrevious },
-  { id: 'reload-preview', label: 'Reload the preview page', group: 'Reading', keys: ['r'], handler: reloadPreview },
-  { id: 'reload-window', label: 'Reload the window', group: 'Reading', keys: ['R'], handler: reloadWindowFromKey },
-  { id: 'command-palette', label: 'Command palette', group: 'App', keys: [':'], handler: openCommandPalette },
-  { id: 'shortcuts', label: 'Keyboard shortcuts', group: 'App', keys: ['?'], handler: openShortcutsSheet },
+  { id: 'reload-preview', label: 'Reload the preview page', group: 'Reading', keys: ['r'], command: true, handler: reloadPreview },
+  { id: 'reload-window', label: 'Reload the window', group: 'Reading', keys: ['R'], command: true, handler: reloadWindowFromKey },
+  { id: 'command-palette', label: 'Command palette', group: 'App', keys: [':'], command: true, handler: openCommandPalette },
+  { id: 'shortcuts', label: 'Keyboard shortcuts', group: 'App', keys: ['?'], command: true, handler: openShortcutsSheet },
   { id: 'write', label: 'Write a message', group: 'Writing', keys: ['i'], handler: focusComposer },
   { id: 'write-from-anywhere', label: 'Write a message from anywhere', group: 'Writing', keys: ['g', 'i'], handler: focusComposer },
 ]
@@ -263,7 +269,7 @@ export function vimForwardedChords(): KeyChord[] {
   return [{ key: 'Backspace' }]
 }
 
-/** How a table key is drawn in the shortcuts sheet and the strip: Space by name, the rest as typed. */
+/** How a table key is drawn in the shortcuts sheet and the next-keys box: Space by name, the rest as typed. */
 export function vimKeyLabel(key: string): string {
   return key === ' ' ? 'Space' : key
 }

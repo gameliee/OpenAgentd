@@ -88,7 +88,7 @@ function VimModeSetting({ recording, onToggleLeaderRecording, onLeaderKeyDown, o
           <li className="flex flex-wrap items-center gap-x-3 gap-y-1.5 px-3 py-2.5 md:px-4">
             <div className="min-w-0 flex-1">
               <p className={TEXT.label}>Leader key</p>
-              <p className={TEXT.hint}>Opens the next-keys strip and waits for the next key. Space by default. Stored on this device.</p>
+              <p className={TEXT.hint}>Opens the key menu and waits for the next key. Space by default. Stored on this device.</p>
             </div>
             <Kbd>{vimKeyLabel(vimLeader)}</Kbd>
             <Button

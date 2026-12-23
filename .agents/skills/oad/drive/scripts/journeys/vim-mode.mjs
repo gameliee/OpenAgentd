@@ -1,8 +1,8 @@
 // Vim mode: the switch in Settings → Keyboard shortcuts (desktop only), the
 // leader key setting beside it, bare keys that never type and show the quiet
-// i strip, i putting focus in the composer, j/k/gg/G reading the transcript,
-// the next-keys strip opening on a prefix (leader, g, w), opening a group
-// key's level, Backspace going up and Esc ending it, w then h, l or w moving
+// i hint, i putting focus in the composer, j/k/gg/G reading the transcript,
+// the next-keys box at the lower right opening on a prefix (leader, g, w),
+// opening a group key's level, Backspace going up and Esc ending it, w then h, l or w moving
 // focus between the sidebar, transcript, composer, dock and status bar like
 // F6 and Shift+F6 (and staying inert in a text field), Space leading off
 // controls while a focused button keeps Space, the sheet's Vim mode group
@@ -26,7 +26,14 @@ export default async function vimMode({ page, expect, step, open, phone, sandbox
   const input = page.getByRole("textbox", { name: "Message input" })
   const hint = page.getByText("Press i to write")
   const nextKeys = page.getByRole("status", { name: "Next keys" })
-  const stripRows = () => nextKeys.locator("[data-vim-next-key]").evaluateAll((els) => els.map((el) => el.getAttribute("data-vim-next-key")))
+  const boxRows = () => nextKeys.locator("[data-vim-next-key]").evaluateAll((els) => els.map((el) => el.getAttribute("data-vim-next-key")))
+  // The request: the box sits at the lower right and never over the message box.
+  const expectLowerRight = async (card) => {
+    const box = await card.boundingBox()
+    const message = await page.locator("[data-composer-surface]").boundingBox()
+    expect(box.x + box.width).toBeCloseTo(page.viewportSize().width - 16, 0)
+    expect(box.y + box.height).toBeLessThanOrEqual(message.y)
+  }
   const scrollTop = () => transcript.evaluate((el) => el.scrollTop)
   const fromEnd = () => transcript.evaluate((el) => el.scrollHeight - el.clientHeight - el.scrollTop)
   // A reloaded session restores its terminal tab, whose open-time autofocus
@@ -258,7 +265,7 @@ export default async function vimMode({ page, expect, step, open, phone, sandbox
 
   if (phone) return
 
-  await step("the leader key is recorded beside the switch and drives the prefix and the strip", async () => {
+  await step("the leader key is recorded beside the switch and drives the prefix and the box", async () => {
     await openKeyboardSettings()
     const leaderRow = page.locator("li", { has: page.getByText("Leader key", { exact: true }) })
     const status = settings.getByRole("status")
@@ -275,13 +282,13 @@ export default async function vimMode({ page, expect, step, open, phone, sandbox
     await expect(leaderRow.getByText(",", { exact: true })).toBeVisible()
     await expect(status).toHaveText("Leader key: ,")
     await page.keyboard.press("Escape")
-    // The recorded leader persists on this device across a reload and opens the strip.
+    // The recorded leader persists on this device across a reload and opens the box.
     await open("/")
     await expect.poll(async () => {
       await page.keyboard.press(",")
       return nextKeys.count()
     }, { timeout: 5000 }).toBeGreaterThan(0)
-    await expect.poll(stripRows).toContain("i")
+    await expect.poll(boxRows).toContain("w")
     await page.keyboard.press("Escape")
     await expect(nextKeys).toHaveCount(0)
     await openKeyboardSettings()
@@ -371,14 +378,16 @@ export default async function vimMode({ page, expect, step, open, phone, sandbox
     await expect.poll(fromEnd).toBeLessThanOrEqual(1)
   })
 
-  await step("a prefix opens the next-keys strip, Backspace goes up a level and Esc ends it", async () => {
-    const gKeys = ["g", "t", "T", "1", "2", "3", "4", "5", "6", "7", "8", "9", "i"]
+  await step("a prefix opens the next-keys box at the lower right, Backspace goes up a level and Esc ends it", async () => {
+    const leaderKeys = ["r", "R", "/", ":", "?", "g", "w"]
+    // The canvas is closed here, so no tab row could do anything.
+    const gKeys = ["g", "i"]
     // From the bottom the first g g reveals the window's earlier turns and
     // holds the view, so a second g g reaches the very first turn.
     await goFirst()
     await page.keyboard.press("g")
     await expect(nextKeys).toBeVisible()
-    await expect.poll(stripRows).toEqual(gKeys)
+    await expect.poll(boxRows).toEqual(gKeys)
     await expect(nextKeys.getByText("Go to the first item", { exact: true })).toBeVisible()
     await expect(nextKeys.getByText("Write a message from anywhere", { exact: true })).toBeVisible()
     await page.keyboard.press("Escape")
@@ -388,21 +397,19 @@ export default async function vimMode({ page, expect, step, open, phone, sandbox
     // longer pages the transcript.
     await page.keyboard.press("Space")
     await expect(nextKeys).toBeVisible()
-    const topRows = await stripRows()
-    expect(topRows).toContain("g")
-    expect(topRows).toContain("w")
-    expect(topRows).toContain("i")
+    await expect.poll(boxRows).toEqual(leaderKeys)
+    await expectLowerRight(nextKeys)
     await expect.poll(scrollTop).toBe(0)
-    await shot("leader-strip")
+    await shot("leader-box")
     // A group key opens its next level; Backspace goes back up to the top.
     await page.keyboard.press("g")
-    await expect.poll(stripRows).toEqual(gKeys)
+    await expect.poll(boxRows).toEqual(gKeys)
     await expect(nextKeys.getByText("Go to the first item", { exact: true })).toBeVisible()
     await page.keyboard.press("Backspace")
-    await expect.poll(stripRows).toEqual(topRows)
+    await expect.poll(boxRows).toEqual(leaderKeys)
     await page.keyboard.press("Escape")
     await expect(nextKeys).toHaveCount(0)
-    // A key the strip does not list ends the wait and acts as itself.
+    // A key the leader menu leaves unlisted still runs.
     await page.keyboard.press("Space")
     await expect(nextKeys).toBeVisible()
     await page.keyboard.press("j")
@@ -410,7 +417,7 @@ export default async function vimMode({ page, expect, step, open, phone, sandbox
     await expect(nextKeys).toHaveCount(0)
   })
 
-  await step("w then h, l or w moves focus between areas and the strip lists w's keys", async () => {
+  await step("w then h, l or w moves focus between areas and the box lists w's keys", async () => {
     const focusedRegion = () => page.evaluate(() => document.activeElement?.closest("[data-focus-region]")?.getAttribute("data-focus-region") ?? "")
     // F6 from the page enters the first area, the sidebar; w and its keys then
     // walk the same focus regions without moving the transcript.
@@ -418,11 +425,11 @@ export default async function vimMode({ page, expect, step, open, phone, sandbox
     await expect.poll(focusedRegion).toBe("sidebar")
     await page.keyboard.press("w")
     await expect(nextKeys).toBeVisible()
-    await expect.poll(stripRows).toEqual(["h", "l", "w"])
+    await expect.poll(boxRows).toEqual(["h", "l", "w"])
     await expect(nextKeys.getByText("Move to the previous area", { exact: true })).toBeVisible()
     await expect(nextKeys.getByText("Move to the next area", { exact: true })).toBeVisible()
     await expect(nextKeys.getByText("Cycle to the next area", { exact: true })).toBeVisible()
-    await shot("area-strip")
+    await shot("area-box")
     await page.keyboard.press("Escape")
     await expect(nextKeys).toHaveCount(0)
     expect(await focusedRegion()).toBe("sidebar")
@@ -454,7 +461,7 @@ export default async function vimMode({ page, expect, step, open, phone, sandbox
     await expect.poll(focusedRegion).not.toBe("composer")
   })
 
-  await step("a bare letter never types: the quiet strip names i, which puts focus in the composer", async () => {
+  await step("a bare letter never types: the quiet hint names i, which puts focus in the composer", async () => {
     // g g left the view at the top, where the first turn is on screen.
     await transcript.getByText(/First turn /).click()
     await expect(input).not.toBeFocused()
@@ -469,7 +476,7 @@ export default async function vimMode({ page, expect, step, open, phone, sandbox
     await page.keyboard.press("7")
     await expect(input).toHaveValue("")
     await expect(hint).toBeVisible()
-    await shot("write-strip")
+    await shot("write-hint")
     await page.keyboard.press("i")
     await expect(input).toBeFocused()
     await expect(hint).toHaveCount(0)
@@ -539,7 +546,7 @@ export default async function vimMode({ page, expect, step, open, phone, sandbox
     await expect(input).not.toBeFocused()
     await page.keyboard.press("g")
     await expect(nextKeys).toBeVisible()
-    await expect.poll(stripRows).toEqual(["g", "t", "T", "1", "2", "3", "4", "5", "6", "7", "8", "9", "i"])
+    await expect.poll(boxRows).toContain("i")
     await page.keyboard.press("i")
     await expect(input).toBeFocused()
     await expect(nextKeys).toHaveCount(0)
@@ -813,7 +820,7 @@ export default async function vimMode({ page, expect, step, open, phone, sandbox
     await expect(field).toHaveValue("jhx")
     await expect(input).toHaveValue("")
     await expect(hint).toHaveCount(0)
-    // A page that handles j itself keeps it: no host scroll and no strip.
+    // A page that handles j itself keeps it: no host scroll and no hint.
     const claimed = frame.getByText("Claimed", { exact: true })
     await claimed.click()
     const beforeClaim = await frameScroll()

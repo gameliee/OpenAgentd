@@ -16,7 +16,7 @@ import { isEditableTarget } from './is-editable-target'
 import { registerBareKeyGate } from './dispatcher'
 import { hideVimWriteHint } from './vim-hint'
 import { isVimModeAvailable, subscribeVimModeAvailability, vimKeyGate } from './vim-key-table'
-import { installVimNextKeysStrip } from './vim-next-keys'
+import { installVimNextKeysBox } from './vim-next-keys'
 import { endVimPrefix, resetVimPrefix } from './vim-prefix'
 
 export function installVimModeBindings(): () => void {
@@ -41,7 +41,7 @@ export function installVimModeBindings(): () => void {
 function mountVimBindings(): () => void {
   resetVimPrefix()
   const unregister = registerBareKeyGate(vimKeyGate)
-  const uninstallStrip = installVimNextKeysStrip()
+  const uninstallBox = installVimNextKeysBox()
   const leave = () => {
     endVimPrefix()
     hideVimWriteHint()
@@ -56,7 +56,7 @@ function mountVimBindings(): () => void {
     unregister()
     resetVimPrefix()
     hideVimWriteHint()
-    uninstallStrip()
+    uninstallBox()
     window.removeEventListener('pointerdown', leave, true)
     document.removeEventListener('focusin', onFocusIn)
     window.removeEventListener('blur', leave)

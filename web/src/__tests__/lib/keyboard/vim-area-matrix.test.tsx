@@ -25,7 +25,7 @@ import { _resetKeyboardForTests } from '@/lib/keyboard/dispatcher'
 import { FRAME_KEYS_NS, useFrameKeys } from '@/lib/keyboard/frames'
 import { installVimModeBindings } from '@/lib/keyboard/vim-bindings'
 import { setVimCanvasTabActions } from '@/lib/keyboard/vim-canvas-tabs'
-import { useVimFindTarget } from '@/lib/keyboard/vim-find-target'
+import { useVimFindTarget, vimFindTargetFor } from '@/lib/keyboard/vim-find-target'
 import { hideVimWriteHint, vimWriteHintElement } from '@/lib/keyboard/vim-hint'
 import { VIM_KEY_TABLE, type VimKeyEntry, vimKeyLabel } from '@/lib/keyboard/vim-key-table'
 import { pendingVimPrefix, resetVimPrefix } from '@/lib/keyboard/vim-prefix'
@@ -410,7 +410,7 @@ const sidebarFocusedText = () => {
 const findBar = () => document.querySelector<HTMLElement>('[data-find-bar]')
 const findStatus = () => findBar()?.querySelector<HTMLElement>('[role="status"]')?.textContent ?? null
 const findLabel = () => findBar()?.querySelector<HTMLInputElement>('input')?.getAttribute('aria-label') ?? null
-const stripRows = () =>
+const boxRows = () =>
   Array.from(document.querySelectorAll<HTMLElement>('[data-vim-next-keys] [data-vim-next-key]'))
     .map((row) => row.getAttribute('data-vim-next-key') ?? '')
 
@@ -564,6 +564,10 @@ async function mount(area: AreaId) {
   if (area === 'canvas-diff') {
     await waitFor(() => expect(diffEl()?.textContent ?? '').toContain('value9'))
   }
+  // A viewer offers ``/`` from an effect that can land after its rows are drawn.
+  if (area === 'canvas-viewer' || area === 'canvas-diff') {
+    await waitFor(() => expect(vimFindTargetFor('dock')).not.toBeNull())
+  }
   const transcript = transcriptEl()
   layOut(transcript)
   if (area === 'canvas-viewer') layOut(viewerEl()!)
@@ -613,7 +617,7 @@ function snapshot() {
     focusedTab: focusedTabId(),
     pending: pendingVimPrefix(),
     hint: vimWriteHintElement() !== null,
-    strip: stripRows(),
+    box: boxRows(),
     palette: isOverlayOpen(useUIStore.getState(), 'palette'),
     shortcuts: isOverlayOpen(useUIStore.getState(), 'shortcutsHelp'),
     composer: counters.composer,
@@ -630,15 +634,11 @@ function snapshot() {
   }
 }
 
-function rowsAfterPrefix(prefix: readonly string[]): string[] {
-  const seen = new Set<string>()
-  for (const entry of VIM_KEY_TABLE) {
-    if (entry.keys.length <= prefix.length) continue
-    if (!prefix.every((key, index) => entry.keys[index] === key)) continue
-    const key = entry.keys[prefix.length]
-    if (key !== undefined) seen.add(key)
-  }
-  return [...seen]
+/** The next-keys box each waiting prefix shows with a canvas tab open, in order. */
+const BOX_KEYS: Record<string, string[]> = {
+  ' ': ['r', 'R', '/', ':', '?', 'g', 'w'],
+  g: ['1-9', 'g', 'i', 't', 'T'],
+  w: ['h', 'l', 'w'],
 }
 
 const findLabelFor: Partial<Record<AreaId, string>> = {
@@ -704,10 +704,10 @@ async function drive(area: AreaId, entry: VimKeyEntry): Promise<Effect> {
     if (effect[0] === 'prefix') {
       const pending = pendingVimPrefix()
       expect(pending).toBe(effect[1])
-      expect(after.strip).toEqual(rowsAfterPrefix(pending === ' ' ? [] : [pending!]))
+      expect(after.box).toEqual(BOX_KEYS[pending!])
     } else {
       expect(pendingVimPrefix()).toBeNull()
-      expect(after.strip).toEqual([])
+      expect(after.box).toEqual([])
       if (effect[0] === 'stay') {
         expect(after.focus).toBe(before.focus)
         expect(after.region).toBe(before.region)

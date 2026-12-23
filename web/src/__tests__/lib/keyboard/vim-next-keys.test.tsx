@@ -1,9 +1,9 @@
 /**
- * Vim mode's next-keys strip: the quiet bottom strip that lists the keys
- * following a pending g, w or leader prefix, read from the one key table.
- * Covers opening the strip, a leader group level with Backspace, Esc, a
- * pending prefix with an unlisted key, every table entry having a row, the
- * configurable leader, and Space no longer paging the transcript.
+ * Vim mode's next-keys box. Intent: the request to sort the next keys and
+ * show them as LazyVim's which-key box does, at the lower right. The leader
+ * lists commands and groups only, rows sort groups last and letters before
+ * symbols, tab rows appear only when a canvas tab can answer them, and every
+ * key still does what it did.
  */
 import '@testing-library/jest-dom'
 import { afterEach, beforeEach, describe, expect, it } from 'bun:test'
@@ -12,8 +12,8 @@ import { act, render, screen } from '@testing-library/react'
 import { useAutoFollowScroll } from '@/hooks/useAutoFollowScroll'
 import { _resetKeyboardForTests } from '@/lib/keyboard/dispatcher'
 import { installVimModeBindings } from '@/lib/keyboard/vim-bindings'
+import { setVimCanvasTabActions } from '@/lib/keyboard/vim-canvas-tabs'
 import { hideVimWriteHint, vimWriteHintElement } from '@/lib/keyboard/vim-hint'
-import { VIM_KEY_TABLE } from '@/lib/keyboard/vim-key-table'
 import { pendingVimPrefix, resetVimPrefix } from '@/lib/keyboard/vim-prefix'
 import { useDisplayPrefsStore } from '@/stores/useDisplayPrefsStore'
 
@@ -36,21 +36,30 @@ function actPressKey(target: EventTarget, key: string) {
   return actPress(target, key, { shiftKey: /^[A-Z]$/.test(key) })
 }
 
-const strip = () => document.querySelector<HTMLElement>('[data-vim-next-keys]')
-const stripText = () => strip()?.textContent ?? ''
+const box = () => document.querySelector<HTMLElement>('[data-vim-next-keys]')
 
-function rows(): { key: string; label: string }[] {
-  const el = strip()
-  if (!el) return []
-  return [...el.querySelectorAll<HTMLElement>('[data-vim-next-key]')].map((row) => ({
-    key: row.getAttribute('data-vim-next-key') ?? '',
-    label: row.textContent ?? '',
-  }))
+/** The box as read: its rows in order, each ``[key, label]``. */
+function rows(): [string, string][] {
+  return [...(box()?.querySelectorAll<HTMLElement>('[data-vim-next-key]') ?? [])].map((row) => [
+    row.querySelector('kbd')?.textContent ?? '',
+    row.lastElementChild?.textContent ?? '',
+  ])
 }
 
-function rowKeys(): string[] {
-  return rows().map((row) => row.key)
-}
+const title = () => box()?.firstElementChild?.textContent ?? null
+const footer = () => box()?.lastElementChild?.textContent ?? null
+
+const openCanvas = () => setVimCanvasTabActions({ stepTabs: () => {}, openTab: () => {} })
+
+const LEADER_ROWS: [string, string][] = [
+  ['r', 'Reload the preview page'],
+  ['R', 'Reload the window'],
+  ['/', 'Find in the area in front'],
+  [':', 'Command palette'],
+  ['?', 'Keyboard shortcuts'],
+  ['g', '+go to'],
+  ['w', '+areas'],
+]
 
 function TranscriptHarness() {
   hook = useAutoFollowScroll({ totalLen: 1, isEmpty: false })
@@ -84,24 +93,11 @@ function renderMode() {
   dispose = installVimModeBindings()
 }
 
-function topLevelKeys(): string[] {
-  return VIM_KEY_TABLE.filter((entry) => entry.keys.length === 1).map((entry) => entry.keys[0])
-}
-
-function nextKeysAfter(prefix: readonly string[]): string[] {
-  return [
-    ...new Set(
-      VIM_KEY_TABLE.filter(
-        (entry) => entry.keys.length > prefix.length && prefix.every((key, index) => entry.keys[index] === key),
-      ).map((entry) => entry.keys[prefix.length]),
-    ),
-  ]
-}
-
 beforeEach(() => {
   _resetKeyboardForTests()
   resetVimPrefix()
   hideVimWriteHint()
+  setVimCanvasTabActions(null)
   useDisplayPrefsStore.setState({ vimMode: false, vimLeader: ' ' })
 })
 
@@ -111,169 +107,117 @@ afterEach(() => {
   _resetKeyboardForTests()
   resetVimPrefix()
   hideVimWriteHint()
+  setVimCanvasTabActions(null)
   useDisplayPrefsStore.setState({ vimMode: false, vimLeader: ' ' })
   document.body.innerHTML = ''
   hook = null
 })
 
-describe('Vim mode — the next-keys strip', () => {
-  it('opens on the leader with the mode’s keys and takes no pointer or focus', () => {
+describe('Vim mode — the next-keys box', () => {
+  it('lists the leader’s commands, then its groups, under the prefix, taking no pointer or focus', () => {
     const transcript = renderTranscript()
     renderMode()
-    expect(strip()).toBeNull()
+    expect(box()).toBeNull()
 
-    const event = actPress(transcript, ' ')
-    expect(event.defaultPrevented).toBe(true)
+    expect(actPress(transcript, ' ').defaultPrevented).toBe(true)
     expect(pendingVimPrefix()).toBe(' ')
 
-    const el = strip()
-    expect(el).not.toBeNull()
-    expect(el?.getAttribute('role')).toBe('status')
-    expect(el?.getAttribute('aria-label')).toBe('Next keys')
-    expect(el?.hasAttribute('tabindex')).toBe(false)
-    expect(el?.className).toContain('pointer-events-none')
-    expect(el?.className).toContain('fixed')
-    expect(el?.className).toContain('bottom-')
+    expect(title()).toBe('Space')
+    expect(rows()).toEqual(LEADER_ROWS)
+    expect(footer()).toBe('esc close')
+    const el = box()
+    expect(el).toHaveAttribute('role', 'status')
+    expect(el).toHaveAttribute('aria-label', 'Next keys')
+    expect(el).toHaveClass('pointer-events-none', 'fixed', 'right-4')
     expect(el?.querySelector('button, input, select, a[href], [tabindex]')).toBeNull()
-    expect(rowKeys()).toEqual(topLevelKeys())
-    for (const label of ['Go to…', 'Move to another area…', 'Reload the preview page', 'Write a message', 'Leader key']) {
-      expect(stripText()).toContain(label)
-    }
-    expect(el?.textContent).not.toContain('Go to the first item')
-
-    actPress(transcript, 'Escape')
-    expect(strip()).toBeNull()
   })
 
-  it('opens a group key’s next level and Backspace goes up one level', () => {
+  it('titles a group level with the pressed keys and offers back only below the leader', () => {
+    openCanvas()
     const transcript = renderTranscript()
     renderMode()
     actPress(transcript, ' ')
-    expect(rowKeys()).toEqual(topLevelKeys())
 
     actPressKey(transcript, 'g')
-    expect(pendingVimPrefix()).toBe(' ')
-    expect(rowKeys()).toEqual(nextKeysAfter(['g']))
-    expect(stripText()).toContain('Go to the first item')
-    expect(stripText()).not.toContain('Reload the preview page')
+    expect(title()).toBe('Space g')
+    expect(rows()).toEqual([
+      ['1-9', 'Open canvas tab (9: last)'],
+      ['g', 'Go to the first item'],
+      ['i', 'Write a message from anywhere'],
+      ['t', 'Go to the next canvas tab'],
+      ['T', 'Go to the previous canvas tab'],
+    ])
+    expect(footer()).toBe('esc closebs back')
 
     actPress(transcript, 'Backspace')
-    expect(pendingVimPrefix()).toBe(' ')
-    expect(rowKeys()).toEqual(topLevelKeys())
-    expect(stripText()).toContain('Go to…')
-  })
+    expect(title()).toBe('Space')
+    expect(rows()).toEqual(LEADER_ROWS)
 
-  it('ends the wait with Esc from the top or a group level and hides the strip', () => {
-    const transcript = renderTranscript()
-    renderMode()
-
-    actPress(transcript, ' ')
-    expect(strip()).not.toBeNull()
-    actPressKey(transcript, 'g')
-    expect(stripText()).toContain('Go to the first item')
-    const fromGroup = actPress(transcript, 'Escape')
-    expect(fromGroup.defaultPrevented).toBe(true)
-    expect(pendingVimPrefix()).toBeNull()
-    expect(strip()).toBeNull()
-
-    actPressKey(transcript, 'g')
-    expect(pendingVimPrefix()).toBe('g')
-    expect(strip()).not.toBeNull()
-    actPress(transcript, 'Escape')
-    expect(pendingVimPrefix()).toBeNull()
-    expect(strip()).toBeNull()
-  })
-
-  it('Backspace goes up from a group level and closes the wait at the top', () => {
-    const transcript = renderTranscript()
-    renderMode()
-    actPress(transcript, ' ')
-    actPressKey(transcript, 'g')
-    expect(rowKeys()).toEqual(nextKeysAfter(['g']))
-
-    actPress(transcript, 'Backspace')
-    expect(rowKeys()).toEqual(topLevelKeys())
-    // w is a group key too: its level lists the area keys, and Backspace
-    // still goes back up to the leader top level.
     actPressKey(transcript, 'w')
-    expect(pendingVimPrefix()).toBe(' ')
-    expect(rowKeys()).toEqual(nextKeysAfter(['w']))
-    expect(stripText()).toContain('Move to the previous area')
-    actPress(transcript, 'Backspace')
-    expect(rowKeys()).toEqual(topLevelKeys())
+    expect(title()).toBe('Space w')
+    expect(rows()).toEqual([
+      ['h', 'Move to the previous area'],
+      ['l', 'Move to the next area'],
+      ['w', 'Cycle to the next area'],
+    ])
+
+    expect(actPress(transcript, 'Escape').defaultPrevented).toBe(true)
+    expect(box()).toBeNull()
+
+    actPressKey(transcript, 'w')
+    expect(title()).toBe('w')
+    expect(footer()).toBe('esc close')
     actPress(transcript, 'Backspace')
     expect(pendingVimPrefix()).toBeNull()
-    expect(strip()).toBeNull()
+    expect(box()).toBeNull()
   })
 
-  it('lists only keys the table has after a pending prefix and an unlisted key ends it and acts as itself', () => {
+  it('leaves out the tab rows while no canvas tab could answer them', () => {
+    const transcript = renderTranscript()
+    renderMode()
+
+    actPressKey(transcript, 'g')
+
+    expect(title()).toBe('g')
+    expect(rows()).toEqual([
+      ['g', 'Go to the first item'],
+      ['i', 'Write a message from anywhere'],
+    ])
+  })
+
+  it('still runs a key the leader menu does not list', () => {
     const transcript = renderTranscript()
     transcript.scrollTop = 300
     renderMode()
 
-    actPressKey(transcript, 'g')
-    expect(pendingVimPrefix()).toBe('g')
-    expect(rowKeys()).toEqual(nextKeysAfter(['g']))
-    expect(stripText()).toContain('Go to the first item')
-    expect(stripText()).not.toContain('Reload the preview page')
-
+    actPress(transcript, ' ')
     actPress(transcript, 'j')
-    expect(pendingVimPrefix()).toBeNull()
-    expect(strip()).toBeNull()
-    expect(transcript.scrollTop).toBe(360)
 
-    // w lists only the area keys the table has after it, and an unlisted key
-    // ends that wait too.
-    actPressKey(transcript, 'w')
-    expect(pendingVimPrefix()).toBe('w')
-    expect(nextKeysAfter(['w'])).toEqual(['h', 'l', 'w'])
-    expect(rowKeys()).toEqual(['h', 'l', 'w'])
-    expect(stripText()).toContain('Move to the previous area')
-    expect(stripText()).not.toContain('Go to the first item')
-    actPress(transcript, 'x')
-    expect(pendingVimPrefix()).toBeNull()
-    expect(strip()).toBeNull()
-    expect(vimWriteHintElement()).not.toBeNull()
+    expect(box()).toBeNull()
+    expect(transcript.scrollTop).toBe(360)
   })
 
-  it('gives every key in the table a row at its level and lists no key outside the table', () => {
+  it('ends the wait on an unbound key, which shows the write hint in the same corner', () => {
     const transcript = renderTranscript()
     renderMode()
-    const shown: { key: string; label: string }[] = []
+    actPressKey(transcript, 'w')
 
-    for (const entry of VIM_KEY_TABLE) {
-      resetVimPrefix()
-      actPress(transcript, ' ')
-      const prefix = entry.keys.length === 1 ? null : entry.keys.slice(0, -1)
-      if (prefix) for (const key of prefix) actPressKey(transcript, key)
-      const nextKey = entry.keys[entry.keys.length - 1]
-      const current = rows()
-      shown.push(...current)
-      expect([entry.id, current.some((row) => row.key === nextKey && row.label.includes(entry.label))]).toEqual([entry.id, true])
-      const expected = prefix === null ? topLevelKeys() : nextKeysAfter(prefix)
-      expect(current.map((row) => row.key).sort()).toEqual(expected.sort())
-      resetVimPrefix()
-    }
+    actPress(transcript, 'x')
 
-    // Every shown row names an entry in the table; no invented key or label.
-    for (const row of shown) {
-      expect(VIM_KEY_TABLE.some((entry) => row.label.includes(entry.label))).toBe(true)
-      expect(VIM_KEY_TABLE.some((entry) => entry.keys.includes(row.key))).toBe(true)
-    }
+    expect(pendingVimPrefix()).toBeNull()
+    expect(box()).toBeNull()
+    expect(vimWriteHintElement()).toHaveClass('fixed', 'right-4')
   })
 
-  it('uses the recorded leader key as the prefix and shows the strip for it', () => {
+  it('titles the box with the recorded leader key', () => {
     const transcript = renderTranscript()
     renderMode()
     useDisplayPrefsStore.setState({ vimLeader: ',' })
 
     actPress(transcript, ',')
-    expect(pendingVimPrefix()).toBe(',')
-    expect(strip()).not.toBeNull()
-    expect(rowKeys()).toEqual(topLevelKeys())
 
-    actPress(transcript, 'Escape')
-    expect(strip()).toBeNull()
+    expect(title()).toBe(',')
+    expect(rows()).toEqual(LEADER_ROWS)
   })
 
   it('stops Space paging the transcript while the mode is on', () => {
@@ -285,7 +229,7 @@ describe('Vim mode — the next-keys strip', () => {
     expect(event.defaultPrevented).toBe(true)
     expect(transcript.scrollTop).toBe(300)
     expect(pendingVimPrefix()).toBe(' ')
-    expect(strip()).not.toBeNull()
+    expect(box()).not.toBeNull()
     actPress(transcript, 'Escape')
 
     useDisplayPrefsStore.setState({ vimLeader: ',' })

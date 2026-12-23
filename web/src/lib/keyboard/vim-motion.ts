@@ -42,7 +42,14 @@ export function pressIntoArea(key: VimMotionKey): boolean {
 
 /** Put focus in the composer so the next keys are words. */
 export function focusComposer(): void {
-  focusChatComposer()
+  // A canvas covering the chat leaves it inert; its strip's way back is inert otherwise.
+  const wayBack = document.querySelector<HTMLButtonElement>('[data-cover-chat] button')
+  if (!wayBack || wayBack.closest('[inert]')) {
+    focusChatComposer()
+    return
+  }
+  wayBack.click()
+  requestAnimationFrame(focusChatComposer)
 }
 
 /** Move focus out of the composer to another visible area, leaving its draft in place. */

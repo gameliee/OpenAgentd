@@ -1,7 +1,7 @@
 /**
  * The Vim mode key gate: one key table, the bare-key matrix over every
  * area, the pending-prefix machine, motion keys pressed into each area,
- * the quiet write strip, and the guards that keep fields, IME, modifier
+ * the quiet write hint, and the guards that keep fields, IME, modifier
  * chords, widget handlers and dialogs as they were.
  */
 import '@testing-library/jest-dom'
@@ -176,47 +176,48 @@ afterEach(() => {
 
 describe('Vim mode — the one key table', () => {
   it('has every mode key once, with its label, group, keys and handler', () => {
-    const expected: Record<string, { label: string; group: string; keys: string[]; opensLevel?: true }> = {
-      'prefix-g': { label: 'Go to…', group: 'Moving', keys: ['g'], opensLevel: true },
+    const expected: Record<string, { label: string; group: string; keys: string[]; opensLevel?: true; menuName?: string; command?: true; canvasTab?: true }> = {
+      'prefix-g': { label: 'Go to…', group: 'Moving', keys: ['g'], opensLevel: true, menuName: 'go to' },
       'move-first': { label: 'Go to the first item', group: 'Moving', keys: ['g', 'g'] },
       'move-last': { label: 'Go to the last item', group: 'Moving', keys: ['G'] },
-      'tab-next': { label: 'Go to the next canvas tab', group: 'Moving', keys: ['g', 't'] },
-      'tab-prev': { label: 'Go to the previous canvas tab', group: 'Moving', keys: ['g', 'T'] },
-      'tab-1': { label: 'Open canvas tab 1', group: 'Moving', keys: ['g', '1'] },
-      'tab-2': { label: 'Open canvas tab 2', group: 'Moving', keys: ['g', '2'] },
-      'tab-3': { label: 'Open canvas tab 3', group: 'Moving', keys: ['g', '3'] },
-      'tab-4': { label: 'Open canvas tab 4', group: 'Moving', keys: ['g', '4'] },
-      'tab-5': { label: 'Open canvas tab 5', group: 'Moving', keys: ['g', '5'] },
-      'tab-6': { label: 'Open canvas tab 6', group: 'Moving', keys: ['g', '6'] },
-      'tab-7': { label: 'Open canvas tab 7', group: 'Moving', keys: ['g', '7'] },
-      'tab-8': { label: 'Open canvas tab 8', group: 'Moving', keys: ['g', '8'] },
-      'tab-9': { label: 'Open the last canvas tab', group: 'Moving', keys: ['g', '9'] },
+      'tab-next': { label: 'Go to the next canvas tab', group: 'Moving', keys: ['g', 't'], canvasTab: true },
+      'tab-prev': { label: 'Go to the previous canvas tab', group: 'Moving', keys: ['g', 'T'], canvasTab: true },
+      'tab-1': { label: 'Open canvas tab 1', group: 'Moving', keys: ['g', '1'], canvasTab: true },
+      'tab-2': { label: 'Open canvas tab 2', group: 'Moving', keys: ['g', '2'], canvasTab: true },
+      'tab-3': { label: 'Open canvas tab 3', group: 'Moving', keys: ['g', '3'], canvasTab: true },
+      'tab-4': { label: 'Open canvas tab 4', group: 'Moving', keys: ['g', '4'], canvasTab: true },
+      'tab-5': { label: 'Open canvas tab 5', group: 'Moving', keys: ['g', '5'], canvasTab: true },
+      'tab-6': { label: 'Open canvas tab 6', group: 'Moving', keys: ['g', '6'], canvasTab: true },
+      'tab-7': { label: 'Open canvas tab 7', group: 'Moving', keys: ['g', '7'], canvasTab: true },
+      'tab-8': { label: 'Open canvas tab 8', group: 'Moving', keys: ['g', '8'], canvasTab: true },
+      'tab-9': { label: 'Open the last canvas tab', group: 'Moving', keys: ['g', '9'], canvasTab: true },
       'move-left': { label: 'Move left', group: 'Moving', keys: ['h'] },
       'move-down': { label: 'Move down', group: 'Moving', keys: ['j'] },
       'move-up': { label: 'Move up', group: 'Moving', keys: ['k'] },
       'move-right': { label: 'Move right', group: 'Moving', keys: ['l'] },
       'session-prev': { label: 'Go to the previous session', group: 'Moving', keys: ['H'] },
       'session-next': { label: 'Go to the next session', group: 'Moving', keys: ['L'] },
-      'prefix-w': { label: 'Move to another area…', group: 'Moving', keys: ['w'], opensLevel: true },
+      'prefix-w': { label: 'Move to another area…', group: 'Moving', keys: ['w'], opensLevel: true, menuName: 'areas' },
       'area-previous': { label: 'Move to the previous area', group: 'Moving', keys: ['w', 'h'] },
       'area-next': { label: 'Move to the next area', group: 'Moving', keys: ['w', 'l'] },
       'area-cycle': { label: 'Cycle to the next area', group: 'Moving', keys: ['w', 'w'] },
       'leader': { label: 'Leader key', group: 'Moving', keys: [' '] },
-      'find': { label: 'Find in the area in front', group: 'Reading', keys: ['/'] },
+      'find': { label: 'Find in the area in front', group: 'Reading', keys: ['/'], command: true },
       'find-next': { label: 'Next match', group: 'Reading', keys: ['n'] },
       'find-previous': { label: 'Previous match', group: 'Reading', keys: ['N'] },
-      'reload-preview': { label: 'Reload the preview page', group: 'Reading', keys: ['r'] },
-      'reload-window': { label: 'Reload the window', group: 'Reading', keys: ['R'] },
-      'command-palette': { label: 'Command palette', group: 'App', keys: [':'] },
-      'shortcuts': { label: 'Keyboard shortcuts', group: 'App', keys: ['?'] },
+      'reload-preview': { label: 'Reload the preview page', group: 'Reading', keys: ['r'], command: true },
+      'reload-window': { label: 'Reload the window', group: 'Reading', keys: ['R'], command: true },
+      'command-palette': { label: 'Command palette', group: 'App', keys: [':'], command: true },
+      'shortcuts': { label: 'Keyboard shortcuts', group: 'App', keys: ['?'], command: true },
       'write': { label: 'Write a message', group: 'Writing', keys: ['i'] },
       'write-from-anywhere': { label: 'Write a message from anywhere', group: 'Writing', keys: ['g', 'i'] },
     }
     expect(VIM_KEY_TABLE.map((entry) => entry.id).sort()).toEqual(Object.keys(expected).sort())
     for (const entry of VIM_KEY_TABLE) {
       const want = expected[entry.id]
-      expect(Object.keys(entry).sort()).toEqual(['group', 'handler', 'id', 'keys', 'label', ...(want.opensLevel ? ['opensLevel'] : [])].sort())
-      expect([entry.id, entry.label, entry.group, entry.keys, entry.opensLevel]).toEqual([entry.id, want.label, want.group, want.keys, want.opensLevel])
+      expect(Object.keys(entry).sort()).toEqual(['handler', 'id', ...Object.keys(want)].sort())
+      const { id, handler: _handler, ...facts } = entry
+      expect([id, { ...facts, keys: [...facts.keys] }]).toEqual([entry.id, want])
       expect(typeof entry.handler).toBe('function')
     }
   })
@@ -771,7 +772,7 @@ describe('Vim mode — preview frames and the terminal', () => {
   })
 })
 
-describe('Vim mode — the quiet write strip', () => {
+describe('Vim mode — the quiet write hint', () => {
   it('shows i for an unbound bare key and goes on the next key or press', () => {
     const transcript = document.createElement('div')
     transcript.setAttribute('data-focus-region', 'transcript')
@@ -794,7 +795,7 @@ describe('Vim mode — the quiet write strip', () => {
     expect(vimWriteHintElement()).toBeNull()
   })
 
-  it('ends a pending prefix and hides the strip when focus enters a field', () => {
+  it('ends a pending prefix and hides the hint when focus enters a field', () => {
     const transcript = document.createElement('div')
     transcript.setAttribute('data-focus-region', 'transcript')
     document.body.appendChild(transcript)
