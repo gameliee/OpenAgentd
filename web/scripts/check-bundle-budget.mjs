@@ -332,8 +332,10 @@ export const LAZY_SURFACES = ['SettingsModal', 'TelemetryOverlay', 'settings.plu
 // below.
 // Bringing the Vim slice onto main puts its startup code (the paragraphs on
 // Vim mode above) on top of main's: 2016960 bytes raw, 690568 gzip and a
-// 1018280 largest chunk on Bun 1.4.5, so the gzip limit rose by 0.65 kB.
-export const LIMITS = { eagerBytes: 2_039_140, eagerGzipBytes: 690_650, largestChunkBytes: 1_031_800 }
+// 1018280 largest chunk on Bun 1.4.5. With Vim mode's load-time typing fix
+// (its availability check is startup code) it measures 690732 gzip, so the
+// gzip limit rose by 0.8 kB.
+export const LIMITS = { eagerBytes: 2_039_140, eagerGzipBytes: 690_800, largestChunkBytes: 1_031_800 }
 
 /** Each lazy surface must have a chunk of its own, outside the startup path. */
 export function lazySurfaceFailures(directory, names = LAZY_SURFACES) {
