@@ -72,6 +72,8 @@ export default async function vimMode({ page, expect, step, open, phone, sandbox
   const openKeyboardSettings = async () => {
     await open("/")
     if (phone) {
+      // A phone lists Keyboard shortcuts only once a hardware key was pressed.
+      await page.keyboard.press("Tab")
       await page.getByRole("button", { name: "Settings", exact: true }).first().click()
       await page.getByRole("button", { name: /^Keyboard shortcuts/ }).first().click()
     } else {
@@ -554,7 +556,7 @@ export default async function vimMode({ page, expect, step, open, phone, sandbox
     await page.keyboard.press(":")
     const palette = page.getByRole("dialog", { name: "Command palette" })
     await expect(palette).toBeVisible()
-    await expect(palette.getByRole("textbox")).toBeFocused()
+    await expect(palette.getByRole("combobox")).toBeFocused()
     await page.keyboard.press("Escape")
     await expect(palette).toHaveCount(0)
     await transcript.getByText(`Final turn ${run}`).click()
@@ -1026,9 +1028,9 @@ export default async function vimMode({ page, expect, step, open, phone, sandbox
     await input.click()
     await page.keyboard.press("ControlOrMeta+k")
     const palette = page.getByRole("dialog", { name: "Command palette" })
-    await expect(palette.getByRole("textbox")).toBeFocused()
+    await expect(palette.getByRole("combobox")).toBeFocused()
     await page.keyboard.type("Open Terminal")
-    await palette.getByRole("button", { name: /^Open Terminal/ }).click()
+    await palette.getByRole("option", { name: /^Open Terminal/ }).click()
     await expect(palette).toHaveCount(0)
     const panel = page.getByRole("complementary", { name: "Canvas" })
     const terminalInput = panel.getByRole("textbox", { name: "Terminal input" })

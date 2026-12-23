@@ -115,6 +115,7 @@ export default async function tableFiles({ page, expect, step, phone, newSession
     await expect(count).toHaveText("2 of 10000+")
     await expect(box).toHaveValue("team-3")
     await expect(table).toBeVisible()
+    if (process.env.STAGE_SHOTS) await page.screenshot({ path: `${process.env.STAGE_SHOTS}/table-find-n-desktop.png` })
     await page.keyboard.press("Escape")
     await expect(find).toHaveCount(0)
     await expect(scroller).toBeFocused()
