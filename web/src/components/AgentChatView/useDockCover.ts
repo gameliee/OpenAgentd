@@ -6,11 +6,12 @@
  * slides in, focus handed back when it stops covering the chat, and the way
  * back to the chat from a covering canvas.
  */
-import { useCallback, useRef, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { onPanelSlideBeside, settledWidthBesidePanels } from '@/components/ResizableAside'
 import { useElementWidthSelect } from '@/hooks/use-element-width'
 import { useReturnFocusFromDock } from '@/hooks/use-dock-focus'
 import { useViewportWidth } from '@/hooks/use-viewport-width'
+import { BACK_TO_CHAT_TO_WRITE } from '@/lib/focus/chat-input'
 import { dockOverlaysChat } from '@/lib/workbench-layout'
 import { useLayoutStore } from '@/stores/useLayoutStore'
 
@@ -102,6 +103,15 @@ export function useDockCover({ workspace, workspacePanel, isMobile, returnFocusT
         break
     }
   }, [placement, closeDock])
+  useEffect(() => {
+    if (!chatCoveredByDock) return
+    const uncover = (event: Event) => {
+      event.preventDefault()
+      backToChat()
+    }
+    window.addEventListener(BACK_TO_CHAT_TO_WRITE, uncover)
+    return () => window.removeEventListener(BACK_TO_CHAT_TO_WRITE, uncover)
+  }, [chatCoveredByDock, backToChat])
   // The dock claims focus while it covers the chat; give it back when it
   // closes or uncovers the chat so it is never left on <body>.
   useReturnFocusFromDock({

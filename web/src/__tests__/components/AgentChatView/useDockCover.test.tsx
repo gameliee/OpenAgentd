@@ -15,6 +15,7 @@ mock.module('@/hooks/use-element-width', () => ({
 const { useDockCover } = await import('@/components/AgentChatView/useDockCover')
 const { dockPlacement } = await import('@/components/AgentChatView/useDockCover')
 const { useLayoutStore } = await import('@/stores/useLayoutStore')
+const { focusComposer } = await import('@/lib/keyboard/vim-motion')
 
 afterEach(() => {
   centerWidth = 1200
@@ -63,5 +64,24 @@ describe('useDockCover', () => {
     act(() => result.current.backToChat())
     expect(closeDock).toHaveBeenCalledTimes(1)
     expect(useLayoutStore.getState().dockMaximized).toBe(false)
+  })
+
+  // Intent: Vim's "Write a message from anywhere" (i, g i) also from a file
+  // covering a narrow window, where the chat under it is inert.
+  it('goes back to the chat before a Vim write key asks the composer for focus', async () => {
+    centerWidth = 600
+    const closeDock = mock(() => {})
+    cover(closeDock)
+    const asked = mock(() => {})
+    window.addEventListener('focus-chat-input', asked)
+
+    act(() => focusComposer())
+    expect(closeDock).toHaveBeenCalledTimes(1)
+    // Not before React has committed the uncovered chat.
+    expect(asked).not.toHaveBeenCalled()
+    await act(() => new Promise((resolve) => requestAnimationFrame(() => resolve(undefined))))
+    expect(asked).toHaveBeenCalledTimes(1)
+
+    window.removeEventListener('focus-chat-input', asked)
   })
 })

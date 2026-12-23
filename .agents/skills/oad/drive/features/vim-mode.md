@@ -33,10 +33,12 @@ ignored there.
   own handler runs first. Text fields, the terminal and the preview page's own
   inputs keep every key.
 - **Writing with i and g i:** i moves focus into the composer and dismisses
-  the hint; g i does the same from the g level. Both restore a maximized
-  canvas, as the Focus the message input chord does, and focus moves into the
-  composer after the restored chat is no longer inert. A real field then types
-  as usual.
+  the hint; g i does the same from the g level. While the canvas covers the
+  chat, both go back to it first, as the header's way back does: a maximized
+  canvas is restored beside the chat, and one covering a narrow window is
+  hidden with its tabs kept. Focus moves into the composer once the chat is no
+  longer inert. A real field then types as usual. The Focus the message input
+  chord only restores a maximized canvas.
 - **Finding with /, n and N:** / opens the find bar of the area in front: the
   transcript's find bar, the viewer find for a file or diff in the dock, or
   the terminal's find bar when focus is in the terminal's dock area outside
