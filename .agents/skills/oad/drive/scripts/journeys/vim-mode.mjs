@@ -1061,6 +1061,24 @@ export default async function vimMode({ page, expect, step, open, phone, sandbox
     await expect(tabButton(tabCount - 1)).toBeFocused()
   })
 
+  await step("on an empty new chat with nothing focused, Ctrl+h, j, k, l move from the message box", async () => {
+    await newSessionInDemo()
+    await expect(input).toBeVisible()
+    const area = () => page.evaluate(() => document.activeElement?.closest("[data-focus-region]")?.getAttribute("data-focus-region") ?? "")
+    const fromNothing = async (key) => {
+      await page.evaluate(() => document.activeElement instanceof HTMLElement && document.activeElement.blur())
+      await page.keyboard.press(key)
+    }
+    await fromNothing("Control+h")
+    await expect.poll(area).toBe("sidebar")
+    await page.keyboard.press("Control+l")
+    await expect.poll(area).toBe("composer")
+    await fromNothing("Control+j")
+    await expect.poll(area).toBe("composer")
+    await expect(input).not.toBeFocused()
+    await shot("new-chat-window-down")
+  })
+
   await step("the terminal keeps its keys for the shell, and Ctrl+h, j, k, l and F6 leave it", async () => {
     await open(`/${viewerId}`)
     await expect(input).toBeVisible()
