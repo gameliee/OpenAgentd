@@ -36,13 +36,18 @@ const EDGE_SLACK = 2
  * The area beside the one in front, like ``:wincmd``: the nearest one wholly
  * in that direction that shares some of its height (or width), the larger
  * share winning a tie. Nothing wraps.
+ *
+ * An empty new chat draws no transcript, so with focus in no area the message
+ * box is the chat: moves start from it, and down steps into it.
  */
 export function moveWindow(direction: WindowDirection): void {
-  const from = activeArea()?.region
+  const regions = visibleRegions()
+  const front = activeArea()?.region
+  const from = front ?? regions.find((region) => nameOf(region) === 'composer')
   if (!from) return
   const a = from.getBoundingClientRect()
   const sideways = direction === 'left' || direction === 'right'
-  const found = visibleRegions()
+  const found = regions
     .filter((region) => region !== from)
     .map((region) => {
       const b = region.getBoundingClientRect()
@@ -54,9 +59,10 @@ export function moveWindow(direction: WindowDirection): void {
     })
     .filter(({ gap, shared }) => gap >= -EDGE_SLACK && shared > 0)
     .sort((x, y) => x.gap - y.gap || y.shared - x.shared)[0]
-  if (!found) return
+  const to = found?.region ?? (!front && direction === 'down' ? from : undefined)
+  if (!to) return
   markKeyboardNavigation()
-  enterRegionForCommands(found.region)
+  enterRegionForCommands(to)
 }
 
 /**

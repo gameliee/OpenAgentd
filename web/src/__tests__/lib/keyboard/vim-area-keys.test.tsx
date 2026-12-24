@@ -464,6 +464,29 @@ describe('Vim mode — Ctrl+h, j, k, l window moves', () => {
     }
   })
 
+  // An empty new chat draws no transcript; its message box is the chat.
+  it('moves from the chat on an empty new chat with nothing focused', () => {
+    const areas = renderWindows()
+    areas.transcript.removeAttribute('data-focus-region')
+    const seen = ['h', 'j', 'k', 'l'].map((key) => {
+      ;(document.activeElement as HTMLElement | null)?.blur()
+      actPress(document.body, key, { ctrlKey: true })
+      return region()
+    })
+    expect(seen).toEqual(['sidebar', 'composer', undefined, 'dock'])
+    expect(document.activeElement).not.toBe(areas.composerField)
+  })
+
+  // The sidebar marks an unsaved draft's row current, and that row is no control.
+  it('passes over a current row that cannot take focus', () => {
+    const areas = renderWindows()
+    areas.sidebar.removeAttribute('aria-current')
+    areas.sidebar.parentElement!.insertAdjacentHTML('beforeend', '<div aria-current="page">New session</div>')
+    areas.transcript.focus()
+    move('h')
+    expect(id()).toBe('row-1')
+  })
+
   it('leaves the chord to a text field', () => {
     const areas = renderWindows()
     areas.composerField.focus()
