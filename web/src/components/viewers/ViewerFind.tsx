@@ -12,6 +12,7 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 
 import { cn } from '@/lib/utils'
 import { FindBar } from '@/components/ui/find-bar'
+import { bareKeyGate } from '@/lib/keyboard/dispatcher'
 import { findRanges } from '@/components/TranscriptFind'
 
 const MAX_MATCHES = 10_000
@@ -66,14 +67,16 @@ function makeHighlight(ranges: Range[]): unknown {
   return new Ctor(...ranges)
 }
 
-export function ViewerFind({ texts, root, onReveal, onClose, label, className }: {
+export function ViewerFind({ texts, root, onReveal, onClose, returnFocus, label, className }: {
   /** Each row's searchable text, by row index (``data-index``). */
   texts: readonly string[]
   /** The element holding the drawn rows. */
   root: () => HTMLElement | null
-  /** Bring row ``row`` into view. */
-  onReveal: (row: number) => void
+  /** Bring row ``row`` into view; the match is its ``nth`` occurrence of ``query``. */
+  onReveal: (row: number, nth: number, query: string) => void
   onClose: () => void
+  /** Focus the viewer: after closing, and on Enter in Vim mode, where n and N step. */
+  returnFocus: () => void
   /** "Find in file", "Find in diff". */
   label: string
   className?: string
@@ -95,8 +98,8 @@ export function ViewerFind({ texts, root, onReveal, onClose, label, className }:
   const revealRef = useRef(onReveal)
   revealRef.current = onReveal
   useEffect(() => {
-    if (match) revealRef.current(match.row)
-  }, [match])
+    if (match) revealRef.current(match.row, match.nth, query)
+  }, [match, query])
 
   // Paint the matches on the drawn rows, again whenever rows are drawn.
   useEffect(() => {
@@ -149,7 +152,15 @@ export function ViewerFind({ texts, root, onReveal, onClose, label, className }:
       status={status}
       onPrevious={() => step(-1)}
       onNext={() => step(1)}
-      onClose={onClose}
+      onConfirm={() => {
+        if (!bareKeyGate || count === 0) return false
+        returnFocus()
+        return true
+      }}
+      onClose={() => {
+        onClose()
+        returnFocus()
+      }}
       stepDisabled={count === 0}
       inputRef={inputRef}
       // ⌘F again selects the query, as in an editor.

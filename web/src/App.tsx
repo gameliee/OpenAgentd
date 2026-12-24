@@ -6,6 +6,7 @@ import { BackendSwitchBack, BackendSwitchMessage, BackendSwitchScreen } from '@/
 import { PreviewKeepAlive } from '@/components/Preview/PreviewKeepAlive'
 import { ServersScreen } from '@/components/phone/LazyServersScreen'
 import { PhoneShellSkeleton } from '@/components/phone/PhoneShellSkeleton'
+import { QuietErrorBoundary } from '@/components/ViewErrorBoundary'
 import { Button } from '@/components/ui/button'
 import { Splash } from '@/components/ui/splash'
 import { useConnectLink } from '@/hooks/useConnectLink'
@@ -17,7 +18,7 @@ import { holdAppStart } from '@/lib/app-start'
 import { getAppBackendStatus, getBundledBackendLogPath } from '@/lib/app-backend'
 import { WEB_BUILD_VERSION } from '@/lib/app-version'
 import { isDesktopShell } from '@/lib/desktop-shell'
-import { useBackHandler } from '@/lib/back-button'
+import { useBackHandler } from '@/lib/back/back-button'
 import { clearBackendSwitchHandoff, endLandedBackendSwitch, pendingBackendSwitch, type BackendSwitchTarget } from '@/stores/useBackendSwitchStore'
 import { openServersScreen } from '@/stores/useServersScreenStore'
 import { useAppBackendBootstrap } from './hooks/use-app-backend-bootstrap'
@@ -196,7 +197,9 @@ function App() {
       <BackendSwitchScreen />
       {isMobileApp() && (
         <Suspense fallback={null}>
-          <PhoneCloudSync />
+          <QuietErrorBoundary>
+            <PhoneCloudSync />
+          </QuietErrorBoundary>
         </Suspense>
       )}
     </>

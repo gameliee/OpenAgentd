@@ -13,7 +13,7 @@
  * first message hands off to the docked composer with a short glide from
  * where it sat (skipped under reduced motion).
  */
-import { forwardRef, memo, useCallback, useEffect, useImperativeHandle, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
+import { forwardRef, memo, useCallback, useEffect, useImperativeHandle, useLayoutEffect, useRef, useState, type ReactElement, type ReactNode } from 'react'
 
 import {
   InputComposer,
@@ -49,7 +49,8 @@ export interface ComposerHandoff {
 }
 
 export interface ComposerProps {
-  onSubmit: (message: string, files?: File[], mentions?: string[], delivery?: SendDelivery) => void
+  /** See ``InputComposerProps.onSubmit``: ``true`` answers a blocked send that was handled. */
+  onSubmit: (message: string, files?: File[], mentions?: string[], delivery?: SendDelivery) => void | boolean | Promise<void | boolean>
   onStop?: () => void
   onSlashCommand?: (id: string) => void
   onSnippetCommand?: (id: string) => Promise<string | null> | string | null
@@ -88,8 +89,9 @@ export interface ComposerProps {
   /**
    * What the agent needs (a question, a plan, a stopped run) in the box's
    * place (``NeedFrame``). The box stays mounted, hidden, so the draft waits.
+   * Its ``key`` tells one need from the next.
    */
-  need?: ReactNode
+  need?: ReactElement | null
   placement?: 'docked' | 'inline'
   /** A new chat with nothing sent yet: a phone, whose new chat is docked, opens the box taller. */
   fresh?: boolean
@@ -125,6 +127,7 @@ export const Composer = memo(forwardRef<InputComposerHandle, ComposerProps>(func
     setFiles: (files) => innerRef.current?.setFiles(files),
     addFiles: (files) => innerRef.current?.addFiles(files),
     restoreLastSubmission: () => innerRef.current?.restoreLastSubmission(),
+    isEmpty: () => innerRef.current?.isEmpty() ?? false,
   }), [])
 
   const onSubmitRef = useRef(inputProps.onSubmit)
@@ -256,8 +259,35 @@ export const Composer = memo(forwardRef<InputComposerHandle, ComposerProps>(func
   const swapping = useToggleTween(Boolean(need), STAGE_SWAP_MS)
   const leavingNeed = !need && swapping ? lastNeed.current : null
   const boxLeaving = Boolean(need) && swapping
+  // The keyboard goes with the place: a need takes the focus the box had (on
+  // the frame, never a button, so a key being typed answers nothing), the
+  // next need takes it from the last, and the box gets it back at the end.
+  // Not on a phone, where focusing the box would raise the keyboard.
+  const stageRef = useRef<HTMLDivElement>(null)
+  const needFocused = useRef(false)
+  // By key: the element is new on every render, and focus moves only when
+  // the need itself changes.
+  const needKey = need ? need.key ?? '' : null
+  useLayoutEffect(() => {
+    const active = document.activeElement
+    // An answered need, or a button it disabled, leaves the focus on the page.
+    const lost = needFocused.current && (active === null || active === document.body)
+    const inside = active !== null && stageRef.current?.contains(active)
+    const frame = stageRef.current?.querySelector<HTMLElement>('[data-stage-swap="in"] [data-composer-need]')
+    if (needKey !== null) {
+      if (lost || (inside && active.closest('[data-composer-box]'))) frame?.focus({ preventScroll: true })
+      return
+    }
+    const wasFocused = needFocused.current
+    needFocused.current = false
+    if (wasFocused && (lost || inside) && !isMobile) innerRef.current?.focus({ expand: false })
+  }, [needKey, isMobile])
   const composer = (
-    <>
+    <div
+      ref={stageRef}
+      className="contents"
+      onFocus={(e) => { needFocused.current = e.target.closest('[data-composer-box]') === null }}
+    >
       {need
         ? <div data-stage-swap="in" className="contents">{need}</div>
         : leavingNeed
@@ -272,12 +302,12 @@ export const Composer = memo(forwardRef<InputComposerHandle, ComposerProps>(func
       >
         {input}
       </div>
-    </>
+    </div>
   )
 
   if (placement === 'inline' && !isMobile) {
     return (
-      <div ref={rootRef} data-testid="inline-inputbar-container" data-focus-region="composer" className="relative mx-auto w-full max-w-160">
+      <div ref={rootRef} data-testid="inline-inputbar-container" data-focus-region="composer" data-focus-ring="inset" data-composer-surface="" className="relative mx-auto w-full max-w-160">
         {aboveComposer}
         {composer}
       </div>
@@ -291,10 +321,12 @@ export const Composer = memo(forwardRef<InputComposerHandle, ComposerProps>(func
     <div
       ref={dockedRef}
       data-testid="docked-composer"
+      data-composer-dock=""
       data-focus-region="composer"
-      className={isMobile ? 'relative shrink-0 bg-(--bg-page) px-2 pb-safe pt-1.5' : 'relative shrink-0 bg-(--bg-page) px-3 pb-3 pt-1 sm:px-4'}
+      data-focus-ring="inset"
+      className={isMobile ? 'relative shrink-0 bg-(--bg-page) px-2 pb-safe pt-1.5' : 'relative shrink-0 rounded-b-(--radius-panel) bg-(--bg-page) px-3 pb-3 pt-1 sm:px-4'}
     >
-      <div ref={rootRef} className="relative mx-auto w-full max-w-3xl">
+      <div ref={rootRef} data-composer-surface="" className="relative mx-auto w-full max-w-3xl">
         {tray}
         {composer}
       </div>

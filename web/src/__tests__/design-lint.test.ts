@@ -47,7 +47,6 @@ const RULES: Rule[] = [
       'components/PdfDocumentViewer.tsx': 1,
       'components/FileViewerPanel.tsx': 1,
       'components/Preview/PreviewTabView.tsx': 2,
-      'components/WorkspacePanel/HtmlFileFrame.tsx': 1,
       // QR code: scanners need a white quiet zone in both themes.
       'components/ConnectQrCode.tsx': 1,
     },
@@ -494,7 +493,6 @@ const RULES: Rule[] = [
       'tray/shortcuts.ts': 1,
       // The second line of a JSX comment (the comment filter sees only the first).
       'components/AgentChatView/AgentChatHeader.tsx': 1,
-      'components/SettingsModal.tsx': 1,
     },
   },
   {

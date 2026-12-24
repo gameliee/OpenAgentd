@@ -34,9 +34,7 @@ import { isChatWorkspacePath, useChatWorkspace, useCheckoutLabel, useWorkspaceHa
 import { useAgentStore } from '@/stores/useAgentStore'
 import { useUIStore } from '@/stores/useUIStore'
 import { isOverlayOpen, paletteKeyOf, palettePageOf, quickOpenQueryOf } from '@/stores/overlay-state'
-import { useMarkSessionRead } from '@/stores/useUnreadStore'
-import { useReportSessionSeen } from '@/hooks/use-report-session-seen'
-import { useReportShownSession } from '@/lib/island-setting'
+import { useReportShownChat } from './useReportShownChat'
 import { useStartInComposer, useStrandedFocusGuard } from '@/hooks/use-dock-focus'
 import { previewsAvailable } from '@/api/preview'
 import { useChatPreview } from './useChatPreview'
@@ -62,7 +60,7 @@ import { stagePanelClass } from '../stage/StageLayout'
 import { workspaceLabel } from '@/utils/workspace'
 import type { ContentBlock } from '@/api/types'
 import { ConnectionBanner } from '@/components/ConnectionBanner'
-import { TranscriptFind } from '@/components/TranscriptFind'
+import { TranscriptFind, focusTranscriptInVimMode } from '@/components/TranscriptFind'
 import { AgentChatHeader, ChatHeaderLead } from './AgentChatHeader'
 import { CanvasCoverLead } from './CanvasCoverLead'
 import { PluginStatusChips } from '../plugins/PluginStatusChips'
@@ -77,6 +75,7 @@ import { ProviderSetupNotice } from './ProviderSetupNotice'
 import { useKeyProblem } from './useKeyProblem'
 import { MissingFolderBanner, useFolderMissing } from './MissingFolderBanner'
 import { takeQuietOpen } from '@/lib/quiet-open'
+import { useVimFindTarget } from '@/lib/keyboard/vim-find-target'
 import { retryLatestPrompt } from './retryPrompt'
 import { useDragDrop } from './useDragDrop'
 import { useOverlayState } from './useOverlayState'
@@ -242,7 +241,7 @@ export function AgentChatView({ sessionId, workspace = null, sessionLoading = fa
     handleOpenSideQuestions,
     handleOpenResult,
     handleOpenTerminal,
-    edgeSwipeHandlers,
+    edgeSwipeHandlers, canvasBackHandlers,
   } = useOverlayState({
     isMobile,
     phoneStack,
@@ -252,8 +251,7 @@ export function AgentChatView({ sessionId, workspace = null, sessionLoading = fa
     togglePalette,
     toggleQuickOpen,
   })
-  // F6 / ⇧F6 walk the window's areas (sidebar, transcript, composer, the
-  // Review panel's groups, status bar). Phones have no keyboard areas.
+  // F6 / ⇧F6 walk the window's areas; phones have no keyboard areas.
   useFocusRegions(!isMobile)
 
   const { handleOpenSession, handleOpenLead } = useSessionLinks(parentSessionId)
@@ -353,9 +351,10 @@ export function AgentChatView({ sessionId, workspace = null, sessionLoading = fa
   // switch closes it.
   const [findOpen, setFindOpen] = useState(false)
   const handleFindInSession = useCallback(() => setFindOpen(true), [])
+  useVimFindTarget('transcript', 'transcript', handleFindInSession, Boolean(sessionIdState) && !isMobile)
   const closeFind = useCallback(() => {
     setFindOpen(false)
-    returnFocusToComposer()
+    if (!focusTranscriptInVimMode()) returnFocusToComposer()
   }, [returnFocusToComposer])
   useEffect(() => {
     setFindOpen(false)
@@ -364,6 +363,7 @@ export function AgentChatView({ sessionId, workspace = null, sessionLoading = fa
   const {
     handleOpenNewPreview,
     handleSendPreviewComments,
+    handleSendPreviewText,
     handleDesignFeedbackRemoved,
   } = useChatPreview({ workspace, isMobile, inputRef, setWorkspacePanel, handleOpenPreview })
 
@@ -395,9 +395,7 @@ export function AgentChatView({ sessionId, workspace = null, sessionLoading = fa
   })
 
   useReturnQueuedAfterFailure({ sessionId: sessionIdState, composerRef: inputRef })
-  useMarkSessionRead(sessionIdState)
-  useReportSessionSeen(sessionIdState)
-  useReportShownSession(sessionIdState)
+  useReportShownChat(sessionIdState, !dashboard && !phoneStack?.atSessions && sessionIdState === sessionId)
   useNextNeedsYouShortcut()
 
   const {
@@ -493,7 +491,7 @@ export function AgentChatView({ sessionId, workspace = null, sessionLoading = fa
       isAgentWorking={isAgentWorking}
       isPhone={isPhone}
       serverDown={serverDown}
-      needsModelSetup={needsModelSetup}
+      modelReady={modelReady}
       capabilities={leadCapabilities}
       slashCommands={slashCommands}
       snippetCommands={snippetCommands}
@@ -596,7 +594,7 @@ export function AgentChatView({ sessionId, workspace = null, sessionLoading = fa
         dragHandlers={dragHandlers}
         // Beside the chat on desktop. A narrow window's drawer is
         // position:fixed and takes no room; a phone's is the Sessions screen.
-        sidebar={<Sidebar
+        sidebar={<ViewErrorBoundary resetKey={sessionIdState}><Sidebar
             currentSessionId={dashboard ? undefined : sessionIdState || undefined}
             workspace={workspace}
             draftWorkspace={sessionId ? null : workspace}
@@ -614,11 +612,9 @@ export function AgentChatView({ sessionId, workspace = null, sessionLoading = fa
             onOpenServers={phoneStack?.onBackToServers}
             dragHandlers={dragHandlers}
             dashboard={dashboard}
-            onMobileClose={() => {
-              setMobileSidebarOpen(false)
-              setSidebarDrawerOpen(false)
-            }}
-        />}
+            onMobileClose={() => { setMobileSidebarOpen(false); setSidebarDrawerOpen(false) }}
+          />
+        </ViewErrorBoundary>}
       >
         {/* A crash in the chat or the canvas shows in their place. */}
         <ViewErrorBoundary resetKey={sessionIdState}>
@@ -740,6 +736,7 @@ export function AgentChatView({ sessionId, workspace = null, sessionLoading = fa
               launcherFocusKey={dockLauncherFocusKey}
               onRequestHandled={onDockRequestHandled}
               onSendPreviewComments={handleSendPreviewComments}
+              onSendPreviewText={handleSendPreviewText}
               // Reply in chat from a plan beside the Dashboard opens its session first.
               onSendPlanComments={dashboard && sessionIdState ? (handoff) => { void navigate({ to: '/$sessionId', params: { sessionId: sessionIdState } }).then(() => handleSendPlanComments(handoff)) } : handleSendPlanComments}
               onPostPlanComments={handlePostPlanComments}
@@ -750,7 +747,9 @@ export function AgentChatView({ sessionId, workspace = null, sessionLoading = fa
               onAddComment={handleAddFileComment}
               onRequestClose={() => setWorkspacePanel(null)}
               chatTitle={chatTitle}
+              overDashboard={dashboard}
               dragHandlers={dragHandlers}
+              phoneBackHandlers={canvasBackHandlers}
               // Covering the chat, the canvas owns the panel and its strip is
               // the one header: the chat header's lead (traffic lights' room,
               // sidebar buttons) moves onto it, then "‹ chat title" with the

@@ -47,6 +47,8 @@ export function detectedProviders(providers: readonly ProviderInfo[] | undefined
   const out: DetectedProvider[] = []
   for (const provider of providers) {
     if (!provider.is_configured || provider.is_disconnected) continue
+    // The hosted model has its own offer, with the notice (HostedModelOption).
+    if (provider.kind === 'account') continue
     if (provider.kind === 'local') {
       out.push({ provider, source: 'local' })
     } else if ((provider.stored_credentials?.length ?? 0) > 0) {

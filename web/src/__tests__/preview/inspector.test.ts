@@ -96,6 +96,26 @@ describe('preview inspector', () => {
     expect(received.some((m) => m.type === 'leaving')).toBe(true)
   })
 
+  it('says when the page is read downward and when it goes back up, once per change', async () => {
+    const box = frame.document.querySelector('main') as HTMLElement
+    const scrollTo = async (top: number) => {
+      Object.defineProperty(box, 'scrollTop', { value: top, configurable: true })
+      box.dispatchEvent(new frame.Event('scroll'))
+      await settle()
+    }
+    const dirs = () => received.filter((m) => m.type === 'scroll').map((m) => m.dir)
+    await scrollTo(10)
+    expect(dirs()).toEqual([])
+    await scrollTo(200)
+    await scrollTo(400)
+    expect(dirs()).toEqual(['down'])
+    // A small move back is not a change of direction; a deliberate one is.
+    await scrollTo(390)
+    expect(dirs()).toEqual(['down'])
+    await scrollTo(300)
+    expect(dirs()).toEqual(['down', 'up'])
+  })
+
   it('stops the page from rubber-banding past its edges, at zero specificity', () => {
     const css = Array.from(frame.document.documentElement.querySelectorAll('style')).map((s) => s.textContent).join('')
     expect(css).toContain(':where(html,body){overscroll-behavior:none}')
@@ -111,6 +131,25 @@ describe('preview inspector', () => {
     // A pin that is not on the page (or a number never sent) is left alone.
     sendFromParent({ type: 'show-pin', n: 9 })
     expect(scrolled).toBe(1)
+  })
+
+  it('scrolls the page the dock asks it to, by its own text lines and both ways', () => {
+    const lines: number[] = []
+    frame.scrollBy = ((_x: number, y: number) => { lines.push(y) }) as typeof frame.scrollBy
+    frame.document.body.style.lineHeight = '20px'
+    sendFromParent({ type: 'scroll', lines: 3 })
+    sendFromParent({ type: 'scroll', lines: -3 })
+    expect(lines).toEqual([60, -60])
+  })
+
+  it('scrolls to the top or bottom when the dock asks for an edge', () => {
+    const calls: number[] = []
+    frame.scrollTo = ((_x: number, y: number) => { calls.push(y) }) as typeof frame.scrollTo
+    Object.defineProperty(frame.document.documentElement, 'scrollHeight', { configurable: true, value: 4200 })
+    // The next two messages are the edge asks: g g and G in Vim mode.
+    sendFromParent({ type: 'scroll', to: 'top' })
+    sendFromParent({ type: 'scroll', to: 'bottom' })
+    expect(calls).toEqual([0, 4200])
   })
 
   it('builds short, stable selectors', () => {
@@ -234,6 +273,141 @@ describe('preview inspector', () => {
       expect(keys).toHaveLength(0)
     })
 
+    it('forwards Vim mode’s bare keys from the page unless the user is typing', async () => {
+      keys = []
+      sendFromParent({
+        type: 'keymap',
+        keymap: {
+          mac: false,
+          escape: true,
+          chords: [
+            { key: 'g' }, { key: 'g', shift: true }, { key: 'j' }, { key: ' ' },
+            { key: 'w' }, { key: 'h' }, { key: 'i' },
+          ],
+        },
+      })
+      frame.document.body.insertAdjacentHTML('beforeend', '<input id="field"><textarea id="writer"></textarea><button id="button"><span id="button-child">Go</span></button><summary id="summary">More</summary><a id="link" href="#x">Link</a><div id="switch" role="switch" tabindex="0"></div>')
+      const field = frame.document.getElementById('field') as HTMLElement
+      // The page’s own inputs keep every key, Shift held or not.
+      expect(press(field, { key: 'j' }).defaultPrevented).toBe(false)
+      expect(press(field, { key: 'G', code: 'KeyG', shiftKey: true }).defaultPrevented).toBe(false)
+      expect(press(field, { key: ' ' }).defaultPrevented).toBe(false)
+      // Space on a focused control belongs to the control, not the app leader.
+      for (const id of ['button', 'button-child', 'summary', 'link', 'switch']) {
+        expect(press(frame.document.getElementById(id) as HTMLElement, { key: ' ' }).defaultPrevented).toBe(false)
+      }
+      expect(press(frame.document.body, { key: 'j' }).defaultPrevented).toBe(true)
+      expect(press(frame.document.body, { key: 'G', code: 'KeyG', shiftKey: true }).defaultPrevented).toBe(true)
+      expect(press(frame.document.body, { key: ' ' }).defaultPrevented).toBe(true)
+      // IME composition and a page handler that took the key stay with the page.
+      expect(press(frame.document.body, { key: 'k', isComposing: true }).defaultPrevented).toBe(false)
+      frame.document.body.addEventListener('keydown', (e) => { if ((e as KeyboardEvent).key === 'w') e.preventDefault() }, { once: true })
+      expect(press(frame.document.body, { key: 'w' }).defaultPrevented).toBe(true)
+      await settle()
+      expect(keys.map((m) => [m.key, m.shiftKey])).toEqual([['j', false], ['G', true], [' ', false]])
+    })
+
+    it('forwards Backspace and posts end for keys it does not forward in Vim mode', async () => {
+      keys = []
+      sendFromParent({
+        type: 'keymap',
+        keymap: { mac: false, escape: true, vim: true, chords: [{ key: 'j' }, { key: 'Backspace' }] },
+      })
+      const ends = () => received.filter((m) => m.type === 'end')
+      frame.document.body.insertAdjacentHTML('beforeend', '<input id="field">')
+      const field = frame.document.getElementById('field') as HTMLElement
+      expect(press(frame.document.body, { key: 'Backspace' }).defaultPrevented).toBe(true)
+      expect(press(field, { key: 'Backspace' }).defaultPrevented).toBe(false)
+      expect(press(frame.document.body, { key: 'x' }).defaultPrevented).toBe(false)
+      frame.document.body.addEventListener('keydown', (e) => { if ((e as KeyboardEvent).key === 'w') e.preventDefault() }, { once: true })
+      expect(press(frame.document.body, { key: 'w' }).defaultPrevented).toBe(true)
+      expect(press(frame.document.body, { key: 'j' }).defaultPrevented).toBe(true)
+      expect(press(frame.document.body, { key: 'Shift', shiftKey: true }).defaultPrevented).toBe(false)
+      await settle()
+      expect(keys.map((m) => m.key)).toEqual(['Backspace', 'j'])
+      expect(ends()).toHaveLength(3)
+    })
+
+    it('leaves unlisted keys alone when Vim mode is off', async () => {
+      press(frame.document.body, { key: 'x' })
+      await settle()
+      expect(received.some((m) => m.type === 'end')).toBe(false)
+    })
+
+    it('forwards any unhandled bare printable key while Vim mode is on, never from a field or a page handler', async () => {
+      keys = []
+      sendFromParent({ type: 'keymap', keymap: { mac: false, escape: false, bare: true, chords: [] } })
+      frame.document.body.insertAdjacentHTML('beforeend', [
+        '<input id="field">',
+        '<textarea id="writer"></textarea>',
+        '<select id="picker"><option>a</option></select>',
+        '<div id="editor" contenteditable="true">x</div>',
+        '<button id="button">Go</button>',
+      ].join(''))
+      const target = (id: string) => frame.document.getElementById(id) as HTMLElement
+      // Every field keeps its keys, shifted or not, and so does Space on a control.
+      for (const id of ['field', 'writer', 'picker', 'editor']) {
+        expect(press(target(id), { key: 'x' }).defaultPrevented).toBe(false)
+        expect(press(target(id), { key: 'j' }).defaultPrevented).toBe(false)
+      }
+      expect(press(target('button'), { key: ' ' }).defaultPrevented).toBe(false)
+      // Unbound printable keys and Space off controls go to the dock.
+      expect(press(frame.document.body, { key: 'x' }).defaultPrevented).toBe(true)
+      expect(press(frame.document.body, { key: '?' }).defaultPrevented).toBe(true)
+      expect(press(frame.document.body, { key: ' ' }).defaultPrevented).toBe(true)
+      // Named, non-printable keys stay with the page.
+      expect(press(frame.document.body, { key: 'Enter' }).defaultPrevented).toBe(false)
+      expect(press(frame.document.body, { key: 'ArrowDown' }).defaultPrevented).toBe(false)
+      // The page handles its own key first, and IME composition stays with the page.
+      frame.document.body.addEventListener('keydown', (event) => { if ((event as KeyboardEvent).key === 'j') event.preventDefault() }, { once: true })
+      expect(press(frame.document.body, { key: 'j' }).defaultPrevented).toBe(true)
+      expect(press(frame.document.body, { key: 'k', isComposing: true }).defaultPrevented).toBe(false)
+      await settle()
+      expect(keys.map((m) => m.key)).toEqual(['x', '?', ' '])
+
+      // With Vim mode off the dock sends no bare flag (or adds bare chords), so a bare key stays with the page.
+      sendFromParent({ type: 'keymap', keymap: { mac: false, escape: false, chords: [] } })
+      expect(press(frame.document.body, { key: 'z' }).defaultPrevented).toBe(false)
+      await settle()
+      expect(keys.map((m) => m.key)).toEqual(['x', '?', ' '])
+    })
+
+    it('keeps keys from fields and controls inside a shadow root while Vim mode is on', async () => {
+      keys = []
+      sendFromParent({ type: 'keymap', keymap: { mac: false, escape: false, bare: true, chords: [{ key: 'j' }] } })
+      const host = frame.document.createElement('div')
+      frame.document.body.appendChild(host)
+      const shadow = host.attachShadow({ mode: 'open' })
+      shadow.innerHTML = '<input id="shadow-field"><textarea id="shadow-writer"></textarea><div id="shadow-editor" contenteditable="true">x</div><button id="shadow-button"><span id="shadow-button-child">Go</span></button>'
+      const target = (id: string) => shadow.getElementById(id) as HTMLElement
+      // In a browser the window listener sees target = the shadow host and
+      // composedPath()[0] = the inner element; Happy DOM does not retarget, so
+      // shape the event the browser delivers.
+      const pressInShadow = (inner: HTMLElement, key: string) => {
+        const event = new frame.KeyboardEvent('keydown', { key, bubbles: true, cancelable: true, composed: true })
+        const path: EventTarget[] = []
+        let node: Node | null = inner
+        while (node) {
+          path.push(node)
+          node = node.parentNode ?? (node as ShadowRoot).host ?? null
+        }
+        path.push(frame)
+        Object.defineProperty(event, 'composedPath', { value: () => path })
+        host.dispatchEvent(event)
+        return event
+      }
+      for (const id of ['shadow-field', 'shadow-writer', 'shadow-editor']) {
+        expect(pressInShadow(target(id), 'j').defaultPrevented).toBe(false)
+        expect(pressInShadow(target(id), 'x').defaultPrevented).toBe(false)
+      }
+      expect(pressInShadow(target('shadow-button'), ' ').defaultPrevented).toBe(false)
+      expect(pressInShadow(target('shadow-button-child'), ' ').defaultPrevented).toBe(false)
+      // The shadow host itself is not a field: a bare key there still goes to the dock.
+      expect(pressInShadow(host, 'j').defaultPrevented).toBe(true)
+      await settle()
+      expect(keys.map((m) => m.key)).toEqual(['j'])
+    })
+
     it('forwards unhandled Escape, but Escape leaves inspect mode first', async () => {
       press(frame.document.body, { key: 'Escape' })
       sendFromParent({ type: 'set-mode', mode: 'inspect' })
@@ -241,6 +415,18 @@ describe('preview inspector', () => {
       await settle()
       expect(keys.map((m) => m.key)).toEqual(['Escape'])
       expect(internals().getMode()).toBe('browse')
+    })
+
+    // LazyVim maps Ctrl+h in normal mode only: a field being typed in keeps it.
+    it('leaves a window move to the page’s text fields', async () => {
+      sendFromParent({ type: 'keymap', keymap: { mac: false, escape: false, chords: [{ key: 'h', ctrl: true, outsideFields: true }] } })
+      frame.document.body.insertAdjacentHTML('beforeend', '<input id="field">')
+      const field = frame.document.getElementById('field') as HTMLElement
+      expect(press(field, { key: 'h', ctrlKey: true }).defaultPrevented).toBe(false)
+      expect(press(frame.document.body, { key: 'h', ctrlKey: true }).defaultPrevented).toBe(true)
+      expect(press(frame.document.body, { key: 'р', code: 'KeyH', ctrlKey: true }).defaultPrevented).toBe(true)
+      await settle()
+      expect(keys.map((m) => [m.key, m.field])).toEqual([['h', false], ['р', false]])
     })
 
     it('forwards Control chords on macOS (⌃`, ⌃⌥←), from fields too, but not with ⌘', async () => {

@@ -2,7 +2,7 @@
  * FindBar — the one find bar (find in the chat, in a file or diff, in the
  * terminal): a small raised card with the field, the "3 of 12" count,
  * any tools of the caller's own (Match case), then Previous, Next and ×.
- * Enter steps forward, Shift+Enter back, Escape closes; every other key goes
+ * Enter steps forward (or runs `onConfirm`), Shift+Enter back, Escape closes; every other key goes
  * to `onOtherKey`. The caller owns the search; this owns the look and keys,
  * so the three bars cannot drift.
  *
@@ -12,6 +12,7 @@
 import type { KeyboardEvent, ReactNode, Ref } from 'react'
 
 import { FindBarButtons } from '@/components/ui/find-bar/buttons'
+import { isImeComposing } from '@/lib/keyboard/chord'
 import { cn } from '@/lib/utils'
 
 export function FindBar({
@@ -21,6 +22,7 @@ export function FindBar({
   status,
   onPrevious,
   onNext,
+  onConfirm,
   onClose,
   stepDisabled,
   inputRef,
@@ -37,6 +39,8 @@ export function FindBar({
   status: string
   onPrevious: () => void
   onNext: () => void
+  /** Takes Enter over from stepping when it returns true (Vim mode leaves the field). */
+  onConfirm?: () => boolean
   onClose: () => void
   /** Nothing to step through (no query, or no match). */
   stepDisabled: boolean
@@ -49,10 +53,11 @@ export function FindBar({
   className?: string
 }) {
   const onKeyDown = (event: KeyboardEvent<HTMLInputElement>) => {
-    if (event.key === 'Enter') {
+    // Enter that only commits an input method's text is the field's own.
+    if (event.key === 'Enter' && !isImeComposing(event.nativeEvent)) {
       event.preventDefault()
       if (event.shiftKey) onPrevious()
-      else onNext()
+      else if (!onConfirm?.()) onNext()
     } else if (event.key === 'Escape') {
       event.preventDefault()
       event.stopPropagation()
@@ -66,6 +71,7 @@ export function FindBar({
     <div
       role="search"
       aria-label={label}
+      data-find-bar=""
       data-find-skip=""
       className={cn(
         'flex items-center gap-1 rounded-control border border-(--color-border-subtle) bg-(--bg-card) py-1 pr-1 pl-2 shadow-(--shadow-depth)',

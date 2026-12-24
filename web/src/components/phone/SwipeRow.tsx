@@ -27,6 +27,9 @@
  * read left to right in array order, so the last one is at the edge and is
  * the first to appear (put the weightier action last, as iOS does).
  *
+ * While a row is open, a press anywhere else only shuts it (its click is
+ * swallowed), as Mail's does.
+ *
  * The revealed buttons are for sighted touch users. While shut they are
  * ``aria-hidden`` and out of the tab order; keyboard and screen-reader users
  * reach the same actions through the row's own menu.
@@ -50,9 +53,10 @@ import {
   type ReactNode,
 } from 'react'
 
+import { swallowReleaseClick } from '@/hooks/use-long-press'
 import { useReducedMotion } from '@/hooks/useReducedMotion'
 import { SpringValue } from '@/lib/drawer-motion'
-import { mediumHapticFeedback, selectionHapticFeedback, softHapticFeedback } from '@/lib/haptics'
+import { mediumHapticFeedback, softHapticFeedback } from '@/lib/haptics'
 import { cn } from '@/lib/utils'
 
 type SwipeActionTone = 'neutral' | 'accent' | 'destructive'
@@ -133,8 +137,6 @@ interface Track {
   lastT: number
   /** px/ms, EMA-smoothed; negative is leftward. */
   velocity: number
-  /** Whether the row is currently past the point where release would open it. */
-  pastHalf: boolean
   /** Full swipe: whether a release now would run the last action. */
   pastCommit: boolean
 }
@@ -241,8 +243,20 @@ export function SwipeRow({ actions, disabled = false, fullSwipe = false, childre
       const root = rootRef.current
       if (root && event.target instanceof Node && event.target.contains(root)) self.close()
     }
+    // A press anywhere else only shuts the row, as Mail's: the tap's click
+    // (another row, a button) is swallowed, so it opens nothing.
+    const onPressElsewhere = (event: PointerEvent) => {
+      const root = rootRef.current
+      if (!root || (event.target instanceof Node && root.contains(event.target))) return
+      self.close()
+      swallowReleaseClick()
+    }
     document.addEventListener('scroll', onScroll, { capture: true, passive: true })
-    return () => document.removeEventListener('scroll', onScroll, true)
+    document.addEventListener('pointerdown', onPressElsewhere, true)
+    return () => {
+      document.removeEventListener('scroll', onScroll, true)
+      document.removeEventListener('pointerdown', onPressElsewhere, true)
+    }
   }, [open, self])
 
   function onPointerDown(event: ReactPointerEvent<HTMLDivElement>) {
@@ -263,7 +277,6 @@ export function SwipeRow({ actions, disabled = false, fullSwipe = false, childre
       lastX: event.clientX,
       lastT: event.timeStamp || performance.now(),
       velocity: 0,
-      pastHalf: false,
       pastCommit: false,
     }
   }
@@ -290,7 +303,6 @@ export function SwipeRow({ actions, disabled = false, fullSwipe = false, childre
       // Catch a row that is still springing exactly where it is.
       track.base = spring.value
       track.originX = track.startX + Math.sign(dx) * SLOP
-      track.pastHalf = track.base <= -width / 2
       // One row at a time: grabbing this one puts any other away.
       if (openRow && openRow !== self) openRow.close()
     }
@@ -306,11 +318,8 @@ export function SwipeRow({ actions, disabled = false, fullSwipe = false, childre
     }
     spring.set(position)
 
-    const past = position <= -width / 2
-    if (past !== track.pastHalf) {
-      track.pastHalf = past
-      selectionHapticFeedback()
-    }
+    // One haptic per swipe: the medium at a full swipe's commit point, none
+    // for passing the open threshold (DESIGN.md → Feedback).
     if (full) {
       const pastCommit = position <= -commitDistance(width, rootRef.current?.offsetWidth ?? 0)
       if (pastCommit !== track.pastCommit) {

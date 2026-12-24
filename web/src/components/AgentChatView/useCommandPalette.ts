@@ -19,6 +19,7 @@ import { useIsMobile } from '@/hooks/use-mobile'
 import { appShortcut, useShortcuts } from '@/lib/keyboard/hooks'
 import { APP_EVENTS, dispatchAppEvent } from '@/lib/app-events'
 import { useFileRevealStore } from '@/stores/useFileRevealStore'
+import { focusChatComposer } from '@/lib/focus/chat-input'
 import { useLayoutStore } from '@/stores/useLayoutStore'
 import { useUIStore } from '@/stores/useUIStore'
 import { isOverlayOpen, runPickerFocusOf } from '@/stores/overlay-state'
@@ -238,11 +239,7 @@ export function useCommandPalette({
     }, { enabled: !isMobile && Boolean(workspace) }),
     appShortcut('sidebar', () => { handleSidebarToggle() }),
     appShortcut('searchSessions', () => { dispatchAppEvent(APP_EVENTS.searchSessions) }, { enabled: !isMobile }),
-    appShortcut('focusChat', () => {
-      // The composer is inert under a maximized dock; restore it first.
-      useLayoutStore.getState().setDockMaximized(false)
-      window.dispatchEvent(new CustomEvent('focus-chat-input'))
-    }),
+    appShortcut('focusChat', () => { focusChatComposer() }),
     // Only from the chat: in a file or a terminal ⌘F stays theirs (and the
     // browser's own Find elsewhere).
     appShortcut('findInSession', () => { handleFindInSession?.() }, {

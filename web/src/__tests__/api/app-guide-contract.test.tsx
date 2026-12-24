@@ -18,6 +18,7 @@ import { RESULT_TAB } from "@/components/WorkspacePanel/dock-tabs"
 import { sectionDef } from "@/components/settings/sections"
 import { parseDeepLinkUrl } from "@/hooks/useDeepLinkRouter"
 import { isShellLanguage, registerTerminalRunner } from "@/lib/terminal-run"
+import { VIM_KEY_TABLE, vimKeyLabel } from "@/lib/keyboard/vim-key-table"
 import { MarkdownBlock } from "@/utils/markdown"
 
 // The backend appends `app_guide` to every lead agent's prompt: it tells the
@@ -58,7 +59,56 @@ afterEach(() => {
 describe("app guide contract (appv3/crates/agent/data/builtin_prompts.json app_guide)", () => {
   it("has a rule for each thing checked here, and no others", () => {
     const titles = guide.split("\n").flatMap((l) => l.match(/^- \*\*(.+?)\.\*\*/)?.[1] ?? [])
-    expect(titles).toEqual(["Commands the user must run", "Documents", "Local pages", "Goals", "Images and video", "Diagrams and math", "Code", "Dashboard", "Shortcuts and themes", "Plugins", "About the user"])
+    expect(titles).toEqual(["Commands the user must run", "Documents", "Local pages", "Goals", "Images and video", "Diagrams and math", "Code", "Dashboard", "Shortcuts and themes", "Vim mode", "Plugins", "About the user"])
+  })
+
+  it("names Vim mode's keys as the app's one key table has them", () => {
+    const vim = rule("Vim mode")
+    expect(vim).toContain(`Settings → ${sectionDef("keyboard")?.label}`)
+    expect(vim).toContain("Vim keybindings")
+    expect(vim).toContain("phones and touch screens never show it")
+    expect(vim).toContain(`leader key (${vimKeyLabel(" ")} by default)`)
+    expect(vim).toContain("Esc leaves the composer after its other jobs")
+    const phrases: Record<string, string> = {
+      "prefix-g": "g, w or the leader key",
+      "move-first": "g g and G go to its first and last",
+      "move-last": "g g and G go to its first and last",
+      "tab-next": "g t and g T step canvas tabs",
+      "tab-prev": "g t and g T step canvas tabs",
+      "tab-1": "g 1 to g 8 pick a tab",
+      "tab-2": "g 1 to g 8 pick a tab",
+      "tab-3": "g 1 to g 8 pick a tab",
+      "tab-4": "g 1 to g 8 pick a tab",
+      "tab-5": "g 1 to g 8 pick a tab",
+      "tab-6": "g 1 to g 8 pick a tab",
+      "tab-7": "g 1 to g 8 pick a tab",
+      "tab-8": "g 1 to g 8 pick a tab",
+      "tab-9": "g 9 the last",
+      "move-left": "j, k, h and l move in the area in front",
+      "move-down": "j, k, h and l move in the area in front",
+      "move-up": "j, k, h and l move in the area in front",
+      "move-right": "j, k, h and l move in the area in front",
+      "session-prev": "H and L step sessions",
+      "session-next": "H and L step sessions",
+      "prefix-w": "g, w or the leader key",
+      "area-previous": "w then h",
+      "area-next": "w then l",
+      "area-cycle": "w w",
+      "leader": `leader key (${vimKeyLabel(" ")} by default)`,
+      "find": "/ finds in the area in front",
+      "find-next": "n and N step matches",
+      "find-previous": "n and N step matches",
+      "reload-preview": "r reloads the preview page",
+      "reload-window": "R the window",
+      "command-palette": ": opens the command palette",
+      "shortcuts": "? opens the keyboard shortcuts sheet",
+      "write": "i or g i writes",
+      "write-from-anywhere": "i or g i writes",
+    }
+    expect(Object.keys(phrases).sort()).toEqual(VIM_KEY_TABLE.map((entry) => entry.id).sort())
+    for (const entry of VIM_KEY_TABLE) {
+      expect([entry.id, vim.includes(phrases[entry.id]!)]).toEqual([entry.id, true])
+    }
   })
 
   it("names the Plugins page, its buttons and the install link as the app has them", () => {

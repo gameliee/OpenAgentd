@@ -59,7 +59,15 @@ kotlin {
 
 dependencies {
     implementation("androidx.core:core-ktx:1.9.0")
+    // OnBackPressedCallback with predictive back progress (ShellPlugin).
+    implementation("androidx.activity:activity-ktx:1.10.1")
+    // Tauri's lifecycle hooks (onResume, onDestroy) pass an AppCompatActivity; tauri-android ships this version.
+    compileOnly("androidx.appcompat:appcompat:1.6.0")
     // Push for the account (Remote control); idle in a build without settings.
     implementation("com.google.firebase:firebase-messaging:24.1.2")
+    // The sign-in window: Auth Tab (ShellPlugin.openSignInWindow).
+    implementation("androidx.browser:browser:1.9.0")
     implementation(project(":tauri-android"))
+    // Unit tests of the pure read-failure classification (KeystoreSecretStore.kt).
+    testImplementation("junit:junit:4.13.2")
 }

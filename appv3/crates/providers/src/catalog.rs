@@ -10,11 +10,11 @@ pub fn builtin_providers() -> &'static Vec<Value> {
     C.get_or_init(|| serde_json::from_str(CATALOG_JSON).expect("provider catalog json"))
 }
 
-/// Whether `id` is a built-in provider's id, ignoring ASCII case: a plugin bundle may not take it. Ids that
-/// differ in case only are one id to the file system (`provider-plugins/<id>` is the same folder on a
-/// case-insensitive one), so they are one here.
+/// Whether `id` is a built-in provider's id (the hosted model's included, on or off), ignoring ASCII case: a
+/// plugin bundle may not take it. Ids that differ in case only are one id to the file system
+/// (`provider-plugins/<id>` is the same folder on a case-insensitive one), so they are one here.
 pub(crate) fn is_builtin_id(id: &str) -> bool {
-    builtin_providers().iter().any(|e| e["id"].as_str().is_some_and(|b| b.eq_ignore_ascii_case(id)))
+    id.eq_ignore_ascii_case(crate::hosted_model::PROVIDER_ID) || builtin_providers().iter().any(|e| e["id"].as_str().is_some_and(|b| b.eq_ignore_ascii_case(id)))
 }
 
 /// The catalog entry of `provider_id`: a builtin or the provider of a running
@@ -23,13 +23,20 @@ pub fn find(provider_id: &str) -> Option<Value> {
     if let Some(e) = builtin_providers().iter().find(|e| e["id"] == provider_id) {
         return Some(e.clone());
     }
+    if provider_id == crate::hosted_model::PROVIDER_ID && crate::hosted_model::enabled() {
+        return Some(crate::hosted_model::catalog_entry());
+    }
     crate::plugin::provider_plugins().into_iter().find(|p| p.info().id == provider_id).map(|p| crate::plugin::catalog_entry(p.info()))
 }
 
-/// Builtins, then the provider of each running plugin bundle (display order).
+/// Builtins, the hosted model while it is on, then the provider of each running
+/// plugin bundle (display order).
 /// Owned: a bundle's entry comes and goes with its module.
 pub fn all_providers() -> Vec<Value> {
     let mut entries = builtin_providers().clone();
+    if crate::hosted_model::enabled() {
+        entries.push(crate::hosted_model::catalog_entry());
+    }
     for p in crate::plugin::provider_plugins() {
         let info = p.info();
         if entries.iter().any(|e| e["id"] == info.id.as_str()) {

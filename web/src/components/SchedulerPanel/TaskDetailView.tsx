@@ -1,4 +1,4 @@
-import type { ReactNode } from 'react'
+import { useEffect, useRef, type ReactNode } from 'react'
 import { Loader2, MoreHorizontal } from 'lucide-react'
 import type { ScheduledTaskResponse } from '@/api/types'
 import { formatRelativeDate, isoToWallClock } from '@/utils/format'
@@ -10,6 +10,7 @@ import { Chip } from '@/components/ui/chip'
 import { CopyButton } from '@/components/ui/copy-button'
 import { Stat, StatGrid } from '@/components/ui/stat'
 import { EditTaskForm } from './EditTaskForm'
+import { RecentRuns } from './RecentRuns'
 import { useAgentStore } from '@/stores/useAgentStore'
 import { Button } from '@/components/ui/button'
 import { IconButton } from '@/components/ui/icon-button'
@@ -31,6 +32,8 @@ export function TaskDetailView({
   onClose,
   closeMode = 'close',
   hostTitled = false,
+  onOpenSession,
+  onEditing,
 }: {
   task: ScheduledTaskResponse
   onClose: () => void
@@ -44,6 +47,13 @@ export function TaskDetailView({
    * overlay), so the pane drops its own title.
    */
   hostTitled?: boolean
+  /** Open a run's session in the chat; without it the detail lists no runs. */
+  onOpenSession?: (sessionId: string) => void
+  /**
+   * Told when the edit form opens (with what leaves it) and closes (null),
+   * so a phone's sheet bar can make its ‹ leave the form instead of the task.
+   */
+  onEditing?: (cancel: (() => void) | null) => void
 }) {
   // The ⋯ menu, the delete confirmation or the edit form, one at a time (task-actions-state).
   const actions = useTaskActions()
@@ -60,6 +70,14 @@ export function TaskDetailView({
   const pauseMutation = usePauseScheduledTaskMutation()
   const resumeMutation = useResumeScheduledTaskMutation()
   const triggerMutation = useTriggerScheduledTaskMutation()
+
+  const { editing } = actions
+  const latest = useRef({ onEditing, doneEditing: actions.doneEditing })
+  useEffect(() => { latest.current = { onEditing, doneEditing: actions.doneEditing } })
+  useEffect(() => {
+    latest.current.onEditing?.(editing ? () => latest.current.doneEditing() : null)
+    return () => latest.current.onEditing?.(null)
+  }, [editing])
 
   const triggerTask = () => triggerMutation.mutate(task.slug)
   const togglePaused = () => {
@@ -122,14 +140,15 @@ export function TaskDetailView({
                 </Chip>
               )}
             </div>
-            <p className={cn('mt-1', TEXT.hint)}>{isCronLabel(scheduleLabel) ? 'Custom schedule' : sentenceCase(scheduleLabel)}</p>
+            <p className={cn('mt-1', TEXT.hint)}>
+              {[isCronLabel(scheduleLabel) ? 'Custom schedule' : sentenceCase(scheduleLabel), task.workspace ? workspaceLabel(task.workspace) : null].filter(Boolean).join(' · ')}
+            </p>
           </div>
-          <div className="flex shrink-0 items-center gap-1.5">
-            {!isMobile && (
-              <Button type="button" size="sm" onClick={triggerTask} pending={triggerMutation.isPending}>
-                Run now
-              </Button>
-            )}
+          {/* A phone has one row of actions, the bottom bar, and Delete at the page's end. */}
+          {!isMobile && <div className="flex shrink-0 items-center gap-1.5">
+            <Button type="button" size="sm" onClick={triggerTask} pending={triggerMutation.isPending}>
+              Run now
+            </Button>
             <Button type="button" size="sm" onClick={actions.edit}>
               Edit
             </Button>
@@ -143,12 +162,54 @@ export function TaskDetailView({
                 ? <Loader2 size={ICON_SIZE} className="animate-spin" aria-hidden="true" />
                 : <MoreHorizontal size={ICON_SIZE} aria-hidden="true" />}
             </IconButton>
-          </div>
+          </div>}
         </div>
       </div>
 
-      {/* Content */}
+      {/* Content, in the order it is read: what went wrong, how it stands,
+          what it did (each run opens in the chat), what it does, then where
+          and when. */}
       <div className="flex-1 space-y-8 overflow-x-hidden overflow-y-auto overscroll-contain touch-pan-y px-4 py-5 @xl:px-6 @xl:py-6">
+        {task.last_error && (
+          // Its last allowed run failed: it has stopped, and says how to go on.
+          <Callout
+            tone="error"
+            role="status"
+            title={stoppedByFailure ? 'Stopped: its last run failed' : 'Last run failed'}
+            action={stoppedByFailure ? (
+              <Button type="button" size="sm" onClick={triggerTask} pending={triggerMutation.isPending}>Run again</Button>
+            ) : undefined}
+          >
+            <p className="whitespace-pre-wrap break-words font-mono">{task.last_error}</p>
+          </Callout>
+        )}
+
+        {/* Status, last and next run, and the count (gallery page 8). */}
+        <section aria-label="Status">
+        <StatGrid className="grid-cols-2 @xl:grid-cols-4">
+          <Stat label="Status">
+            {task.runs?.needs_you ? (
+              <Chip tone="warning" dot>Needs you</Chip>
+            ) : (
+              <Chip tone={state.tone} spinner={state.spinner || Boolean(task.runs?.running)}>
+                {task.runs?.running && !state.spinner ? 'Running' : state.label}
+              </Chip>
+            )}
+          </Stat>
+          <Stat label="Next run" title={task.next_fire_at ? formatRelativeDate(task.next_fire_at) : undefined}>
+            <span className="text-sm">{nextRun ? nextRun.replace('Next run ', '') : 'None scheduled'}</span>
+          </Stat>
+          <Stat label="Last run" title={task.last_run_at ? formatRelativeDate(task.last_run_at) : undefined}>
+            <span className="text-sm">{task.last_run_at ? lastRunLabel(task).replace('Last run ', '') : 'Not yet'}</span>
+          </Stat>
+          <Stat label="Runs">
+            <span className="text-sm tabular-nums">{task.max_runs ? `${task.run_count} of ${task.max_runs}` : task.run_count}</span>
+          </Stat>
+        </StatGrid>
+        </section>
+
+        {onOpenSession && <RecentRuns task={task} onOpenSession={onOpenSession} />}
+
         <PanelSection
           title="Does"
           actions={
@@ -160,7 +221,7 @@ export function TaskDetailView({
           </p>
         </PanelSection>
 
-        <PanelSection title="Runs in" flush>
+        <PanelSection title="Where and when" flush>
           <DetailRow label="Workspace" long>
             {!task.workspace ? (
               // A task saved before workspaces were required.
@@ -185,9 +246,6 @@ export function TaskDetailView({
               <span className="break-all font-mono text-(--color-text-2)">{task.session_id}</span>
             )}
           </DetailRow>
-        </PanelSection>
-
-        <PanelSection title="Schedule" flush>
           <DetailRow label="When" long>
             {isCronLabel(scheduleLabel) ? 'Custom schedule' : sentenceCase(scheduleLabel)}
             {cron?.next && <span className="text-(--color-text-muted)"> · next: {cron.next}</span>}
@@ -202,46 +260,15 @@ export function TaskDetailView({
           {task.schedule_type !== 'every' && <DetailRow label="Time zone">{task.timezone}</DetailRow>}
         </PanelSection>
 
-        <section className="space-y-3">
-          <PanelSection title="Dates" flush>
-            <DetailRow label="Created">{formatRelativeDate(task.created_at)}</DetailRow>
-            <DetailRow label="Updated">{formatRelativeDate(task.updated_at)}</DetailRow>
-          </PanelSection>
-          {task.last_error && (
-            // Its last allowed run failed: it has stopped, and says how to go on.
-            <Callout
-              tone="error"
-              role="status"
-              title={stoppedByFailure ? 'Stopped: its last run failed' : 'Last run failed'}
-              action={stoppedByFailure ? (
-                <Button type="button" size="sm" onClick={triggerTask} pending={triggerMutation.isPending}>Run again</Button>
-              ) : undefined}
-            >
-              <p className="whitespace-pre-wrap break-words font-mono">{task.last_error}</p>
-            </Callout>
-          )}
-        </section>
-        {/* Runs: status, last and next run, and the count (gallery page 8). */}
-        <section aria-labelledby="automation-runs" className="space-y-2 md:space-y-3">
-          <h2 id="automation-runs" className={TEXT.title}>Runs</h2>
-          <StatGrid aria-labelledby="automation-runs" className="grid-cols-2 @xl:grid-cols-4">
-            <Stat label="Status">
-              <Chip tone={state.tone} spinner={state.spinner}>
-                {state.label}
-              </Chip>
-            </Stat>
-            <Stat label="Last run" title={task.last_run_at ? formatRelativeDate(task.last_run_at) : undefined}>
-              <span className="text-sm">{task.last_run_at ? lastRunLabel(task).replace('Last run ', '') : 'Not yet'}</span>
-            </Stat>
-            <Stat label="Next run" title={task.next_fire_at ? formatRelativeDate(task.next_fire_at) : undefined}>
-              <span className="text-sm">{nextRun ? nextRun.replace('Next run ', '') : 'None scheduled'}</span>
-            </Stat>
-            <Stat label="Runs">
-              <span className="text-sm tabular-nums">{task.max_runs ? `${task.run_count} of ${task.max_runs}` : task.run_count}</span>
-            </Stat>
-          </StatGrid>
-        </section>
-
+        <p className={TEXT.hint}>
+          Created {formatRelativeDate(task.created_at)}
+          {task.updated_at !== task.created_at && <> · edited {formatRelativeDate(task.updated_at)}</>}
+        </p>
+        {isMobile && (
+          <Button type="button" variant="quiet" onClick={actions.askDelete} className="w-full text-(--color-error)!">
+            Delete automation
+          </Button>
+        )}
       </div>
 
       {isMobile && (
@@ -251,6 +278,9 @@ export function TaskDetailView({
           </Button>
           <Button type="button" className="flex-1" onClick={togglePaused} pending={pausePending} aria-label={pauseLabel}>
             {pauseLabel}
+          </Button>
+          <Button type="button" className="flex-1" onClick={actions.edit}>
+            Edit
           </Button>
         </div>
       )}

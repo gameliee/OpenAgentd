@@ -13,6 +13,7 @@ import { isPrimaryModifierOS } from '@/lib/keyboard-shortcut'
 
 import { formatChord, type KeyChord } from './chord'
 import { HISTORY_ALT_BACK, HISTORY_ALT_FORWARD, usesAltArrowHistory } from './history-keys'
+import { VIM_KEY_TABLE, VIM_WINDOW_KEYS, vimKeyLabel } from './vim-key-table'
 
 interface ShortcutHelpEntry {
   label: string
@@ -29,9 +30,11 @@ export interface ShortcutHelpGroup {
 export interface ShortcutHelpOptions {
   /** In the desktop app: browsers keep ⌃Tab and ⌘1–9 for their own tabs. */
   desktopApp?: boolean
+  /** Vim mode is on for this device: list its keys. */
+  vimMode?: boolean
 }
 
-export function shortcutHelp(os: OS, { desktopApp = false }: ShortcutHelpOptions = {}): ShortcutHelpGroup[] {
+export function shortcutHelp(os: OS, { desktopApp = false, vimMode = false }: ShortcutHelpOptions = {}): ShortcutHelpGroup[] {
   // A shortcut the user unbound shows with no key.
   const app = (name: AppShortcutName, label: string): ShortcutHelpEntry => ({ label, keys: APP_SHORTCUTS[name].unbound ? [] : [formatChord(chordOf(APP_SHORTCUTS[name]), os)], shortcuts: [name] })
   const keys = (label: string, ...chords: KeyChord[]): ShortcutHelpEntry => ({ label, keys: chords.map((chord) => formatChord(chord, os)) })
@@ -101,6 +104,7 @@ export function shortcutHelp(os: OS, { desktopApp = false }: ShortcutHelpOptions
           stepKeys.next,
           stepKeys.prev,
         ),
+        keys('Previous and next tab in the strip', { key: 'ArrowLeft' }, { key: 'ArrowRight' }),
         keys('Move the focused tab', { key: 'ArrowLeft', alt: true, shift: true }, { key: 'ArrowRight', alt: true, shift: true }),
         app('closeTab', 'Close tab'),
         app('reopenTab', appOnly('Reopen closed tab')),
@@ -119,10 +123,22 @@ export function shortcutHelp(os: OS, { desktopApp = false }: ShortcutHelpOptions
         keys('Previous and next sidebar row', { key: 'ArrowUp' }, { key: 'ArrowDown' }),
         keys('First and last sidebar row', { key: 'Home' }, { key: 'End' }),
         keys('Collapse and expand a sidebar workspace', { key: 'ArrowLeft' }, { key: 'ArrowRight' }),
+        keys('Enter an open sidebar workspace', { key: 'ArrowRight' }),
         keys('Rename the focused item', { key: 'F2' }),
         keys('Menu for the focused item', { key: 'F10', shift: true }),
       ],
     },
+    // The mode's keys are bare characters, spelled as typed; every row is
+    // read from the one key table.
+    ...(vimMode
+      ? [{
+          title: 'Vim keybindings',
+          entries: [
+            ...VIM_KEY_TABLE.map((entry) => ({ label: entry.label, keys: entry.keys.map(vimKeyLabel) })),
+            keys('Move to the area left, below, above or right', ...VIM_WINDOW_KEYS.map(({ key }) => ({ key, ctrl: true }))),
+          ],
+        }]
+      : []),
     {
       title: 'Terminal',
       entries: [

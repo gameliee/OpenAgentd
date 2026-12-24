@@ -40,6 +40,7 @@ import { createPortal, flushSync } from 'react-dom'
 import { ChevronRight, ExternalLink, FileText, MoreHorizontal } from 'lucide-react'
 import type { SessionPlan } from '@/api/types'
 import { Button, buttonVariants } from '@/components/ui/button'
+import { PHONE_BAR_BUTTON_CLASS } from '@/components/phone/PhoneNavBar'
 import { Chip } from '@/components/ui/chip'
 import { CopyButton } from '@/components/ui/copy-button'
 import { IconButton } from '@/components/ui/icon-button'
@@ -56,6 +57,7 @@ import { useScrollMemory } from '@/hooks/useScrollMemory'
 import { useKeyboardOpen } from '@/hooks/use-keyboard-open'
 import { dismissKeyboard } from '@/hooks/use-mobile-viewport'
 import { useReducedMotion } from '@/hooks/useReducedMotion'
+import { handleViewerScrollKey } from '../viewers/viewerScrollKeys'
 import { planStatus, planStatusTone, planSubmitted } from '@/lib/plan'
 import { workStatusLabel } from '@/lib/work'
 import { cn } from '@/lib/utils'
@@ -478,14 +480,14 @@ export function PlanTabView({ plan, sessionId, onOpenFile, onOpenPreview, worksp
   // phone's canvas page it sits in the navigation bar, beside the "+".
   const moreMenu = mobile ? (
     <Dropdown
-      trigger={<MoreHorizontal size={barSlot ? 20 : 14} aria-hidden="true" className={barSlot ? 'size-5' : undefined} />}
+      trigger={<MoreHorizontal size={barSlot ? 20 : 14} aria-hidden="true" />}
       aria-label="More plan actions"
       align="end"
-      className={cn(
-        buttonVariants({ variant: 'quiet', size: barSlot ? 'icon-sm' : 'icon-dense' }),
-        '[&>svg]:hidden',
-        barSlot && 'text-(--color-accent)!',
-      )}
+      // In the phone's bar it is drawn as every bar button (PhoneBarButton).
+      bare={Boolean(barSlot)}
+      className={barSlot
+        ? cn(PHONE_BAR_BUTTON_CLASS, '[&>svg]:hidden')
+        : cn(buttonVariants({ variant: 'quiet', size: 'icon-dense' }), '[&>svg]:hidden')}
       panelClassName="w-48"
     >
       {[
@@ -557,7 +559,12 @@ export function PlanTabView({ plan, sessionId, onOpenFile, onOpenPreview, worksp
       )}
 
       {diffing && sessionId && plan.revision !== undefined ? (
-        <div className="min-h-0 flex-1 overflow-x-hidden overflow-y-auto overscroll-contain touch-pan-y">
+        <div
+          className="min-h-0 flex-1 overflow-x-hidden overflow-y-auto overscroll-contain touch-pan-y"
+          tabIndex={-1}
+          data-scroll-view=""
+          onKeyDown={handleViewerScrollKey}
+        >
           <PlanRevisionChanges
             sessionId={sessionId}
             plan={{ ...plan, revision: plan.revision }}
@@ -566,7 +573,13 @@ export function PlanTabView({ plan, sessionId, onOpenFile, onOpenPreview, worksp
           />
         </div>
       ) : (
-        <div ref={rememberScroll} className="min-h-0 flex-1 overflow-x-hidden overflow-y-auto overscroll-contain touch-pan-y">
+        <div
+          ref={rememberScroll}
+          className="min-h-0 flex-1 overflow-x-hidden overflow-y-auto overscroll-contain touch-pan-y"
+          tabIndex={-1}
+          data-scroll-view=""
+          onKeyDown={handleViewerScrollKey}
+        >
           {/* `oa-reading` (index.css): a maximized dock widens tables, code
               and diagrams while prose keeps its measure. */}
           <div ref={bodyRef} className="oa-reading relative mx-auto max-w-3xl px-4 py-3">

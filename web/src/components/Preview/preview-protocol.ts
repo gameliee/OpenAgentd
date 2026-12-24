@@ -57,6 +57,8 @@ export type PageMessage =
   | { type: 'location'; path: string; title: string }
   /** The page started to navigate away (``beforeunload``). */
   | { type: 'leaving' }
+  /** The page's reading direction changed: scrolled down, or back up (or to its top). */
+  | { type: 'scroll'; dir: 'up' | 'down' }
   | { type: 'select'; element: ElementDescriptor }
   | { type: 'console'; entries: PreviewConsoleEntry[] }
   | { type: 'mode'; mode: InspectMode }
@@ -64,6 +66,8 @@ export type PageMessage =
   | { type: 'agent'; action: string }
   /** A dock shortcut pressed while focus was in the page. */
   | { type: 'shortcut'; name: 'toggle-design' | 'close-tab' }
+  /** A page key was not forwarded in Vim mode, so a pending prefix wait ends. */
+  | { type: 'end' }
   /**
    * Not from a previewed page: the app's relay could not tunnel the frame's
    * connection to the server and answered with its own page, which says why
@@ -78,6 +82,10 @@ export type DockCommand =
   /** Scroll comment ``n``'s element into view and outline it for a moment. */
   | { type: 'show-pin'; n: number }
   | { type: 'reload' }
+  /** Scroll the page by ``lines`` text lines (negative up), clamped at either end. */
+  | { type: 'scroll'; lines: number }
+  /** Scroll the page to its top or bottom edge (Vim gg and G). */
+  | { type: 'scroll'; to: 'top' | 'bottom' }
   | { type: 'navigate'; path: string }
   | { type: 'history'; dir: -1 | 1 }
   /** App shortcuts the page should forward (``lib/keyboard/frames``). */
@@ -153,6 +161,8 @@ function parsePageData(data: unknown): PageMessage | null {
       return { type: 'location', path: str(data.path, '/'), title: str(data.title) }
     case 'leaving':
       return { type: 'leaving' }
+    case 'scroll':
+      return data.dir === 'up' || data.dir === 'down' ? { type: 'scroll', dir: data.dir } : null
     case 'select': {
       const element = parseElement(data.element)
       return element ? { type: 'select', element } : null
@@ -165,6 +175,8 @@ function parsePageData(data: unknown): PageMessage | null {
       return typeof data.action === 'string' && data.action ? { type: 'agent', action: data.action.slice(0, 40) } : null
     case 'shortcut':
       return data.name === 'toggle-design' || data.name === 'close-tab' ? { type: 'shortcut', name: data.name } : null
+    case 'end':
+      return { type: 'end' }
     case 'relay-error':
       return typeof data.message === 'string' && data.message.trim() ? { type: 'relay-error', message: data.message.trim().slice(0, 400) } : null
     default:

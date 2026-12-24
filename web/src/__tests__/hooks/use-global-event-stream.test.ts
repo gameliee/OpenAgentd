@@ -313,13 +313,30 @@ describe('health follows the global connection', () => {
   })
 
   // An app back from the background may hold a stream that died while asleep.
+  // The check is one request with no retries (the polled query's retries took
+  // four times longer), and a failed check reopens the feed.
   it('rechecks health when the app comes back to the foreground', async () => {
-    const health = await mount(true)
-    ;(globalCallbacks as Callbacks).onOpen?.()
-    document.dispatchEvent(new Event('visibilitychange'))
-    await waitFor(() => expect(health.requests()).toBe(1))
-    expect(globalEventStream).toHaveBeenCalledTimes(1)
-    health.unsubscribe()
+    const client = new QueryClient()
+    let healthRequests = 0
+    const realFetch = globalThis.fetch
+    globalThis.fetch = (async (input: unknown) => {
+      if (String(input).includes('/health/ready')) {
+        healthRequests += 1
+        throw new Error('hung server')
+      }
+      throw new Error(`unexpected fetch: ${String(input)}`)
+    }) as unknown as typeof fetch
+    try {
+      render(createElement(QueryClientProvider, { client }, createElement(GlobalEventStream)))
+      ;(globalCallbacks as Callbacks).onOpen?.()
+      document.dispatchEvent(new Event('visibilitychange'))
+      await waitFor(() => expect(client.getQueryState(queryKeys.health())?.status).toBe('error'))
+      // One check per return, not the polled query's four attempts.
+      expect(healthRequests).toBe(1)
+      expect(globalEventStream).toHaveBeenCalledTimes(1)
+    } finally {
+      globalThis.fetch = realFetch
+    }
   })
 })
 
@@ -629,6 +646,28 @@ describe('handleGlobalEvent', () => {
     expect(client.getQueryState(queryKeys.scheduler.list())?.isInvalidated).toBe(false)
   })
 
+  // The Automations list shows a run working or waiting (`runs` on each
+  // task, computed by the server): a run's turn ending reads it again.
+  it('invalidates the scheduler list when an automation run ends its turn', async () => {
+    const client = new QueryClient()
+    client.setQueryData(queryKeys.scheduler.list(), [])
+    client.setQueryData(queryKeys.session.sessions.infinite(), {
+      pages: [{
+        data: [{ id: 'run-6', title: 'Run 6', agent_name: 'lead', created_at: null, updated_at: null, running: true, workspace: '/w', scheduled_task_name: 'triage' }],
+        next_cursor: null,
+        has_more: false,
+      }],
+      pageParams: [null],
+    })
+    useAgentStore.setState({ sessionId: 'other', loadSession: mock(async () => {}) })
+
+    await handleGlobalEvent(client, 'session_turn_completed', {
+      session_id: 'run-6', status: 'completed',
+    }, 1, () => 1)
+
+    expect(client.getQueryState(queryKeys.scheduler.list())?.isInvalidated).toBe(true)
+  })
+
   it('reconciles the active session on resume and attaches its stream only when REST reports it working', async () => {
     const loadSession = mock(async () => { useAgentStore.setState({ sessionRun: runOf(true) }) })
     const connectStream = mock(() => new AbortController())
@@ -833,6 +872,7 @@ describe('handleGlobalEvent', () => {
     const repo = queryKeys.session.sessions.workspace('/repo-b', 'activity')
     client.setQueryData(queryKeys.session.sessions.workspace('__all_coding__', 'activity'), page([row('x')]))
     client.setQueryData(repo, page([row('r1'), row('r2')]))
+    client.setQueryData(queryKeys.session.sessions.active(), page([row('x')]))
     const at = '2026-10-31T09:00:00.000000Z'
 
     expect(await handleGlobalEvent(client, 'session_activity', { session_id: 'x', last_message_at: at }, 1, () => 1)).toBe(true)
@@ -841,6 +881,8 @@ describe('handleGlobalEvent', () => {
     expect(data.pages[0].data.map((s) => s.id)).toEqual(['x', 'r1', 'r2'])
     expect(data.pages[0].data[0].last_message_at).toBe(at)
     expect(client.getQueryState(repo)?.isInvalidated).toBe(false)
+    // The Dashboard reads its clock again: the message may be the user's.
+    expect(client.getQueryState(queryKeys.session.sessions.active())?.isInvalidated).toBe(true)
   })
 
   it('refetches session lists when a queued-on session is not cached anywhere', async () => {
@@ -933,6 +975,27 @@ describe('handleGlobalEvent', () => {
     Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => 'hidden' })
     await handleGlobalEvent(client, 'session_turn_completed', { session_id: 'current', status: 'completed' }, 1, () => 1)
     expect(useUnreadStore.getState().ids).toEqual(['current'])
+  })
+
+  // The kept chat is mounted under these screens, not seen; the last one is
+  // another chat still opening, while the store holds the one just left.
+  it('marks the kept session unread while the Dashboard, Sessions or another chat is on screen', async () => {
+    const client = new QueryClient()
+    useAgentStore.setState({ sessionId: 'current', reconcileTurnTail: mock(async () => {}) })
+    try {
+      for (const path of ['/dashboard', '/sessions', '/servers', '/other']) {
+        useUnreadStore.setState({ ids: [], failed: [] })
+        window.history.replaceState(null, '', path)
+        await handleGlobalEvent(client, 'session_turn_completed', { session_id: 'current', status: 'completed' }, 1, () => 1)
+        expect(useUnreadStore.getState().ids).toEqual(['current'])
+      }
+      useUnreadStore.setState({ ids: [], failed: [] })
+      window.history.replaceState(null, '', '/current')
+      await handleGlobalEvent(client, 'session_turn_completed', { session_id: 'current', status: 'completed' }, 1, () => 1)
+      expect(useUnreadStore.getState().ids).toEqual([])
+    } finally {
+      window.history.replaceState(null, '', '/')
+    }
   })
 
   // The user's case: the final answer is in, a waited build still runs.
@@ -1175,6 +1238,17 @@ describe('handleGlobalEvent', () => {
     expect(invalidated(keys.commands)).toBe(false)
 
     expect(await handleGlobalEvent(client, 'config_changed', { resources: ['unknown'] }, 1, () => 1)).toBe(false)
+  })
+
+  it('refetches the lists and the open chat when the command line changed a session', async () => {
+    const client = new QueryClient()
+    const pinned = queryKeys.session.sessions.pinned()
+    client.setQueryData(pinned, { pages: [] })
+    const reconcileTurnTail = mock(async () => {})
+    useAgentStore.setState({ sessionId: 's1', _workspace: '/ws', reconcileTurnTail })
+    expect(await handleGlobalEvent(client, 'config_changed', { resources: ['sessions'] }, 1, () => 1)).toBe(true)
+    expect(client.getQueryState(pinned)?.isInvalidated).toBe(true)
+    expect(reconcileTurnTail).toHaveBeenCalledWith('s1', '/ws')
   })
 
   it('refreshes MCP servers when one settles', async () => {

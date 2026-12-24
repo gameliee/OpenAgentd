@@ -61,20 +61,39 @@ primitives in `components/ui/`:
   computers from anywhere are first-run screens, so every word on that path
   is an everyday one. Shared strings live in
   `components/settings/pages/remote-copy.tsx` (`FEATURE_NAME`,
-  `DEVICES_PAGE`, `CODE_TIMED_OUT`, `WRONG_NUMBER`, `JOIN_ENDED`,
-  `CAN_ADD_DEVICES`, `CANT_ADD_DEVICES`, `JOINING_COPY`); the phone shell's
+  `ACCOUNT_DEVICES_PAGE`, `CODE_TIMED_OUT`, `WRONG_NUMBER`, `JOIN_ENDED`,
+  `CAN_ADD_DEVICES`, `CANT_ADD_DEVICES`, the setup's step names); the phone shell's
   own messages in `mobile/src-tauri/src/cloud.rs` match them. The account
   site (account.openagentd.dev) uses the same glossary. Remote control has
   one home per platform: Settings → Account devices on the desktop (under
   the Remote control heading, beside Local servers), the account sheet on
   the phone's Computers screen.
 
+  Setting it up is one flow on every device (`AccountSetup`): **Sign in →
+  Add this device → Done**, with a step bar. Sign in opens the browser on
+  the account page with the sign-in code filled in; on a phone the page opens
+  over the app and closes by itself. The account decides the
+  second step: a new account saves its recovery code (one Save
+  in the desktop app, which goes on by itself; elsewhere, or after a copy,
+  two groups typed back); an account with devices approves this one on
+  a device that can add devices, with the matching code shown large, and
+  "No device to approve with? Use your recovery code" as the one fallback.
+  Done on a computer offers to add a phone in place, in two parts: a QR code
+  for the app's page, then ("I have the app") the invitation code, which
+  stays while the person switches windows. The two codes are never shown
+  together. The desktop app also offers it once, as a notice line after a
+  reply finishes, while the account has no phone; either button ends it for
+  good. Scanning goes one way: the device already in the account shows the
+  code and the new phone scans it (the phone's Sign in sits beside Scan QR
+  code); a new device never shows a code for another phone. The roles, a
+  recovery code and an invitation link wait under More options.
+
   | Instead of | Say |
   |---|---|
   | OpenAgentd Cloud, the cloud | Remote control, or nothing at all |
   | signer, approves devices, Can approve other devices, Let it approve new devices | Can add devices (one wording everywhere) |
   | enrollment, pending, roster, joining | wants to join / adding / added |
-  | fingerprint, key | Device ID, and only under a Details row or on the Sign in with Google step, where the account page shows it too |
+  | fingerprint, key | Device ID, and only under a Details row or on the step that waits for the browser, where the account page shows it too |
   | relay | nothing on the main path (a Details row) |
   | user code, the code (8 letters) | sign-in code |
   | 6-digit code, code to compare | matching code (only on the fallback that compares one) |
@@ -136,12 +155,18 @@ Settings adds its own shell on top:
   narrow or short for the sidebar, keeps the overlay header
   (`OverlayHeader`) with Back and Done; in dark mode it is `bg-page` with
   no bottom line, so it reads as the card's top.
-- **Model providers.** Providers split in two: **Connected** (a key, a
-  sign-in or a running local server, hidden ones included with their chip)
-  first, then **Add a provider**: a filter, the first four, and "Show N
+- **Model providers.** One filter on top searches every provider by name
+  and a connected one by its model ids ("large" finds a provider with a
+  model of that name, its subline says "1 model matches", and opening it
+  shows those models).
+  Below it three groups: **Connected** (a key, a sign-in or a running local
+  server, shown in pickers), **Hidden from pickers** (connected, no chip:
+  the group says it), then **Add a provider**: the first four and "Show N
   more" for the rest. A provider to add shows a Connect button where the
-  status chip would be, never a "Not connected" chip. Phones have the same
-  split.
+  status chip would be, never a "Not connected" chip. An open provider is a
+  card of its own, 8px from the rows around it, so its end is plain. Inside
+  it, Docs is a link after the description, and the models get a filter
+  only from 11 up. Phones have the same groups.
 - **Rows.** A row that opens a page is a `PanelLinkRow`: label, hint, a
   count on the right, then a chevron (the external-link mark for a page
   outside the app). A right-hand chevron always means "opens a page". A row
@@ -201,8 +226,19 @@ Settings adds its own shell on top:
 **Automations** use the same primitives in the overlay and the canvas's
 Automations tab. Spacing there keys off container queries (`@xl:`), not
 the viewport, so the narrow dock stays usable. The task list is full-bleed
-`divide-y` rows on the rail tone; a task's detail reads Status tiles, then
-Runs in, Schedule, Prompt and Dates sections. The schedule is said in
+`divide-y` rows on the rail tone, grouped by workspace under a heading with
+its count (the chat's workspace first, then by name). A row's second line
+says the schedule, then what matters now: "a run waits on you" (with the
+Needs you chip), "running now" (with the Running chip and its spinner),
+"paused", how the last run went, or the next run. A
+task's detail reads, in order: the header (name; schedule · workspace; Run
+now, Edit, ⋯), the failed-run callout, a Status strip (Status, Next run,
+Last run, Runs), **Recent runs** (the newest five, each with its status
+mark and age, opening its session; then Show all N), Does (the prompt),
+**Where and when** (Workspace, Replies go to, Time zone) in one card, and a
+muted "Created … · edited …" line. A task that replies in one session shows
+that session ("Every run replies here") in place of Recent runs, and a task
+that has not run shows neither. The schedule is said in
 words wherever a cron expression has them ("weekdays at 09:00"); the
 expression itself shows in Full detail, or when it has no wording. The form
 is two pages: three questions (What should it do?, When?, Where?) and where
@@ -222,10 +258,22 @@ long-press menu already offer them.
 Refresh, the address, the size, Rotate (a fixed size only), Console, Comment
 and Open in browser. On a phone the bar is at the bottom with the address
 as a pill above the tools; Console and Open in browser share "⋯", and
-Comment keeps a button of its own.
+Comment keeps a button of its own, a speech bubble with the word (icon only
+when Rotate shares the row). While the page is read downward a phone's bar
+shrinks to one line naming the page (and its errors); scrolling up or a tap
+brings the tools back. It stays whole while commenting or with the console
+open.
 
-- **Address.** At rest it shows the address without `http://` (`https://`
-  stays); focused, the whole address, selected, over three groups of eight
+- **The tab** says the page's `<title>`; without one, the file it shows or
+  the server's host. A new tab opens the page the chat named last, else the
+  last page opened here, else `localhost:5173`.
+- **Nothing to show.** When nothing answers at the address, or the page
+  could not be opened, the tab says why and lists up to six pages to open
+  instead (the address field's groups, in order).
+
+- **Address.** At rest it leads with what names the page, a file's name or
+  a server's host, the folder or path muted after it and cut from its start;
+  going to an address leaves the field, as in a browser. Focused, the whole address, selected, over three groups of eight
   rows at most: **Mentioned in this session** (HTML files and local addresses
   from the messages, the `preview` calls and the files `patch` wrote,
   newest first), **Recent** (addresses and files, per workspace, on this
@@ -244,12 +292,16 @@ Comment keeps a button of its own.
   phone the list is one row ("3 comments ▴") that opens, with Clear inside,
   and Send to agent returns to the chat, where the comments are.
 - **Console.** Errors, Warnings and All, each with its count; it opens on
-  Errors when there are any (the badge counts those), keeps the newest line
-  in view until the list is scrolled up, and closes from its own ×. A phone's
-  "⋯" carries the same count, and its row reads **Hide console** while open.
+  Errors when there are any, keeps the newest line in view until the list is
+  scrolled up, and closes from its own ×. A "N errors" chip at the end of
+  the address opens it (no badge on a button). **Send to agent** puts the
+  last 20 errors and the page's address into the composer as a paragraph,
+  unsent, and returns a phone to the chat. A phone's "⋯" row reads **Hide
+  console** while open.
 - **Size.** A fixed size draws a caption under the page, "390 × 844 · 62%"
-  (the scale is left out at 100%); in Responsive the size shows for a moment
-  while the panel is resized. A phone's size button takes the pressed fill
+  (the scale is left out at 100%); in Responsive the size button says the
+  page's size for a moment while the panel is resized (not on a phone),
+  never over the page. A phone's size button takes the pressed fill
   while a fixed size is chosen.
 - **A public site** (desktop app on a Mac) is a tab of its own with the
   same bar, plus the agent's access to the site (a picker beside the size:

@@ -5,6 +5,7 @@
  * version and its update sit on its row in Settings → Local servers.
  */
 import { useEffect, useRef, useState } from 'react'
+import { useNavigate } from '@tanstack/react-router'
 import { AlertTriangle } from 'lucide-react'
 
 import { PRIVACY_URL } from '@/components/AiDataConsent'
@@ -19,11 +20,11 @@ import { Chip, type ChipTone } from '@/components/ui/chip'
 import { ConfirmDialog } from '@/components/ui/confirm-dialog'
 import { PanelLinkRow } from '@/components/ui/link-row'
 import { SectionCard } from '@/components/ui/section-card'
-import { Seal, Wordmark } from '@/components/brand/Logo'
+import { Mark, Name } from '@/components/brand/Logo'
 import { isMobileApp } from '@/lib/mobile-app'
 import { getPlatform } from '@/hooks/use-platform'
 import { clientLabel, clientVersion, versionSkew, WEB_BUILD_VERSION } from '@/lib/app-version'
-import { checkForUpdates, downloadUpdate, hasInAppUpdates, installUpdate, updatesByPackage, type UpdateStatus } from '@/lib/updater'
+import { asksForPassword, checkForUpdates, downloadUpdate, hasInAppUpdates, installUpdate, readUpdateState, restartTimeoutMs, type UpdateStatus } from '@/lib/updater'
 import { openExternalUrl } from '@/lib/open-external'
 import { cn } from '@/lib/utils'
 import { useHealthQuery } from '@/queries/useHealthQuery'
@@ -32,6 +33,9 @@ import { Switch } from '@/components/ui/switch'
 import { dispatchAppEvent, APP_EVENTS } from '@/lib/app-events'
 import { failureToast } from '@/lib/failure-toast'
 import { useGettingStartedStore } from '@/stores/useGettingStartedStore'
+import { useIsPhone } from '@/hooks/use-is-phone'
+import { startNewSession } from '@/lib/new-session'
+import { getChatWorkspaceEntry, loadLastWorkspace } from '@/utils/workspace'
 import { useSettingsStore } from '@/stores/useSettingsStore'
 import { useToastStore } from '@/stores/useToastStore'
 import { errorMessage } from '@/utils/errors'
@@ -42,7 +46,6 @@ import { aboutUpdateMachine, UPDATE_IDLE, type AboutUpdateEvent, type UpdateActi
 
 const TAGLINE = 'The coding agent that shows its work'
 const WEBSITE_URL = 'https://openagentd.dev'
-const RELEASES_URL = 'https://github.com/lthoangg/openagentd/releases/latest'
 
 /** "See release notes" reads as the link it is, like every other link in Settings. */
 const RELEASE_NOTES_LINK = 'mt-1.5 underline decoration-(--color-border-strong) hover:decoration-current'
@@ -51,9 +54,9 @@ function IdentityCard({ version }: { version?: string }) {
   return (
     <SectionCard>
       <div className="flex items-center gap-4 px-4 py-5 sm:px-5">
-        <Seal size={56} className="shrink-0 text-(--color-text)" />
+        <Mark size={56} className="shrink-0 text-(--color-text)" />
         <div className="min-w-0 flex-1">
-          <Wordmark height={20} title="OpenAgentd" className="block text-(--color-text)" />
+          <Name height={20} title="OpenAgentd" className="block text-(--color-text)" />
           <p className={cn('mt-0.5', TEXT.hint)}>{TAGLINE}</p>
           {/* The version itself is under Version, once. */}
           {version && <ReleaseNotesButton className={RELEASE_NOTES_LINK} version={version} />}
@@ -79,7 +82,6 @@ function useClientVersion(): string | undefined {
 function appUpdateAdvice(): string {
   const { isTauri, os } = getPlatform()
   if (isTauri && os === 'ios') return 'Update it from TestFlight or the App Store'
-  if (updatesByPackage()) return 'Install the newer .deb'
   return 'Update the app'
 }
 
@@ -112,7 +114,7 @@ function VersionSection({ client, server }: { client?: string; server?: string }
   return (
     <PanelSection title="Version" flush>
       <PanelRow label={clientLabel()} description="The app on this device.">
-        <span className="font-mono text-sm text-(--color-text)">{client ? `v${client}` : 'unknown'}</span>
+        <span className="text-sm tabular-nums text-(--color-text)">{client ? `v${client}` : 'unknown'}</span>
       </PanelRow>
       {skew ? (
         <p
@@ -133,22 +135,6 @@ function VersionSection({ client, server }: { client?: string; server?: string }
 
 // ── Updates ───────────────────────────────────────────────────────────────
 
-/** Linux: the app is a .deb, which nothing inside the app can replace. */
-function PackageUpdatesSection() {
-  return (
-    <PanelSection title="Updates" flush>
-      <PanelRow
-        label={clientLabel()}
-        description="To update, install the newer .deb from the releases page, or run the install command again."
-      >
-        <Button size="sm" variant="secondary" onClick={() => void openExternalUrl(RELEASES_URL)}>
-          Open releases page
-        </Button>
-      </PanelRow>
-    </PanelSection>
-  )
-}
-
 function UpdatesSection() {
   // One action at a time and the updater's last word (about-update-state).
   // A ref, so a second press in the same frame finds the first running;
@@ -164,6 +150,16 @@ function UpdatesSection() {
   const [confirmRestart, setConfirmRestart] = useState(false)
   const mobile = isMobileApp()
 
+  // The desktop shell may have an update ready already.
+  useEffect(() => {
+    if (mobile) return
+    void readUpdateState().then((state) => {
+      if (state.status !== 'downloaded') return
+      aboutUpdate.current = aboutUpdateMachine.transition(aboutUpdate.current, { type: 'known', status: state })
+      setUpdate(aboutUpdate.current)
+    }).catch(() => {})
+  }, [mobile])
+
   /** Starts an action unless one runs; false when it did not start. */
   const begin = (event: Extract<AboutUpdateEvent, { type: UpdateAction }>): boolean => {
     if (!aboutUpdateMachine.can(aboutUpdate.current, event)) return false
@@ -174,10 +170,10 @@ function UpdatesSection() {
   async function onCheck() {
     if (!begin({ type: 'check' })) return
     try {
-      const found = await checkForUpdates(false)
+      const found = await checkForUpdates()
       // The desktop's one decision is the restart, as in the update notice:
-      // a found update downloads without a second button. Android asks first
-      // (an APK, on what may be mobile data).
+      // the shell downloads a found update, and this waits for it. Android
+      // asks first (an APK, on what may be mobile data).
       if (found.status === 'available' && !mobile) {
         move({ type: 'progress', status: { ...found, status: 'downloading' } })
         move({ type: 'settled', status: await downloadUpdate() })
@@ -212,13 +208,12 @@ function UpdatesSection() {
       return
     }
     try {
-      const RESTART_TIMEOUT_MS = 60_000
       await Promise.race([
         installUpdate(),
         new Promise<never>((_, reject) =>
           setTimeout(
             () => reject(new Error('Restart timed out. Quit and reopen OpenAgentd.')),
-            RESTART_TIMEOUT_MS,
+            restartTimeoutMs(),
           ),
         ),
       ])
@@ -240,10 +235,10 @@ function UpdatesSection() {
         }
         description={
           <>
-            <span role="status">{status?.status === 'error' ? FAILED[action] : statusDescription(status, mobile)}</span>
+            <span role="status" className="block">{status?.status === 'error' ? FAILED[action] : statusDescription(status, mobile)}</span>
             {status?.status === 'error' && <ErrorDetails of={`the update ${action === 'check' ? 'check' : action}`} error={status.message} />}
             {showNotes ? (
-              <ReleaseNotesButton className="mt-1.5 block" version={status.version!} fallbackNotes={status.notes} />
+              <ReleaseNotesButton className="mt-1.5" version={status.version!} fallbackNotes={status.notes} />
             ) : null}
           </>
         }
@@ -269,7 +264,7 @@ function UpdatesSection() {
         title={mobile ? 'Install the update?' : 'Restart OpenAgentd to update?'}
         description={mobile
           ? 'Android asks you to confirm. OpenAgentd closes while it updates; agents keep running on the server.'
-          : 'OpenAgentd restarts to finish the update. Running agents stop for the restart and resume when it is back.'}
+          : `${asksForPassword() ? 'Linux asks for your password first. ' : ''}OpenAgentd restarts to finish the update. Running agents stop for the restart and resume when it is back.`}
         confirmLabel={mobile ? 'Install update' : 'Restart to update'}
         onConfirm={() => { void onInstall() }}
       />
@@ -307,7 +302,8 @@ function statusDescription(status: UpdateStatus | null, mobile = false): string 
   }
   if (status.status === 'downloading') return `Downloading OpenAgentd ${status.version}…`
   if (status.status === 'downloaded') {
-    return mobile ? `OpenAgentd ${status.version} is ready to install.` : `OpenAgentd ${status.version} is ready. It installs when the app restarts.`
+    if (mobile) return `OpenAgentd ${status.version} is ready to install.`
+    return `OpenAgentd ${status.version} is ready. It installs when the app restarts${status.installs_on_quit ? ' or quits' : ''}.${asksForPassword() ? ' Linux asks for your password.' : ''}`
   }
   if (status.status === 'installing') {
     return mobile ? 'Opening the installer…' : 'Installing the update. OpenAgentd will restart when installation completes.'
@@ -354,11 +350,17 @@ function UsageCountSection() {
 
 /** The intro again: the question and the tips, on a new session. */
 function GettingStartedSection() {
+  const phone = useIsPhone()
+  const navigate = useNavigate()
   const show = () => {
     useGettingStartedStore.getState().offer()
     useSettingsStore.getState().closeSettings()
+    const workspace = loadLastWorkspace()?.path ?? getChatWorkspaceEntry()?.path
+    // A phone's Settings sits over Sessions, where the chat's handler has no
+    // workspace and changes nothing on screen: push the new draft from here.
+    if (phone && workspace) startNewSession({ navigate, workspace })
     // An event, not the key: Settings still blocks keys until it unmounts.
-    dispatchAppEvent(APP_EVENTS.newSession)
+    else dispatchAppEvent(APP_EVENTS.newSession)
   }
   return (
     <PanelSection title="Getting started" flush>
@@ -397,7 +399,6 @@ export function AboutSettingsPage() {
 
       {/* Updates come from the desktop and mobile shells; the browser build has none. */}
       {hasInAppUpdates() && <UpdatesSection />}
-      {updatesByPackage() && <PackageUpdatesSection />}
 
       <GettingStartedSection />
 

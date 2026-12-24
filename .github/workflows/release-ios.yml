@@ -43,10 +43,24 @@ jobs:
     # macos-26 only has Xcode 26. The Package step checks the SDK used.
     runs-on: xcode-27
     timeout-minutes: 120
+    # The CI gate below lists workflow runs, which needs actions: read; a
+    # job-level permissions block replaces the workflow's. Dispatched with
+    # --ref v<version>, the checkout is the tag's commit: the gate checks
+    # that commit, not GITHUB_SHA.
+    permissions:
+      contents: read
+      actions: read
     outputs:
       version: ${{ steps.version.outputs.version }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      # Past releases shipped on commits whose CI failed: the dispatch
+      # never looked. The gate checks the checked-out commit's push runs.
+      - name: Refuse to release a commit whose CI did not pass
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: scripts/check_release_ci.sh
 
       - name: Show the Xcode in use
         run: xcodebuild -version && xcrun --sdk iphoneos --show-sdk-version
@@ -88,7 +102,7 @@ jobs:
 
       - name: Install cargo-binstall
         if: steps.cache-tauri-cli.outputs.cache-hit != 'true'
-        uses: taiki-e/install-action@062d82859d20a0f57c83c675991076a8024f2d02 # v2.91.1
+        uses: taiki-e/install-action@501bf3595e5fdb7b77ce4ef5d2296dfecfe6602c # v2.91.3
         with:
           tool: cargo-binstall
 

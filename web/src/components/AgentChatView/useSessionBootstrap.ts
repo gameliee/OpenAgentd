@@ -36,6 +36,8 @@ import { backgroundSuspendsSockets } from '@/hooks/use-platform'
 import { shellResumed } from '@/lib/shell-resume'
 import { isDirectUserBlock } from '@/stores/useAgentStore/helpers'
 import { topBlockingLayer } from '@/lib/keyboard/layers'
+import { isVimModeAvailable } from '@/lib/keyboard/vim-availability'
+import { useDisplayPrefsStore } from '@/stores/useDisplayPrefsStore'
 import { composerDrafts } from '@/lib/composer-drafts'
 import { returnToComposer } from './heldMessages'
 import { nextPaint } from '@/lib/next-paint'
@@ -381,6 +383,10 @@ export function useSessionBootstrap({
     if (isMobile || paletteOpen || !workspace || isSessionLoading) return
 
     const handler = (e: KeyboardEvent) => {
+      // Vim mode owns every bare key from the moment it is on, also while its
+      // key table is still loading. Where the mode is unavailable (phone,
+      // touch), a stored switch leaves this draft focus path as it is.
+      if (useDisplayPrefsStore.getState().vimMode && isVimModeAvailable()) return
       if (e.defaultPrevented || e.ctrlKey || e.metaKey || e.altKey) return
       if (e.key.length !== 1 || e.key.trim().length === 0) return
       if (isEditableTarget(e.target)) return

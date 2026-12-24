@@ -12,7 +12,8 @@
  * open session, a pane's active tab), its first focusable control, or the
  * area itself (made focusable with ``tabindex=-1``). An area marked
  * ``data-region-self`` (the transcript) takes focus itself unless focus was
- * in it before, so the arrow and page keys scroll it.
+ * in it before, so the arrow and page keys scroll it. Vim's command keys use
+ * the same areas (``lib/keyboard/vim-region-focus``).
  */
 import type { KeyChord } from '@/lib/keyboard/chord'
 
@@ -75,7 +76,9 @@ export function enterRegion(region: HTMLElement): HTMLElement {
   const remembered = lastFocused.get(region)
   if (region.hasAttribute('data-region-self') && !canFocus(remembered, region)) return focusSelf(region)
   const marked = region.querySelector<HTMLElement>('[data-region-entry]')
-  const current = region.querySelector<HTMLElement>('[aria-current="page"], [aria-current="true"]')
+  // The sidebar's unsaved "New session" row is current but no control.
+  const current = Array.from(region.querySelectorAll<HTMLElement>('[aria-current="page"], [aria-current="true"]'))
+    .find((el) => el.matches('a[href], button, [tabindex]'))
   const first = Array.from(region.querySelectorAll<HTMLElement>(FOCUSABLE)).find((el) => canFocus(el, region))
   const target = [remembered, marked, current, first].find((el) => canFocus(el, region))
   if (target) {
@@ -85,20 +88,26 @@ export function enterRegion(region: HTMLElement): HTMLElement {
   return focusSelf(region)
 }
 
-function focusSelf(region: HTMLElement): HTMLElement {
+/** Focus the area itself, not a control in it. */
+export function focusSelf(region: HTMLElement, options?: FocusOptions): HTMLElement {
   if (!region.hasAttribute('tabindex')) region.setAttribute('tabindex', '-1')
-  region.focus()
+  region.focus(options)
   return region
+}
+
+/** The area after (``1``) or before (``-1``) the one holding ``from``; null when there is none. */
+export function adjacentRegion(delta: 1 | -1, from: Element | null, root: ParentNode = document): HTMLElement | null {
+  const regions = visibleRegions(root)
+  if (regions.length === 0) return null
+  const current = from ? regions.findIndex((region) => region.contains(from)) : -1
+  const next = current < 0
+    ? (delta === 1 ? 0 : regions.length - 1)
+    : (current + delta + regions.length) % regions.length
+  return regions[next]
 }
 
 /** Move to the next (``1``) or previous (``-1``) area; null when there is none. */
 export function cycleRegion(delta: 1 | -1, root: ParentNode = document): HTMLElement | null {
-  const regions = visibleRegions(root)
-  if (regions.length === 0) return null
-  const active = document.activeElement
-  const current = active ? regions.findIndex((region) => region.contains(active)) : -1
-  const next = current < 0
-    ? (delta === 1 ? 0 : regions.length - 1)
-    : (current + delta + regions.length) % regions.length
-  return enterRegion(regions[next])
+  const region = adjacentRegion(delta, document.activeElement, root)
+  return region ? enterRegion(region) : null
 }

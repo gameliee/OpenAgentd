@@ -38,7 +38,7 @@ import {
 } from '@/stores/useSettingsStore'
 
 /** The pages in the sidebar: every section but an editor. */
-export type TopLevelSection = Exclude<SettingsSection, `${string}-new` | `${string}-edit`>
+export type TopLevelSection = Exclude<SettingsSection, `${string}-new` | `${string}-edit` | 'account_devices-account'>
 
 type SettingsGroupId = 'general' | 'agent' | 'remote' | 'extensions' | 'footer'
 
@@ -74,6 +74,8 @@ export interface SettingsSectionDef {
   capability?: string
   /** Shown only inside the desktop app (it controls the builtin backend). */
   desktopOnly?: boolean
+  /** Shown on a touch phone only once a hardware keyboard has been used (`useHardwareKeyboard`). */
+  keyboardOnly?: boolean
   /**
    * Shown in the desktop and phone apps whatever the server offers (they
    * reach the account themselves); elsewhere only with `capability`.
@@ -84,15 +86,15 @@ export interface SettingsSectionDef {
 const SECTION_DEFS = {
   // General: how the app looks and how sessions show on this device, then the desktop app's own.
   appearance: { label: 'Appearance', description: 'Theme and text size', keywords: ['general', 'look', 'dark mode'], icon: Palette, group: 'general' },
-  keyboard: { label: 'Keyboard shortcuts', description: 'Change any shortcut, for the app and for plugins', keywords: ['general', 'keys', 'keymap', 'keybindings', 'hotkeys', 'rebind'], icon: Keyboard, group: 'general', capability: 'api.keybindings' },
-  chat: { label: 'Session view', description: 'How much detail sessions show, and when previews open', keywords: ['general', 'transcript'], icon: MessageSquare, group: 'general' },
+  keyboard: { label: 'Keyboard shortcuts', description: 'Change any shortcut, for the app and for plugins', keywords: ['general', 'keys', 'keymap', 'keybindings', 'hotkeys', 'rebind'], icon: Keyboard, group: 'general', capability: 'api.keybindings', keyboardOnly: true },
+  chat: { label: 'Session view', description: 'How much detail sessions show, how wide they are, and when previews open', keywords: ['general', 'transcript'], icon: MessageSquare, group: 'general' },
   desktop: { label: 'Desktop app', description: 'Open at login, the notch', keywords: ['general', 'desktop', 'this mac', 'startup'], icon: AppWindow, group: 'general', desktopOnly: true },
   // Agent: what it runs on, then what it may use and what it remembers.
   models: { label: 'Model providers', description: 'Providers, keys and accounts', keywords: ['agent', 'models', 'providers', 'provider', 'api keys', 'tokens', 'credentials', 'environment variables'], icon: KeyRound, group: 'agent' },
   agents: { label: 'Agents', description: 'Agent files: the model and instructions of each', keywords: ['agent', 'agent profile', 'profiles', 'openagentd.md', 'default model', 'subagent', 'helper', 'team', 'persona', 'role', 'instructions'], icon: Bot, group: 'agent' },
   tools: { label: 'Tools', description: 'Built-in tools the agent can use', keywords: ['agent', 'built-in tools', 'capabilities'], icon: Wrench, group: 'agent' },
   permissions: { label: 'Permissions', description: 'Which tool calls run, ask first, or are refused', keywords: ['agent', 'approval', 'approve', 'allow', 'deny', 'ask', 'rules', 'restricted', 'developer', 'preset', 'ask first', 'shell off'], icon: ShieldCheck, group: 'agent' },
-  web_search: { label: 'Web search', description: 'Free search, Exa, Firecrawl and your models, in order', keywords: ['agent', 'exa', 'firecrawl', 'search api key', 'search engine', 'duckduckgo', 'google search', 'fallback'], icon: Globe, group: 'agent' },
+  web_search: { label: 'Web search', description: 'Free search, Exa, Firecrawl, treg and your models, in order', keywords: ['agent', 'exa', 'firecrawl', 'treg', 'search api key', 'search engine', 'duckduckgo', 'google search', 'fallback'], icon: Globe, group: 'agent' },
   memory: { label: 'Memory', description: 'Markdown pages shared by every session', keywords: ['agent'], icon: BookOpen, group: 'agent' },
   sessions: { label: 'Sessions', description: 'Titles, summaries and goals, and how long history is kept', keywords: ['agent', 'sessions', 'session titles', 'context', 'goals', 'retention', 'history'], icon: MessagesSquare, group: 'agent' },
   workspaces: { label: 'Workspaces', description: 'Messages and groups across workspaces', keywords: ['agent'], icon: FolderTree, group: 'agent' },

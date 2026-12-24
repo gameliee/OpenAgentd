@@ -1,12 +1,12 @@
 import { memo, useEffect, useMemo, useRef } from 'react'
 import type React from 'react'
-import { Bot, Loader2, MoreHorizontal, Pin, PinOff, Trash2 } from 'lucide-react'
+import { Bot, Loader2, MoreHorizontal, Pin, PinOff, Timer, Trash2 } from 'lucide-react'
 import type { SessionResponse } from '@/api/types'
 import { useUnreadStore } from '@/stores/useUnreadStore'
 import { formatRelativeDate } from '@/utils/format'
 import { workspaceLabel } from '@/utils/workspace'
 import { useCompactRelative } from '@/hooks/useCompactRelative'
-import { sessionActivityTime } from './helpers'
+import { automationFoldKey, sessionActivityTime, sessionListTitle } from './helpers'
 import { LongPressButton } from '@/components/ui/long-press-button'
 import { InlineTitleInput } from '@/components/ui/inline-title-input'
 import { AnimatedTitle, useTitleWash } from '@/components/ui/animated-title'
@@ -81,18 +81,21 @@ function SessionRowView({
   agentRow = false,
   agentsOpen = false,
   onAgentsToggle,
+  runRow = false,
+  runsOpen = false,
+  onRunsToggle,
 }: {
   session: SessionResponse
   isCurrent: boolean
   isEditing: boolean
   path: string
-  /** Worktree the session runs in, when the list spans several checkouts. */
+  /** Worktree or subfolder the session runs in, when the list spans several checkouts. */
   checkoutName: string | null
   /** Where the session lives (workspace name), for lists across workspaces. */
   contextLabel?: string | null
   /**
-   * Show the age at rest. The workspace and worktree are in the row's tooltip
-   * (on touch with long-press sheets, which has no tooltip, they stay on the row).
+   * Show the age at rest, and the checkout's name. The workspace is in the row's
+   * tooltip (on touch with long-press sheets, which has no tooltip, on the row).
    */
   showDetails?: boolean
   mobileLongPressActions: boolean
@@ -111,6 +114,16 @@ function SessionRowView({
   agentsOpen?: boolean
   /** Fold or unfold the session's agents; omit to leave the row without its agents chip. */
   onAgentsToggle?: (sessionId: string) => void
+  /** A run's row in its automation's fold: its title ("Run 6") is enough. */
+  runRow?: boolean
+  /** The automation's runs are unfolded under this row. */
+  runsOpen?: boolean
+  /**
+   * Fold or unfold the runs of the automation this row stands for (its
+   * ``automation`` summary, on a list that folds runs), by
+   * ``automationFoldKey``; omit to show the row as a plain session.
+   */
+  onRunsToggle?: (foldKey: string) => void
 }) {
   const unread = useUnreadStore((state) => state.ids.includes(session.id))
   const failed = useUnreadStore((state) => state.failed.includes(session.id))
@@ -169,7 +182,12 @@ function SessionRowView({
   // An agent's title starts with its handle (`agent#2: Map the flow`); the
   // row shows the handle at the end instead, so the task leads.
   const handlePrefix = agentRow && session.agent_name ? `${session.agent_name}: ` : null
-  const rowTitle = handlePrefix && sessionTitle.startsWith(handlePrefix) ? sessionTitle.slice(handlePrefix.length) : sessionTitle
+  // The row that stands for an automation's runs is named after the
+  // automation; a run elsewhere says which automation it is from.
+  const automation = onRunsToggle && session.automation ? session.automation : null
+  const listTitle = automation ? automation.name : runRow ? sessionTitle : sessionListTitle(session)
+  const rowTitle = handlePrefix && sessionTitle.startsWith(handlePrefix) ? sessionTitle.slice(handlePrefix.length) : listTitle
+  const runsChip = automation && automation.runs > 1 ? automation : null
   return (
     // data-flip-id: the list slides this row when it moves.
     <div className="space-y-px" data-flip-id={session.id}>
@@ -182,7 +200,7 @@ function SessionRowView({
         className={`group/row flex h-(--spacing-list-row) items-center rounded-control pr-1 transition-colors duration-(--motion-instant) ${listRowSurface(isCurrent)}`}
       >
         {/* The title keeps its natural width (basis auto) so, when space
-            runs out, the worktree tag beside it gives way first. */}
+            runs out, the names beside it give way first. */}
         <div className="min-w-0 flex-[1_1_auto]">
         {isEditing ? (
           <div className="flex h-(--spacing-list-row) min-w-0 items-center gap-1.5 px-1.5 text-xs">
@@ -199,7 +217,7 @@ function SessionRowView({
         // A ``title``, drawn by the app's title layer: a long session list
         // mounted a full tooltip component per row.
         <LongPressButton
-                title={[sessionTitle, session.read_only && 'read-only', stateWord, contextLabel, checkoutName && `worktree ${checkoutName}`, sessionDate, draft && `Draft: ${draft}`].filter(Boolean).join(' · ')}
+                title={[automation ? `${automation.name} · ${sessionTitle}` : rowTitle, session.read_only && 'read-only', stateWord, contextLabel, checkoutName, sessionDate, draft && `Draft: ${draft}`].filter(Boolean).join(' · ')}
                 enabled={mobileLongPressActions}
                 onLongPress={() => onSessionLongPress(session)}
                 type="button"
@@ -229,10 +247,18 @@ function SessionRowView({
                 <AnimatedTitle
                   text={rowTitle}
                   sessionId={session.id}
-                  className={`flex-1 ${isCurrent || status !== 'idle' ? 'text-(--color-text)' : ''}`}
+                  className={`flex-auto ${isCurrent || status !== 'idle' ? 'text-(--color-text)' : ''}`}
                 />
-                {handle && <span data-agent-handle className="max-w-[40%] shrink-0 truncate pl-1 font-mono text-meta text-(--color-text-muted)">{handle}</span>}
-                {checkoutName && <span className="sr-only">{`, in worktree ${checkoutName}`}</span>}
+                {handle && <span data-agent-handle className="max-w-[40%] shrink-0 truncate pl-1 font-mono phone:font-sans text-meta text-(--color-text-muted)">{handle}</span>}
+                {/* Inside the button, so a click on the name opens the row. It takes
+                    the width it needs up to a cap: beside a long title, a name that
+                    gave way was cut to about five letters. */}
+                {checkoutName && showDetails && (
+                  <span data-checkout-tag className="max-w-18 shrink-0 truncate font-mono phone:max-w-24 phone:font-sans text-meta text-(--color-text-muted)" aria-hidden="true">
+                    {checkoutName}
+                  </span>
+                )}
+                {checkoutName && <span className="sr-only">{`, in ${checkoutName}`}</span>}
                 {contextLabel && <span className="sr-only">{`, in ${contextLabel}`}</span>}
                 {sentFromName && <span className="sr-only">{`, sent from ${sentFromName}`}</span>}
                 {pinned && <span className="sr-only">, pinned</span>}
@@ -243,15 +269,10 @@ function SessionRowView({
         </div>
         {/* Meta slot: at rest it reads the age and nothing else; hover/focus
             swaps it for the row actions in the same place, so neither
-            covers the title. Where the session lives (its
-            workspace and worktree) is in the row's tooltip. Touch with
+            covers the title. The session's workspace is in the row's
+            tooltip. Touch with
             long-press sheets has no tooltip and no hover, so there the place
             stays on the row, after the title, giving way first when narrow. */}
-        {mobileLongPressActions && checkoutName && !isEditing && (
-          <span className={`ml-1 inline-flex min-w-12 max-w-24 shrink-2 items-center gap-0.5 text-meta text-(--color-text-muted) ${ageVisibility}`} aria-hidden="true">
-            <span data-checkout-tag className="truncate">{checkoutName}</span>
-          </span>
-        )}
         {mobileLongPressActions && contextLabel && !agentRow && !isEditing && (
           <span
             data-context-label
@@ -275,7 +296,7 @@ function SessionRowView({
                 e,
               )
             }}
-            className="ml-1 inline-flex min-w-8 max-w-24 shrink-2 items-center gap-0.5 rounded-md font-mono text-meta text-(--color-text-muted) hover:text-(--color-text)"
+            className="ml-1 inline-flex min-w-8 max-w-24 shrink-2 items-center gap-0.5 rounded-md font-mono phone:font-sans text-meta text-(--color-text-muted) hover:text-(--color-text)"
             aria-label={`Open the session that sent this, in ${sentFromName}`}
             title={`Sent from ${sentFrom.title ? `"${sentFrom.title}" in ` : ''}${sentFromName}`}
           >
@@ -307,6 +328,27 @@ function SessionRowView({
             onClick={(e) => {
               e.stopPropagation()
               onAgentsToggle?.(session.id)
+            }}
+            className="shrink-0"
+          />
+        )}
+        {/* An automation's runs fold under the row that stands for them,
+            as agents do under their lead. */}
+        {runsChip && automation && !isEditing && (
+          <CountChip
+            icon={Timer}
+            count={runsChip.runs}
+            active={runsOpen}
+            expanded={runsOpen}
+            mark={runsChip.needs_you
+              ? <span data-runs-needs-you className="size-1.5 shrink-0 rounded-full bg-(--accent-orange-text)" aria-hidden="true" />
+              : runsChip.running ? <Loader2 size={12} className="shrink-0 animate-spin" aria-hidden="true" /> : undefined}
+            aria-expanded={runsOpen}
+            aria-label={`${runsOpen ? 'Fold' : 'Show'} ${runsChip.runs} runs of ${automation.name}${runsChip.needs_you ? ', one needs you' : runsChip.running ? ', running' : ''}`}
+            title={runsOpen ? 'Fold runs' : 'Show runs'}
+            onClick={(e) => {
+              e.stopPropagation()
+              onRunsToggle?.(automationFoldKey(session.workspace ?? path, automation.name))
             }}
             className="shrink-0"
           />
@@ -447,7 +489,7 @@ export function DraftSessionRow({ label = null }: { label?: string | null }) {
     >
       <span className="size-3 shrink-0" aria-hidden="true" />
       <span className="min-w-0 flex-1 truncate">New session</span>
-      {label && <span className="max-w-[40%] shrink-0 truncate font-mono text-meta text-(--color-text-muted)">{label}</span>}
+      {label && <span title={label} className="max-w-[40%] shrink-0 truncate font-mono phone:font-sans text-meta text-(--color-text-muted)">{label}</span>}
     </div>
   )
 }

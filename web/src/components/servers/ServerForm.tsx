@@ -1,6 +1,7 @@
-import { useEffect, useRef } from 'react'
+import { useEffect, useRef, type ReactNode } from 'react'
 
 import { Button } from '@/components/ui/button'
+import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import { Field } from '@/components/ui/field'
 import { Input } from '@/components/ui/input'
 import { TEXT } from '@/components/settings/tokens'
@@ -27,10 +28,12 @@ export function ServerForm({
   onAccessKeyChange,
   onServerNameChange,
   error,
+  keyReadFailed = false,
   tested,
   pending,
   onSave,
   onCancel,
+  sheet = false,
 }: {
   mode: 'add' | 'edit'
   /** The edited computer's name; `null` for a new one. */
@@ -42,11 +45,21 @@ export function ServerForm({
   onAccessKeyChange: (value: string) => void
   onServerNameChange: (value: string) => void
   error: string | null
+  /**
+   * The edited computer's stored key read failed: the empty field is not
+   * "no key", and the form says so beside it.
+   */
+  keyReadFailed?: boolean
   /** The address and key as typed already passed a test (a scanned code is tested on arrival). */
   tested: boolean
   pending: boolean
   onSave: () => void
   onCancel: () => void
+  /**
+   * Inside a form sheet (``DialogContent sheet``): the sheet's bar carries
+   * the title, Cancel and Connect, so the form draws neither.
+   */
+  sheet?: boolean
 }) {
   const touchForm = useTouchFirst()
   const urlRef = useRef<HTMLInputElement>(null)
@@ -88,8 +101,8 @@ export function ServerForm({
         onCancel()
       }}
     >
-      <p className={cn('px-4 pt-4', TEXT.title)}>{title}</p>
-      <div ref={fieldsRef} className="grid gap-y-5 px-4 py-4">
+      {sheet ? <DialogHeader><DialogTitle>{title}</DialogTitle></DialogHeader> : <p className={cn('px-4 pt-4', TEXT.title)}>{title}</p>}
+      <div ref={fieldsRef} className={cn('grid gap-y-5', sheet ? 'py-2' : 'px-4 py-4')}>
         <Field label="Address" htmlFor="app-backend-url">
           <Input
             ref={urlRef}
@@ -116,6 +129,11 @@ export function ServerForm({
             enterKeyHint="next"
             className="h-9"
           />
+          {keyReadFailed ? (
+            <p role="note" className="text-meta leading-relaxed text-(--accent-orange-text)">
+              Couldn't read the saved access key. Leaving the field empty keeps it; typing a new one replaces it.
+            </p>
+          ) : null}
         </Field>
         <Field label="Name" htmlFor="app-backend-name">
           <Input
@@ -130,7 +148,7 @@ export function ServerForm({
           />
         </Field>
       </div>
-      <div className={touchForm ? 'flex flex-col gap-3 px-4 pb-4' : 'flex flex-col gap-3 px-4 pb-4 sm:flex-row sm:items-center'}>
+      <div className={sheet ? 'flex flex-col gap-3' : touchForm ? 'flex flex-col gap-3 px-4 pb-4' : 'flex flex-col gap-3 px-4 pb-4 sm:flex-row sm:items-center'}>
         <div className={cn('min-w-0 flex-1 leading-relaxed', touchForm ? 'text-meta' : 'text-xs')}>
           {error ? (
             <p role="alert" className="text-(--color-error)">{error}</p>
@@ -138,7 +156,12 @@ export function ServerForm({
             <p role="status" className="text-(--accent-green-text)">Connection successful.</p>
           ) : null}
         </div>
-        {touchForm ? (
+        {sheet ? (
+          <DialogFooter>
+            <Button type="button" onClick={onCancel} disabled={pending}>Cancel</Button>
+            <Button type="submit" variant="primary" disabled={pending}>{saveLabel}</Button>
+          </DialogFooter>
+        ) : touchForm ? (
           // Touch: one large button, with Cancel under it.
           <div className="grid gap-2">
             <Button type="submit" variant="primary" disabled={pending} className="h-11 w-full">
@@ -160,5 +183,17 @@ export function ServerForm({
         )}
       </div>
     </form>
+  )
+}
+
+/**
+ * The phone's Add by address: the form (``sheet``) in a form sheet, open
+ * while it holds one, so Connect sits in its bar above the keyboard.
+ */
+export function ServerFormSheet({ onClose, children }: { onClose: () => void; children: ReactNode }) {
+  return (
+    <Dialog open={children != null} onOpenChange={(open) => { if (!open) onClose() }}>
+      <DialogContent sheet showCloseButton={false}>{children}</DialogContent>
+    </Dialog>
   )
 }

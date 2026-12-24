@@ -39,8 +39,11 @@ import { TerminalTabButton } from '../Terminal/TerminalTabButton'
 import type { OS } from '@/hooks/use-platform'
 import { DOCK_TAB_SHORTCUTS, type AppShortcutName } from '@/lib/app-shortcuts'
 import { useShortcutLabel } from '@/lib/keyboard/hooks'
+import { useDisplayPrefsStore } from '@/stores/useDisplayPrefsStore'
 import { isMenuKey, menuPointFor } from '@/lib/focus/item-keys'
 import { matchChord } from '@/lib/keyboard/chord'
+import { isVimModeAvailable } from '@/lib/keyboard/frames'
+import { isEditableTarget } from '@/lib/keyboard/is-editable-target'
 import { useFlipReorder } from '@/hooks/useFlipReorder'
 import { cn } from '@/lib/utils'
 import { absoluteWorkspacePath } from '@/utils/workspace'
@@ -67,7 +70,8 @@ import { copyText } from '@/lib/copy-text'
 const STRIP_ICON = 14
 
 /** File, diff and commit tabs name a path or a sha: mono. Views and terminals are words. */
-const namesAPath = (tab: DockTab) => !isViewTab(tab) && tab.type !== 'terminal'
+// A page's address (or its own title) is not a path: only a file's name is set in code type.
+const namesAPath = (tab: DockTab) => !isViewTab(tab) && tab.type !== 'terminal' && !(tab.type === 'preview' && (tab.fromPage || tab.target.kind === 'url'))
 
 /** Which ends of the strip cut tabs off. */
 type Clipped = 'none' | 'start' | 'end' | 'both'
@@ -119,7 +123,7 @@ export interface DockTabBarProps {
   mobile: boolean
   os: OS
   registerTabRef: (id: string, node: HTMLButtonElement | null) => void
-  onActivate: (id: string) => void
+  onActivate: (id: string, options?: { fromStripKey?: boolean }) => void
   onClose: (id: string) => void
   /** Tab menu: close every other tab / the tabs after this one / every tab. */
   onCloseOthers?: (id: string) => void
@@ -333,6 +337,17 @@ export function DockTabBar({
     enter: 'rise',
     skip: () => drag.draggingId !== null || drag.reorderedByDrag(),
   })
+  // The active tab is shown whole, its × included: a phone's strip fits
+  // about two tabs, and a third opened at the end was cut off at the edge.
+  useEffect(() => {
+    const node = scrollerRef.current
+    const active = node?.querySelector<HTMLElement>(`[${DOCK_TAB_ATTR}="${CSS.escape(activeTabId)}"]`)
+    if (!node || !active) return
+    const box = node.getBoundingClientRect()
+    const rect = active.getBoundingClientRect()
+    if (rect.right > box.right) node.scrollLeft += rect.right - box.right
+    else if (rect.left < box.left) node.scrollLeft -= box.left - rect.left
+  }, [tabs.length, activeTabId])
   const [view, setView] = useState<StripView>(ALL_SHOWN)
   useEffect(() => {
     const node = scrollerRef.current
@@ -352,13 +367,37 @@ export function DockTabBar({
   }, [tabs.length, activeTabId])
   const overflowing = view.clipped !== 'none'
   const viewCount = tabs.filter(isViewTab).length
-  // ⌥⇧←/→ moves the focused tab one place; focus stays on it.
+  // ←/→ on a focused tab steps to the previous/next tab and takes focus with
+  // it (wrap-around, like ⌃Tab); while Vim mode is on and available on this
+  // device, Home/End go to the first/last tab and Vim's h/l and gg/G are those
+  // keys; with the mode off or on mobile, Home/End stay native. ⌥⇧←/→ moves
+  // the focused tab one place; focus stays on it.
   const handleStripKeyDown = (event: React.KeyboardEvent<HTMLDivElement>) => {
+    // A field inside a tab (the terminal's rename field) keeps its own keys.
+    if (isEditableTarget(event.target)) return
+    const target = event.target as Element
+    const id = target.closest(`[${DOCK_TAB_ATTR}]`)?.getAttribute(DOCK_TAB_ATTR)
+    const index = id ? tabs.findIndex((tab) => tab.id === id) : -1
+    const plain = !event.altKey && !event.ctrlKey && !event.metaKey && !event.shiftKey
+    const stepKey = event.key === 'ArrowLeft' || event.key === 'ArrowRight'
+    const edgeKey =
+      (event.key === 'Home' || event.key === 'End') &&
+      useDisplayPrefsStore.getState().vimMode &&
+      isVimModeAvailable()
+    if (plain && (stepKey || edgeKey)) {
+      if (index < 0 || (stepKey && tabs.length < 2)) return
+      event.preventDefault()
+      const next = edgeKey
+        ? (event.key === 'Home' ? tabs[0] : tabs[tabs.length - 1])
+        : tabs[(index + (event.key === 'ArrowRight' ? 1 : -1) + tabs.length) % tabs.length]
+      if (!next) return
+      onActivate(next.id, { fromStripKey: true })
+      focusTabButton(stripRef.current, next.id)
+      return
+    }
     if (!moveAndFocus) return
     const direction = matchChord(event.nativeEvent, MOVE_TAB_LEFT_CHORD, os) ? -1 : matchChord(event.nativeEvent, MOVE_TAB_RIGHT_CHORD, os) ? 1 : 0
     if (direction === 0) return
-    const id = (event.target as Element).closest(`[${DOCK_TAB_ATTR}]`)?.getAttribute(DOCK_TAB_ATTR)
-    const index = id ? tabs.findIndex((tab) => tab.id === id) : -1
     if (!id || index < 0) return
     event.preventDefault()
     const to = index + direction
@@ -471,7 +510,7 @@ export function DockTabBar({
             >
               <span className={cn('truncate', namesAPath(tab) && 'font-mono', preview && 'italic')}>{tab.title}</span>
               {counted && (
-                <span data-dock-tab-count="" aria-hidden="true" className="shrink-0 font-mono text-meta tabular-nums text-(--color-text-muted)">{count}</span>
+                <span data-dock-tab-count="" aria-hidden="true" className="shrink-0 font-mono phone:font-sans text-meta tabular-nums text-(--color-text-muted)">{count}</span>
               )}
             </button>
           )
@@ -513,7 +552,7 @@ export function DockTabBar({
                     sendMenu({ type: 'openList', at: { x: rect.right - OPEN_MENU_WIDTH, y: rect.bottom + 2 } })
                   }}
                   className={cn(
-                    'h-7 gap-0.5 px-1.5 py-0 font-mono text-meta tabular-nums',
+                    'h-7 gap-0.5 px-1.5 py-0 font-mono phone:font-sans text-meta tabular-nums',
                     listMenuAt !== null && 'bg-(--bg-key) text-(--color-text)',
                   )}
                   aria-label={`All tabs (${tabs.length})`}

@@ -69,13 +69,17 @@ export function useTest() {
   }
 }
 
+/** Providers whose search draws on a subscription plan rather than a bill. */
+const PLAN_NAMES: Record<string, string> = { codex: 'ChatGPT', grok: 'Grok' }
+
 function describe(s: WebSearchSource): string {
   if (s.kind === 'free') return "DuckDuckGo, then Exa's free tier · shared limits, can be slowed or blocked"
   if (s.kind === 'key') {
-    const what = s.id === 'exa' ? 'search built for AI agents' : 'web search with page descriptions'
+    const what = s.id === 'exa' ? 'search built for AI agents' : s.id === 'treg' ? 'one key routed across search providers' : 'web search with page descriptions'
     return `Key ${s.key?.hint ?? ''} · ${what}`
   }
-  const billing = s.id === 'codex' ? "uses your ChatGPT plan's limits" : `billed by ${s.provider_label ?? 'the provider'}`
+  const plan = PLAN_NAMES[s.id]
+  const billing = plan ? `uses your ${plan} plan's limits` : `billed by ${s.provider_label ?? 'the provider'}`
   return s.model ? `${s.model} · ${billing}` : `Choose the model that searches · ${billing}`
 }
 
@@ -142,7 +146,8 @@ function SourceRow({ source, rank, canTurnOff, saving, dragging, rowRef, handle,
             <span className="text-xs text-(--color-text)">{source.label}</span>
             {source.cooling && on && <Chip tone="warning">{coolingText(source.cooling)}</Chip>}
           </div>
-          <p className="mt-0.5 line-clamp-2 text-meta leading-snug text-(--color-text-muted) md:truncate">{describe(source)}</p>
+          {/* Wraps in full: cut short, a description had no way to be read. */}
+          <p className="mt-0.5 text-meta leading-snug text-pretty text-(--color-text-muted)">{describe(source)}</p>
           {source.cooling && on && <p className="text-meta text-(--color-text-subtle)">{source.cooling.reason}</p>}
         </div>
         <div className="flex shrink-0 items-center gap-2 md:gap-3">

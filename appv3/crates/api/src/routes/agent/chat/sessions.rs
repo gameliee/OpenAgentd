@@ -60,6 +60,12 @@ pub(super) async fn list_sessions(State(st): State<AppState>, q: Qs) -> ApiResul
     // `team`, oldest first, in one page.
     let parent = q.opt("parent").filter(|p| !p.is_empty()).map(|p| parse_uuid_loc(&["query", "parent"], &p)).transpose()?;
     let active_only = parent.is_none() && q.opt("active").as_deref() == Some("true");
+    // `fold_runs=true` shows an automation's runs as their newest run, which
+    // carries `automation` (the sidebar's fold); a search lists every run.
+    // `scheduled_task=<name>` lists that automation's runs (with
+    // `workspace`), newest first. Both apply to the paged list only.
+    let searching = q.opt("q").is_some_and(|t| !t.trim().is_empty());
+    let fold_runs = !searching && !active_only && parent.is_none() && pinned != Some(true) && q.opt("fold_runs").as_deref() == Some("true");
     let (sessions, next_cursor, has_more) = if let Some(parent) = parent {
         (db::list_child_sessions(&st.pool, &[parent]).await?, None, false)
     } else if active_only {
@@ -78,7 +84,8 @@ pub(super) async fn list_sessions(State(st): State<AppState>, q: Qs) -> ApiResul
         // `top_level=true` leaves out agent sessions (they fold
         // under their lead's row). A search still finds them.
         let top_level_only = title_query.is_none() && q.opt("top_level").as_deref() == Some("true");
-        let filter = db::SessionListFilter { workspaces: &workspaces, title_query, sort, pinned, top_level_only };
+        let scheduled_task = q.opt("scheduled_task").filter(|t| !t.is_empty());
+        let filter = db::SessionListFilter { workspaces: &workspaces, title_query, sort, pinned, top_level_only, fold_runs, scheduled_task: scheduled_task.as_deref() };
         let page = db::list_sessions_page(&st.pool, before.as_deref(), limit, &filter).await.map_err(|_| ApiError::unprocessable("Invalid 'before' cursor."))?;
         if let Some(cursor) = page.1.as_deref() {
             remaining = Some(db::count_sessions_before(&st.pool, cursor, &filter).await?);
@@ -108,13 +115,30 @@ pub(super) async fn list_sessions(State(st): State<AppState>, q: Qs) -> ApiResul
         let needs_you = own.iter().any(|c| snapshot.needs_input(&c.id) || snapshot.plan_in_review(&c.id));
         Some(json!({"count": own.len(), "running": running, "needs_you": needs_you}))
     };
+    // On a folded list, an automation's newest run stands for all of them:
+    // its name, how many runs it has, and whether one works or waits on the user.
+    let mut automations: HashMap<String, Value> = HashMap::new();
+    if fold_runs {
+        for s in &sessions {
+            let Some(name) = s.scheduled_task_name.as_deref() else { continue };
+            let runs = db::task_run_ids(&st.pool, &s.workspace, name).await?;
+            let running = runs.iter().any(|id| snapshot.turn(id) != TurnRunning::None);
+            let needs_you = runs.iter().any(|id| snapshot.needs_input(id) || snapshot.plan_in_review(id));
+            automations.insert(s.id.clone(), json!({"name": name, "runs": runs.len(), "running": running, "needs_you": needs_you}));
+        }
+    }
     // On the active list only: what each session does now (the
-    // dashboard's second line, `session_now`).
+    // dashboard's second line, `session_now`), and when the person wrote
+    // what it works on (the dashboard's clock).
     let mut nows: HashMap<String, Value> = HashMap::new();
+    let mut prompted: HashMap<String, String> = HashMap::new();
     if active_only {
         for s in &sessions {
             if let Some(now) = session_now::now(&st.pool, &snapshot, &s.id, activity(s)).await {
                 nows.insert(s.id.clone(), now);
+            }
+            if let Some(at) = db::prompted_at(&st.pool, &s.id).await? {
+                prompted.insert(s.id.clone(), db::codec::api_dt(&at));
             }
         }
     }
@@ -136,8 +160,14 @@ pub(super) async fn list_sessions(State(st): State<AppState>, q: Qs) -> ApiResul
             if let Some(a) = agents(s) {
                 m.insert("agents".into(), a);
             }
+            if let Some(a) = automations.remove(&s.id) {
+                m.insert("automation".into(), a);
+            }
             if let Some(now) = nows.remove(&s.id) {
                 m.insert("now".into(), now);
+            }
+            if let Some(at) = prompted.remove(&s.id) {
+                m.insert("prompted_at".into(), Value::String(at));
             }
             Value::Object(m)
         })

@@ -46,7 +46,7 @@ function question(overrides: Partial<PendingQuestion> = {}): PendingQuestion {
         ],
       },
     ],
-    expires: true,
+    expiresAt: Date.now() + 240_000,
     ...overrides,
   }
 }
@@ -107,7 +107,7 @@ function renderCard(props: Partial<React.ComponentProps<typeof QuestionCard>> = 
 /** The footer caption that holds `text` (the main action's description). */
 const captionOf = (text: string) => screen.getByText(text).closest<HTMLElement>('[id$="-caption"]')!
 
-const EXPIRY = 'Expires after 4 minutes without a reply.'
+const EXPIRY = 'Expires in about 4 minutes.'
 
 const sendButton = () => screen.getByRole('button', { name: 'Send' })
 const nextButton = () => screen.getByRole('button', { name: 'Next' })
@@ -309,6 +309,26 @@ describe('QuestionCard', () => {
     expect(nextButton().getAttribute('aria-describedby')).toBe(multi.id)
   })
 
+  // Audit 4.1: "Nothing picked" read wrong while the user was writing an answer.
+  it('drops the "Nothing picked" hint once "Type your own answer" is picked', () => {
+    renderCard()
+    fireEvent.click(screen.getByRole('radio', { name: /Type your own answer/ }))
+
+    expect(screen.queryByText('Nothing picked: Send skips this question.')).toBeNull()
+  })
+
+  // Audit 4.1: typing an answer scrolled the question out of the card. Only
+  // the choices scroll; the question stays above them.
+  it('keeps the question above the scrolling choices', () => {
+    renderCard()
+    fireEvent.click(screen.getByRole('radio', { name: /Type your own answer/ }))
+    const choices = screen.getByRole('radio', { name: /pnpm/ }).closest('[data-question-choices]')
+
+    expect(choices).not.toBeNull()
+    expect(choices!.contains(screen.getByLabelText('Your answer'))).toBe(true)
+    expect(choices!.contains(screen.getByText('Which package manager?'))).toBe(false)
+  })
+
   // Nobody answering a plain question in 4 minutes expires it; a card of
   // another kind (a confirmation) waits for the person and says nothing of it.
   it('says a plain question expires, and no other card does', () => {
@@ -316,7 +336,7 @@ describe('QuestionCard', () => {
     expect(captionOf(EXPIRY).textContent).toBe(`Nothing picked: Send skips this question. ${EXPIRY}`)
     unmount()
     clearQuestionDrafts()
-    renderCard({ question: question({ expires: undefined }) })
+    renderCard({ question: question({ expiresAt: undefined }) })
     expect(screen.queryByText(EXPIRY)).toBeNull()
   })
 
@@ -341,7 +361,7 @@ describe('QuestionCard', () => {
     expect(caption.className.split(/\s+/)).not.toContain('min-w-0')
     unmount()
     clearQuestionDrafts()
-    renderCard({ question: question({ expires: undefined }) })
+    renderCard({ question: question({ expiresAt: undefined }) })
     fireEvent.click(screen.getByRole('radio', { name: /bun/ }))
     const actions = sendButton().parentElement!.parentElement!
     expect(actions.querySelector('span[id$="-caption"]')).toBeNull()
@@ -451,8 +471,8 @@ describe('QuestionCard', () => {
 
     fireEvent.click(screen.getByRole('radio', { name: /type your own answer/i }))
     fireEvent.change(screen.getByRole('textbox'), { target: { value: '   ' } })
-    // A blank box is no answer: it counts as unanswered, and Send skips it.
-    expect(screen.getByText('Nothing picked: Send skips this question.')).toBeInTheDocument()
+    // A blank box is no answer, and Send skips it. The "Nothing picked" hint
+    // stays hidden while the box is open: the user is writing (audit 4.1).
     fireEvent.click(sendButton())
 
     expect(onSubmit).toHaveBeenCalledWith([[]])
@@ -839,14 +859,48 @@ describe('QuestionCard', () => {
       const q = toPendingQuestion({ id: 'q', questions: [{ question: 'x', header: 'Browser' }], kind: 'browser_handoff', page: { kind: 'file', path: 'login.html' } })
       expect(q?.questions).toHaveLength(1)
       // A card of another kind waits for the person: it never expires.
-      expect(q?.expires).toBeUndefined()
+      expect(q?.expiresAt).toBeUndefined()
     })
   })
 
-  it('marks only a plain question as one that expires', () => {
+  it('says how long is left, and nothing once the deadline has passed', () => {
+    const left = (ms: number) => {
+      const { unmount } = renderCard({ question: question({ expiresAt: Date.now() + ms }) })
+      const text = screen.queryByText(/^Expires in/)?.textContent ?? null
+      unmount()
+      return text
+    }
+    expect(left(125_000)).toBe('Expires in about 2 minutes.')
+    expect(left(62_000)).toBe('Expires in about 1 minute.')
+    expect(left(20_000)).toBe('Expires in less than a minute.')
+    // A question a server restart left open: no countdown to a past time.
+    expect(left(-1_000)).toBeNull()
+  })
+
+  it('acts once on a held key: its repeats neither step on nor send', () => {
+    const { onSubmit } = renderCard({ question: TWO_QUESTIONS })
+    const first = screen.getByRole('radio', { name: /pnpm/ })
+    fireEvent.click(first)
+    fireEvent.keyDown(first, { key: 'Enter' })
+    fireEvent.click(screen.getByRole('checkbox', { name: /lint/ }))
+    const lint = screen.getByRole('checkbox', { name: /lint/ })
+    for (let i = 0; i < 20; i += 1) {
+      fireEvent.keyDown(lint, { key: 'Enter', repeat: true })
+      fireEvent.keyDown(lint, { key: 'Enter', metaKey: true, repeat: true })
+    }
+    expect(onSubmit).not.toHaveBeenCalled()
+    // Held on Send itself, the browser would click it once per repeat.
+    expect(fireEvent.keyDown(sendButton(), { key: 'Enter', repeat: true })).toBe(false)
+    fireEvent.keyDown(lint, { key: 'Enter' })
+    expect(onSubmit).toHaveBeenCalledTimes(1)
+  })
+
+  it('takes the deadline from the server, on a question that has one', () => {
     const plain = { id: 'q', questions: [{ question: 'x', header: 'H' }] }
-    expect(toPendingQuestion(plain)?.expires).toBe(true)
-    expect(toPendingQuestion({ ...plain, kind: null })?.expires).toBe(true)
-    expect(toPendingQuestion({ ...plain, kind: 'confirm_change' })?.expires).toBeUndefined()
+    const at = '2026-12-22T14:00:39.244319+00:00'
+    expect(toPendingQuestion({ ...plain, expires_at: at })?.expiresAt).toBe(Date.parse(at))
+    // A card that waits for the person comes without one.
+    expect(toPendingQuestion(plain)?.expiresAt).toBeUndefined()
+    expect(toPendingQuestion({ ...plain, expires_at: 'soon' })?.expiresAt).toBeUndefined()
   })
 })

@@ -16,17 +16,30 @@
  *   the composer by itself.
  * - A later terminal in the same mount (a reconnect swapped in a new one)
  *   takes focus only if nothing else holds it, never from a text field.
+ * - A strip key that opened the tab (Left/Right, Vim h/l, or Vim gt/gT and
+ *   g1-g9) skips the focus for the whole mount, so focus stays where it was
+ *   and the next key keeps stepping instead of typing into the shell.
+ * - On a touch screen it never takes focus by itself: focus raises the soft
+ *   keyboard, so reopening the canvas on a Terminal tab raised it every
+ *   time. A tap on the terminal, or the key bar's keyboard key, does that.
  */
 import { useEffect, useRef, type RefObject } from 'react'
 
+import { useTouchFirst } from '@/hooks/use-touch-first'
 import { isEditableTarget } from '@/lib/keyboard/is-editable-target'
 
-export function useTerminalAutoFocus(term: { focus: () => void } | null | undefined, rootRef: RefObject<HTMLElement | null>): void {
+export function useTerminalAutoFocus(
+  term: { focus: () => void } | null | undefined,
+  rootRef: RefObject<HTMLElement | null>,
+  autoFocus = true,
+): void {
+  const skippedRef = useRef(!autoFocus)
   const owedRef = useRef(true)
+  const touch = useTouchFirst()
 
   // While focus is owed, a click outside the terminal means the user moved on.
   useEffect(() => {
-    if (!owedRef.current) return
+    if (skippedRef.current || !owedRef.current) return
     const onPointerDown = (event: Event) => {
       if (event.target instanceof Node && rootRef.current?.contains(event.target)) return
       owedRef.current = false
@@ -37,11 +50,11 @@ export function useTerminalAutoFocus(term: { focus: () => void } | null | undefi
   }, [rootRef])
 
   useEffect(() => {
-    if (!term) return
+    if (!term || touch || skippedRef.current) return
     const owed = owedRef.current
     owedRef.current = false
     const active = document.activeElement
     const heldElsewhere = active !== null && active !== document.body && isEditableTarget(active) && !rootRef.current?.contains(active)
     if (owed || !heldElsewhere) term.focus()
-  }, [term, rootRef])
+  }, [term, rootRef, touch])
 }

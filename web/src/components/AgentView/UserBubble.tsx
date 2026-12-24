@@ -1,6 +1,6 @@
 import { useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, memo } from 'react'
 import { useCopyFeedback } from '@/hooks/use-copy-feedback'
-import { Check, ChevronDown, ChevronRight, ChevronUp, Copy, Pencil, Undo2 } from 'lucide-react'
+import { Check, ChevronDown, ChevronRight, ChevronUp, Copy, Pencil } from 'lucide-react'
 import { ActionSheet, type ActionSheetItem } from '@/components/ui/action-sheet'
 import { useIsPhone } from '@/hooks/use-is-phone'
 import { useLongPress } from '@/hooks/use-long-press'
@@ -12,9 +12,7 @@ import { FileLightbox } from '../LazyFileLightbox'
 import { FileTypeIcon } from '../FileTypeIcon'
 import { FileRefContext, MarkdownLink } from '../FileRefLink'
 import { findCommittedMentions } from '../InputComposer/mentions'
-import { DesignFeedbackCard } from '../DesignFeedbackViews'
 import { lazySurface } from '@/lib/lazy-surface'
-import { PlanCommentsCard } from '../PlanReview/PlanCommentsViews'
 import { splitPlanComments } from '../PlanReview/plan-comments-block'
 import { splitDesignFeedback } from '@/lib/design-feedback'
 import { splitPastedText } from '@/lib/composer/pasted-text'
@@ -35,6 +33,9 @@ import { TurnActionButton } from './TurnActionButton'
 
 // Loaded with the first message that holds a long paste.
 const PastedTextCard = lazySurface(() => import('../composer/PastedTextViews'), 'PastedTextCard')
+// Likewise the cards for Preview comments and plan comments.
+const DesignFeedbackCard = lazySurface(() => import('../DesignFeedbackViews'), 'DesignFeedbackCard')
+const PlanCommentsCard = lazySurface(() => import('../PlanReview/PlanCommentsViews'), 'PlanCommentsCard')
 
 /**
  * A phone's Edit and Copy sit side by side at 28px: each keeps a 44px target
@@ -167,7 +168,7 @@ function SentFromChip({ source, onOpenSession }: { source: SentFrom; onOpenSessi
     <>
       <span className="shrink-0">From</span>
       {/* Either part truncates, so a long workspace name stays in the chip. */}
-      <span className="min-w-0 max-w-[60%] shrink-0 truncate font-mono font-semibold text-(--color-text)">{source.workspaceName}</span>
+      <span className="min-w-0 max-w-[60%] shrink-0 truncate font-mono phone:font-sans font-semibold text-(--color-text)">{source.workspaceName}</span>
       {source.sessionTitle && <span className="min-w-0 truncate">· {source.sessionTitle}</span>}
     </>
   )
@@ -201,7 +202,7 @@ function SkillChip({ name }: { name: string }) {
   return (
     <span className={SOURCE_CHIP_CLASS} title={`Ran the ${name} skill: it was loaded for the agent with this message`} data-skill-run="">
       <span className="shrink-0">Skill</span>
-      <span className="min-w-0 truncate font-mono font-semibold text-(--color-text)">{name.replace('/', ':')}</span>
+      <span className="min-w-0 truncate font-mono phone:font-sans font-semibold text-(--color-text)">{name.replace('/', ':')}</span>
     </span>
   )
 }
@@ -372,7 +373,7 @@ function AttachmentThumb({ item, onOpen }: { item: FileLightboxItem; onOpen: () 
 /** A prompt younger than this when it mounts was just sent. */
 const FRESH_BUBBLE_MS = 2000
 
-export const UserBubble = memo(function UserBubble({ content, timestamp, attachments, onEdit, onRevert, onRevertMessages, editLocked = false, modelId, thinkingLevel, onMentionFileOpen, mentions, fromAgent, sentFrom, fromLeadSessionId, replyFrom, onOpenSession, skill }: {
+export const UserBubble = memo(function UserBubble({ content, timestamp, attachments, onEdit, onRevert, onRevertMessages, editLocked = false, modelId, thinkingLevel, onMentionFileOpen, mentions, fromAgent, sentFrom, fromLeadSessionId, replyFrom, onOpenSession, skill, unconfirmed = false }: {
   content: string
   timestamp?: Date
   attachments?: MessageAttachment[]
@@ -399,6 +400,8 @@ export const UserBubble = memo(function UserBubble({ content, timestamp, attachm
   onOpenSession?: OpenSessionHandler
   /** The skill this prompt ran (``/name args``). */
   skill?: string | null
+  /** The server has not answered this send's request yet (D3): its row says so. */
+  unconfirmed?: boolean
 }) {
   // Just sent (a live prompt, not one loaded from history): it rises into
   // place. Decided once, on mount.
@@ -424,10 +427,11 @@ export const UserBubble = memo(function UserBubble({ content, timestamp, attachm
   const isPhone = useIsPhone()
   const [actionsOpen, setActionsOpen] = useState(false)
   const actionItems: ActionSheetItem[] = [
-    ...(onEdit ? [{ id: 'edit', label: 'Edit and resend', icon: Pencil, disabled: editLocked, run: onEdit }] : []),
-    { id: 'copy', label: 'Copy', icon: Copy, run: handleCopy },
-    ...(onRevert ? [{ id: 'revert', label: 'Undo to here', icon: Undo2, danger: true, separatorBefore: true, disabled: editLocked, run: onRevert }] : []),
-    ...(onRevertMessages ? [{ id: 'revert-messages', label: 'Undo messages to here', icon: Undo2, danger: true, separatorBefore: !onRevert, disabled: editLocked, run: onRevertMessages }] : []),
+    ...(onEdit ? [{ id: 'edit', label: 'Edit and resend', disabled: editLocked, run: onEdit }] : []),
+    { id: 'copy', label: 'Copy', run: handleCopy },
+    ...(onRevert ? [{ id: 'revert', label: 'Undo to here', danger: true, separatorBefore: true, disabled: editLocked, run: onRevert }] : []),
+    // Says how it differs from Undo to here (which takes the files back too).
+    ...(onRevertMessages ? [{ id: 'revert-messages', label: 'Undo messages, keep files', danger: true, separatorBefore: !onRevert, disabled: editLocked, run: onRevertMessages }] : []),
   ]
   const longPress = useLongPress(isPhone && !fromAgent, () => {
     mediumHapticFeedback()
@@ -550,7 +554,7 @@ export const UserBubble = memo(function UserBubble({ content, timestamp, attachm
     >
       {/* One hover region: the prompt, what is attached to it, and its row. */}
       <div
-        className={cn('flex max-w-full flex-col items-end gap-1.5 md:max-w-[78%]', isPhone && '[-webkit-touch-callout:none]')}
+        className={cn('flex max-w-full flex-col items-end gap-1.5 md:max-w-[min(78%,38rem)]', isPhone && '[-webkit-touch-callout:none]')}
         onMouseEnter={() => setRowShown(true)}
         onMouseLeave={() => setRowShown(false)}
         {...(isPhone ? longPress : {})}
@@ -630,14 +634,21 @@ export const UserBubble = memo(function UserBubble({ content, timestamp, attachm
                 Side by side their targets would overlap (Copy's took 8px of
                 Edit), so Edit's reaches left and Copy's right (``!``: the
                 ``touch-hit`` rule is unlayered). */}
-            <div className={cn('flex items-center gap-1 transition-opacity duration-(--motion-fast) focus-within:opacity-100 pointer-coarse:opacity-100 max-md:pointer-coarse:gap-0', rowShown ? 'opacity-100' : 'opacity-0')}>
+            <div className={cn('flex items-center gap-1 text-meta text-(--color-text-subtle) transition-opacity duration-(--motion-fast) focus-within:opacity-100 pointer-coarse:opacity-100 max-md:pointer-coarse:gap-0', rowShown || unconfirmed ? 'opacity-100' : 'opacity-0')}>
+              {/* Said once to a screen reader: the region is here from the
+                  first render, empty — a region that mounts with its text is
+                  not announced by most screen readers. The mark arrives into
+                  it, and the server's answer takes it away. */}
+              <span role="status" className={unconfirmed ? 'mr-1' : undefined}>
+                {unconfirmed ? 'Not sent yet' : ''}
+              </span>
               {modelId && (
                 // One tooltip for the whole line: the model name draws none of
                 // its own here, so two never stack.
                 <span
                   data-prompt-model
                   title={thinkingLevel ? `${modelId} · thinking ${thinkingLevel}` : modelId}
-                  className="mr-1 flex min-w-0 font-mono text-meta text-(--color-text-subtle)"
+                  className="mr-1 flex min-w-0 font-mono phone:font-sans"
                 >
                   <ModelName id={modelId} tooltip={false} />
                   {thinkingLevel && <span className="shrink-0 whitespace-pre">{` · ${thinkingLevel}`}</span>}
@@ -668,7 +679,6 @@ export const UserBubble = memo(function UserBubble({ content, timestamp, attachm
               </TurnActionButton>
               {timestamp && (
                 <span
-                  className="text-meta text-(--color-text-subtle)"
                   title={formatFullDateTime(timestamp)}
                 >
                   {formatTime(timestamp)}

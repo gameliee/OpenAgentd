@@ -3,7 +3,7 @@
 //! POST, and the server coming back after the binary was swapped.
 #![cfg(unix)]
 
-use crate::common;
+use crate::common::{free_port, sandbox};
 
 use std::io::{Read, Write};
 use std::net::TcpStream;
@@ -11,34 +11,16 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 use std::time::{Duration, Instant};
 
-const DIRS: [(&str, &str); 6] = [
-    ("OPENAGENTD_DATA_DIR", "data"),
-    ("OPENAGENTD_CONFIG_DIR", "config"),
-    ("OPENAGENTD_STATE_DIR", "state"),
-    ("OPENAGENTD_CACHE_DIR", "cache"),
-    ("OPENAGENTD_WORKSPACE_DIR", "ws"),
-    ("HOME", "home"),
-];
-
 fn command(bin: &Path, root: &Path, releases: &str) -> Command {
     let mut cmd = Command::new(bin);
     cmd.current_dir(root).stdin(Stdio::null());
-    for (k, d) in DIRS {
-        cmd.env(k, root.join(d));
-    }
-    cmd.env("OPENAGENTD_ENV", "production")
-        .env("NO_COLOR", "1")
-        .env("OPENAGENTD_MODEL_REGISTRY_REFRESH", "false")
-        .env("OPENAGENTD_SNAPSHOT_MAINTENANCE_ENABLED", "false")
-        .env("OPENAGENTD_RELEASES_URL", releases)
+    sandbox(&mut cmd, root);
+    cmd.env("OPENAGENTD_RELEASES_URL", releases)
         // The upgrade's stage two waits 1.5 s for the API's answer to go out;
         // a local client has it at once.
         .env("OPENAGENTD_UPGRADE_GRACE_MS", "100")
-        .env("PATH", path_without_brew());
-    for k in ["OPENAGENTD_DESKTOP_TOKEN", "OPENAGENTD_ACCESS_KEY", "DATABASE_URL", "OPENAGENTD_DATABASE_URL", "OPENAGENTD_HANDSHAKE_FILE", "OPENAGENTD_UPGRADE_STAGE"] {
-        cmd.env_remove(k);
-    }
-    common::quick_tls_roots(&mut cmd);
+        .env("PATH", path_without_brew())
+        .env_remove("OPENAGENTD_UPGRADE_STAGE");
     cmd
 }
 
@@ -49,8 +31,6 @@ fn path_without_brew() -> std::ffi::OsString {
     let path = std::env::var_os("PATH").unwrap_or_default();
     std::env::join_paths(std::env::split_paths(&path).filter(|dir| !dir.join("brew").is_file())).unwrap()
 }
-
-use common::free_port;
 
 /// One `Connection: close` request → (status, body); `None` while nothing answers.
 fn http(port: u16, method: &str, path: &str, token: Option<&str>) -> Option<(u16, serde_json::Value)> {
@@ -309,4 +289,86 @@ fn one_click_update_swaps_the_binary_and_restarts_the_background_server() {
 
     let o = command(&bin, root, &releases).args(["server", "stop"]).output().unwrap();
     assert!(o.status.success(), "{}", text(&o));
+}
+
+/// An installed agentd with a running background server, and its port.
+fn running_install(root: &Path, releases: &str) -> (PathBuf, u16) {
+    let bin = root.join("bin/agentd");
+    std::fs::create_dir_all(bin.parent().unwrap()).unwrap();
+    if std::fs::hard_link(env!("CARGO_BIN_EXE_agentd"), &bin).is_err() {
+        std::fs::copy(env!("CARGO_BIN_EXE_agentd"), &bin).unwrap();
+    }
+    let port = free_port();
+    let o = command(&bin, root, releases).args(["server", "start", "--port", &port.to_string(), "--wait"]).output().unwrap();
+    assert!(o.status.success(), "{}", text(&o));
+    (bin, port)
+}
+
+/// A program that answers `--version` like a real one and does `serve` for
+/// everything else.
+fn script_archive(root: &Path, otherwise: &str) -> Vec<u8> {
+    use std::os::unix::fs::PermissionsExt;
+    let path = root.join("new-agentd");
+    std::fs::write(&path, format!("#!/bin/sh\n[ \"$1\" = --version ] && echo 'agentd v99.0.0' && exit 0\n{otherwise}\n")).unwrap();
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    release_archive(&path)
+}
+
+#[test]
+fn a_release_that_cannot_be_used_never_stops_the_server() {
+    let root = tempfile::tempdir().unwrap();
+    let root = root.path();
+    // Not an archive: the download is fine, unpacking fails.
+    let broken = fake_releases("99.0.0", b"not an archive".to_vec());
+    let (bin, port) = running_install(root, &broken);
+    let _server = StopServer { bin: &bin, root, releases: &broken };
+    let first = pid(root).expect("a pid file");
+    let current = fake_releases(env!("CARGO_PKG_VERSION"), Vec::new());
+
+    // Unusable, unreachable, and nothing newer: the same server goes on.
+    for (releases, ok) in [(broken.as_str(), false), ("http://127.0.0.1:9", false), (current.as_str(), true)] {
+        let o = command(&bin, root, releases).args(["upgrade"]).output().unwrap();
+        assert_eq!(o.status.success(), ok, "{}", text(&o));
+        assert!(!text(&o).contains("Stopped the server"), "{}", text(&o));
+        assert_eq!(pid(root).as_ref(), Some(&first), "{}", text(&o));
+        assert_eq!(http(port, "GET", "/api/health/live", None).map(|r| r.0), Some(200));
+    }
+}
+
+#[test]
+fn a_release_whose_server_does_not_start_is_taken_out_again() {
+    let root = tempfile::tempdir().unwrap();
+    let root = root.path();
+    let releases = fake_releases("99.0.0", script_archive(root, "echo 'cannot start' >&2; exit 1"));
+    let (bin, port) = running_install(root, &releases);
+    let _server = StopServer { bin: &bin, root, releases: &releases };
+
+    let o = command(&bin, root, &releases).args(["upgrade"]).output().unwrap();
+    let out = text(&o);
+    assert!(!o.status.success(), "a failed upgrade exits non-zero: {out}");
+    assert!(out.contains("cannot start") && out.contains(&format!("Put v{} back", env!("CARGO_PKG_VERSION"))), "{out}");
+    assert_eq!(http(port, "GET", "/api/health/live", None).map(|r| r.0), Some(200), "the old version answers: {out}");
+    let left: Vec<_> = std::fs::read_dir(bin.parent().unwrap()).unwrap().flatten().map(|e| e.file_name()).collect();
+    assert_eq!(left, ["agentd"], "no copies left behind");
+}
+
+/// The new version upgraded the database, then failed: the old one refuses
+/// that database, so the new one stays installed and the user is told.
+#[test]
+fn a_failed_release_that_upgraded_the_database_stays_and_says_where_the_copy_is() {
+    let root = tempfile::tempdir().unwrap();
+    let root = root.path();
+    // `server start` of the new version: stamp a revision the old one does not know.
+    let new = r#"sqlite3 "$(ls "$OPENAGENTD_DATA_DIR"/*.db)" "UPDATE alembic_version SET version_num = '99999999'"; exit 1"#;
+    let releases = fake_releases("99.0.0", script_archive(root, new));
+    let (bin, _) = running_install(root, &releases);
+    let _server = StopServer { bin: &bin, root, releases: &releases };
+    let db = std::fs::read_dir(root.join("data")).unwrap().flatten().map(|e| e.path()).find(|p| p.extension().is_some_and(|e| e == "db")).unwrap();
+    std::fs::write(format!("{}.before-upgrade", db.display()), "copy").unwrap();
+
+    let o = command(&bin, root, &releases).args(["upgrade"]).output().unwrap();
+    let out = text(&o);
+    assert!(!o.status.success(), "{out}");
+    assert!(out.contains("did not start either") && out.replace(['\n', ' '], "").contains(".before-upgrade"), "{out}");
+    assert!(std::fs::read_to_string(&bin).is_ok_and(|s| s.contains("99.0.0")), "the new version stays installed");
 }

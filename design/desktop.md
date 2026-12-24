@@ -23,7 +23,7 @@ color. Four layers sit in front of the app, and each one must be paper:
 | Browser / OS chrome | `index.html` `theme-color` + `lib/theme.ts` | `#FBF9F5` / `#15110D` | ✓ correct |
 | Pre-paint CSS | `index.html` `<style>` | `#FBF9F5` / `#15110D` | ✓ correct |
 | Theme class | `public/theme-init.js` | sets `.light`/`.dark` on `<html>` | ✓ correct |
-| Boot loader | `index.html` inline Seal (generated) | ink (`#1C1712` / `#F5EBD8`) + Signal Blue | ✓ correct |
+| Boot loader | `index.html` inline mark (generated) | ink (`#1C1712` / `#F5EBD8`) + Signal Blue | ✓ correct |
 
 `lib/surface-parity.test.ts` (first paint) holds each layer, the tray's glass
 and the preview's loading page to `--bg-page` and the boot loader to the ink.
@@ -285,8 +285,6 @@ Left out on purpose, each a feature of its own and not a gap to patch:
   it has no account yet, which push needs.
 - **Unread marks for sessions that finished while the app was closed.** The
   mark is kept by the running app, so it starts from what it sees.
-- **Updating a Linux desktop app from another device.** The `.deb` has no
-  updater: the row says to update on the computer.
 - **Withdrawing a notification on Windows.** macOS and Linux keep one
   notification per session and take it down once the session is read. The
   toast library used on Windows gives no tag or handle to find a toast by,

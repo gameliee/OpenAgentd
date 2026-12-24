@@ -29,6 +29,7 @@ mod preview_account_tests;
 mod push;
 #[cfg(target_os = "android")]
 mod push_android;
+mod sign_in_window;
 mod taps;
 mod theme;
 mod updater;
@@ -262,7 +263,7 @@ fn save_last_account_device(app: &AppHandle, device_id: Option<&str>) {
 
 /// Android Back on the app's first screen: background the app like a root
 /// activity does instead of finishing it (the web UI owns Back; see
-/// `web/src/lib/back-button.ts`). A no-op on iOS.
+/// `web/src/lib/back/back-button.ts`). A no-op on iOS.
 #[tauri::command]
 async fn app_move_to_background(app: AppHandle) -> Result<(), String> {
     #[cfg(target_os = "android")]
@@ -275,6 +276,25 @@ async fn app_move_to_background(app: AppHandle) -> Result<(), String> {
     #[cfg(not(target_os = "android"))]
     {
         let _ = app;
+        Ok(())
+    }
+}
+
+/// What Android Back does next (`web/src/lib/back/back-button.ts`): the page's
+/// own Back while `in_app`, Android's (and its back-to-home animation)
+/// otherwise. A no-op on iOS.
+#[tauri::command]
+async fn app_set_back_state(app: AppHandle, in_app: bool, at_root: bool) -> Result<(), String> {
+    #[cfg(target_os = "android")]
+    {
+        use tauri_plugin_openagentd_android::AndroidShellExt;
+        tauri::async_runtime::spawn_blocking(move || app.android_shell().set_back_state(in_app, at_root))
+            .await
+            .map_err(|e| format!("Back state task failed: {e}"))?
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        let _ = (app, in_app, at_root);
         Ok(())
     }
 }
@@ -599,6 +619,16 @@ fn dispatch_main<F: FnOnce() + Send + 'static>(f: F) {
     dispatch2::DispatchQueue::main().exec_sync(f);
 }
 
+/// The window on screen: where a sheet or the sign-in page is shown.
+#[cfg(target_os = "ios")]
+pub(crate) fn key_window(mtm: objc2::MainThreadMarker) -> Option<objc2::rc::Retained<objc2_ui_kit::UIWindow>> {
+    use objc2_ui_kit::{UIApplication, UIWindowScene};
+    UIApplication::sharedApplication(mtm)
+        .connectedScenes()
+        .iter()
+        .find_map(|scene| scene.downcast::<UIWindowScene>().ok().and_then(|ws| ws.keyWindow()))
+}
+
 #[cfg(target_os = "ios")]
 fn share_file_ios(path: &str) -> Result<(), String> {
     use objc2::rc::Retained;
@@ -606,8 +636,7 @@ fn share_file_ios(path: &str) -> Result<(), String> {
     use objc2_core_foundation::{CGPoint, CGRect, CGSize};
     use objc2_foundation::{NSArray, NSString, NSURL};
     use objc2_ui_kit::{
-        UIActivityViewController, UIApplication, UIPopoverArrowDirection,
-        UIViewController, UIWindowScene,
+        UIActivityViewController, UIPopoverArrowDirection, UIViewController,
     };
 
     unsafe {
@@ -632,18 +661,8 @@ fn share_file_ios(path: &str) -> Result<(), String> {
             None,
         );
 
-        // Find root view controller: UIApplication → connectedScenes → UIWindowScene → keyWindow
-        let app = UIApplication::sharedApplication(mtm);
-        let root_vc: Retained<UIViewController> = app
-            .connectedScenes()
-            .iter()
-            .find_map(|scene| {
-                scene
-                    .downcast::<UIWindowScene>()
-                    .ok()
-                    .and_then(|ws| ws.keyWindow())
-                    .and_then(|w| w.rootViewController())
-            })
+        let root_vc: Retained<UIViewController> = key_window(mtm)
+            .and_then(|w| w.rootViewController())
             .ok_or("Root view controller not found")?;
 
         // On iPad, anchor the popover to the centre of the root view
@@ -769,9 +788,11 @@ pub fn run() {
             preview_relay_open,
             preview_relay_close,
             app_move_to_background,
+            app_set_back_state,
             theme::set_app_theme,
             cloud::cloud_status,
             cloud::cloud_sign_in,
+            sign_in_window::cloud_open_sign_in,
             cloud::cloud_pick_number,
             cloud::cloud_recover,
             cloud::cloud_recovered_ack,

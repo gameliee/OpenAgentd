@@ -13,12 +13,13 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useShallow } from 'zustand/react/shallow'
 
 import type { GitCommit, WorkspaceFileInfo } from '@/api/types'
-import type { PreviewTarget } from '@/api/preview'
+import { type PreviewTarget, previewTargetKey } from '@/api/preview'
 import { appShortcut, useAppShortcut, useShortcuts } from '@/lib/keyboard/hooks'
+import { clearVimCanvasTabActions, setVimCanvasTabActions } from '@/lib/keyboard/vim-canvas-tabs'
 import { DOCK_TAB_SHORTCUTS, NEXT_DOCK_TAB_CHORD, PREV_DOCK_TAB_CHORD, dockTabStepKeys } from '@/lib/app-shortcuts'
 import { getPlatform } from '@/hooks/use-platform'
 import { takeTerminalShowRequest, useTerminalStore } from '@/stores/useTerminalStore'
-import { isShellLive } from '@/stores/terminal-state'
+import { closedReasonOf, isShellLive } from '@/stores/terminal-state'
 import { pluginPanelHandledKey, usePluginPanelStore } from '@/stores/usePluginPanelStore'
 import { commandTabHandledKey, useCommandTabStore } from '@/stores/useCommandTabStore'
 
@@ -71,6 +72,8 @@ interface DockTabsOptions {
   sessionId?: string | null
   /** False while the dock is closed (kept mounted, hidden): its keys are off. */
   open?: boolean
+  /** The phone's canvas keeps ended shells available for reconnect. */
+  phone?: boolean
   /** Chat, or a folder without Git: there is no Changes or History tab to open or show. */
   noGit: boolean
   /** The session has a plan: only then is a Plan tab in the strip. */
@@ -97,7 +100,9 @@ interface DockTabsOptions {
   onTabClosed?: (tab: DockTab) => void
   /** Move keyboard focus to a tab's button (after ⌘1–9 / ⌃Tab from the dock). */
   focusTab?: (id: string) => void
-  /** Mod+W with no tab open: close the dock. */
+  /** Called before Vim's canvas-tab keys pick a tab so a terminal tab keeps focus where it was. */
+  onStripKeyTab?: (id: string) => void
+  /** Close the dock on Mod+W with no tab open, or when its last shell exits. */
   onCloseDock?: () => void
 }
 
@@ -147,6 +152,7 @@ export function useDockTabs({
   workspace,
   sessionId = null,
   open = true,
+  phone = false,
   noGit,
   hasPlan = true,
   hasResult = true,
@@ -161,6 +167,7 @@ export function useDockTabs({
   onRequestHandled,
   onTabClosed,
   focusTab,
+  onStripKeyTab,
   onCloseDock,
 }: DockTabsOptions) {
   // Each session keeps its own strip. A switch shows the next session's (or
@@ -197,14 +204,31 @@ export function useDockTabs({
   useEffect(() => {
     if (open) void useTerminalStore.getState().restoreSessions(workspace)
   }, [open, workspace])
+  // A chat workspace is not a repository: no Git tabs in its strip. Plan and
+  // Result show only once the session has a plan or a goal (a remembered or
+  // requested tab waits, hidden, until then).
+  const hidden = useCallback(
+    (tab: DockTab) => (noGit && GIT_VIEWS.has(tab.type)) || (!hasPlan && tab.type === 'plan') || (!hasResult && tab.type === 'result'),
+    [noGit, hasPlan, hasResult],
+  )
   // Shells belong to the workspace: adopt them into whatever tabs are shown.
   useEffect(() => {
+    // Only an explicit shell exit closes its tab; a disconnected shell stays
+    // in the strip so the user can reconnect.
+    const exited = phone ? [] : terminalMetas.filter((meta) => closedReasonOf(meta) === 'exit')
+    const exitedIds = new Set(exited.map((meta) => meta.id))
+    const remaining = exitedIds.size ? terminalMetas.filter((meta) => !exitedIds.has(meta.id)) : terminalMetas
     // The shell that was in front before a reload comes back in front, but
     // only into a strip the restore is what fills (see ``syncTerminalTabs``).
     const frontBackendId = useTerminalStore.getState().restoredActiveBackendId(workspace)
-    const frontId = frontBackendId ? terminalMetas.find((m) => m.backendId === frontBackendId)?.id : undefined
-    setState((current) => syncTerminalTabs(current, terminalMetas, frontId))
-  }, [terminalMetas, stateKey, workspace])
+    const frontId = frontBackendId ? remaining.find((m) => m.backendId === frontBackendId)?.id : undefined
+    setState((current) => syncTerminalTabs(current, remaining, frontId))
+    for (const meta of exited) useTerminalStore.getState().close(meta.id)
+    if (open && exitedIds.size && state.tabs.some((tab) => tab.type === 'terminal' && exitedIds.has(tab.termId))
+      && !stripTabs(syncTerminalTabs(state, remaining, frontId)).some((tab) => !hidden(tab))) {
+      onCloseDock?.()
+    }
+  }, [terminalMetas, stateKey, workspace, state, open, phone, onCloseDock, hidden])
   // Remember the strip's terminal order, so the next reload restores it.
   const terminalTabOrder = useMemo(
     () => stripTabs(state).flatMap((tab) => (tab.type === 'terminal' ? [tab.termId] : [])),
@@ -214,13 +238,6 @@ export function useDockTabs({
     useTerminalStore.getState().noteTerminalOrder(workspace, terminalTabOrder)
   }, [workspace, terminalTabOrder, terminalMetas])
 
-  // A chat workspace is not a repository: no Git tabs in its strip. Plan and
-  // Result show only once the session has a plan or a goal (a remembered or
-  // requested tab waits, hidden, until then).
-  const hidden = useCallback(
-    (tab: DockTab) => (noGit && GIT_VIEWS.has(tab.type)) || (!hasPlan && tab.type === 'plan') || (!hasResult && tab.type === 'result'),
-    [noGit, hasPlan, hasResult],
-  )
   const visibleTabs = useMemo(() => stripTabs(state).filter((tab) => !hidden(tab)), [state, hidden])
   const activeTab = useMemo<DockTab | undefined>(() => {
     const id = state.active
@@ -258,8 +275,29 @@ export function useDockTabs({
     setState((current) => {
       const existing = current.tabs.find((item) => item.id === id)
       if (existing && options?.focusOnly) return activateTab(current, id)
-      const navKey = existing?.type === 'preview' ? existing.navKey + 1 : 0
-      return openStripTab(current, { id, type: 'preview', title: previewTabTitle(target), target, navKey })
+      const shown = existing?.type === 'preview' ? existing : null
+      const navKey = shown ? shown.navKey + 1 : 0
+      // The same page asked for again keeps the title it reported.
+      const same = shown?.fromPage && previewTargetKey(shown.target) === previewTargetKey(target)
+      return openStripTab(current, same ? { ...shown, target, navKey } : { id, type: 'preview', title: previewTabTitle(target), target, navKey })
+    })
+  }, [])
+
+  /**
+   * The page in the Preview tab named itself (its ``<title>``). Without one
+   * the tab says its address: the file at ``path`` for a file tab, which may
+   * have moved on from the file it opened.
+   */
+  const retitlePreviewTab = useCallback((tabId: string, pageTitle: string, path?: string) => {
+    setState((current) => {
+      const title = pageTitle.trim()
+      const tabs = current.tabs.map((tab) => {
+        if (tab.id !== tabId || tab.type !== 'preview') return tab
+        const address = tab.target.kind === 'file' && path && path !== '/' ? basename(path.split(/[?#]/)[0]) : previewTabTitle(tab.target)
+        const next = title ? { ...tab, title, fromPage: true } : { ...tab, title: address, fromPage: false }
+        return next.title === tab.title && next.fromPage === Boolean(tab.fromPage) ? tab : next
+      })
+      return tabs.some((tab, i) => tab !== current.tabs[i]) ? { ...current, tabs } : current
     })
   }, [])
 
@@ -513,27 +551,45 @@ export function useDockTabs({
   // elsewhere. Only while the dock is open. Focus
   // follows only when it was already in the dock, so
   // switching the file beside the composer does not pull the caret out of it.
-  const activateByKey = (id: string | undefined) => {
+  const activateByKey = (id: string | undefined, fromStripKey = false) => {
     if (!id) return
     const follow = focusIsInDock()
+    if (fromStripKey) onStripKeyTab?.(id)
     activate(id)
     if (follow) focusTab?.(id)
   }
-  const stepTab = (delta: number) => {
+  const activateSlot = (slot: number, fromStripKey = false) => {
+    activateByKey(slot === DOCK_TAB_SHORTCUTS.length ? visibleTabs.at(-1)?.id : visibleTabs[slot - 1]?.id, fromStripKey)
+  }
+  const stepTab = (delta: number, fromStripKey = false) => {
     if (visibleTabs.length === 0) return
     const index = Math.max(0, visibleTabs.findIndex((tab) => tab.id === activeTabId))
-    activateByKey(visibleTabs[(index + delta + visibleTabs.length) % visibleTabs.length]?.id)
+    activateByKey(visibleTabs[(index + delta + visibleTabs.length) % visibleTabs.length]?.id, fromStripKey)
   }
   const stepKeys = dockTabStepKeys(getPlatform().os)
   useShortcuts([
-    ...DOCK_TAB_SHORTCUTS.map((name, i) => appShortcut(name, () => {
-      activateByKey(i === DOCK_TAB_SHORTCUTS.length - 1 ? visibleTabs.at(-1)?.id : visibleTabs[i]?.id)
-    })),
+    ...DOCK_TAB_SHORTCUTS.map((name, i) => appShortcut(name, () => activateSlot(i + 1))),
     { chord: NEXT_DOCK_TAB_CHORD, handler: () => stepTab(1), options: { allowInEditable: true } },
     { chord: PREV_DOCK_TAB_CHORD, handler: () => stepTab(-1), options: { allowInEditable: true } },
     { chord: stepKeys.next, handler: () => stepTab(1), options: { allowInEditable: true } },
     { chord: stepKeys.prev, handler: () => stepTab(-1), options: { allowInEditable: true } },
   ], { enabled: open && visibleTabs.length > 0 })
+  // Vim mode's gt/gT and g1-g9 call these same actions, only while the dock
+  // is open with tabs so a closed or empty dock answers them as its chords do.
+  // They mark the target as a strip-key tab so a terminal tab does not steal
+  // focus into its shell, while the app's tab chords keep their own behavior.
+  const vimTabActions = useRef({ stepTab, activateSlot })
+  vimTabActions.current = { stepTab, activateSlot }
+  const canvasTabsAnswer = open && visibleTabs.length > 0
+  useEffect(() => {
+    if (!canvasTabsAnswer) return undefined
+    const actions = {
+      stepTabs: (delta: 1 | -1) => vimTabActions.current.stepTab(delta, true),
+      openTab: (slot: number) => vimTabActions.current.activateSlot(slot, true),
+    }
+    setVimCanvasTabActions(actions)
+    return () => clearVimCanvasTabActions(actions)
+  }, [canvasTabsAnswer])
 
   return {
     state,
@@ -546,6 +602,7 @@ export function useDockTabs({
     openDiffTab,
     openCommitTab,
     openPreviewTab,
+    retitlePreviewTab,
     openGitTab,
     openHistoryTab,
     openTerminal,
