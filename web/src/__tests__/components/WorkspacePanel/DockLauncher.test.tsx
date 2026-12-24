@@ -118,9 +118,17 @@ describe('DockLauncher on desktop and tablet', () => {
     })
 
     it('names i while the canvas covers the chat, which Ctrl+h cannot reach', () => {
-      render(<DockLauncher covering items={dockOpenItems(labelsFor('macos'), everything)} />)
+      render(<DockLauncher chat="covered" items={dockOpenItems(labelsFor('macos'), everything)} />)
       expect(wayOut()).toBe('Back to chat withi')
     })
+  })
+
+  it('names no way to a chat beside the Dashboard, which shows none', () => {
+    useDisplayPrefsStore.setState({ vimMode: true })
+    render(<DockLauncher chat="hidden" items={dockOpenItems(labelsFor('macos'), everything)} />)
+    expect(document.querySelector('[data-dock-way-out]')).toBeNull()
+    cleanup()
+    useDisplayPrefsStore.setState({ vimMode: false })
   })
 
   it('names no way out with Vim mode off', () => {

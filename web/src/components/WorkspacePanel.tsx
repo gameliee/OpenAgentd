@@ -133,6 +133,7 @@ export function WorkspacePanel({
   onRequestClose,
   slideIn = false,
   coverLead,
+  overDashboard = false,
   chatTitle = null,
   dragHandlers,
   phoneBackHandlers,
@@ -208,6 +209,8 @@ export function WorkspacePanel({
    * the one header and carries it, with a Hide canvas button (DockTabBar).
    */
   coverLead?: React.ReactNode
+  /** The panel sits beside the Dashboard, which takes the chat's place. */
+  overDashboard?: boolean
   /** The chat's title: a phone's canvas page is named for its chat. */
   chatTitle?: string | null
   /** ``useTauriDrag``'s handlers: the tab strip's free space moves the window, as the chat header's does. */
@@ -555,7 +558,7 @@ export function WorkspacePanel({
       case 'preview':
         return null
       default:
-        return <DockLauncher items={openItems} phone={phone} covering={!mobile && overlay} computer={computerName} />
+        return <DockLauncher items={openItems} phone={phone} chat={overDashboard ? 'hidden' : !mobile && overlay ? 'covered' : 'beside'} computer={computerName} />
     }
   }
 

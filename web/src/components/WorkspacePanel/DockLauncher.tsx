@@ -96,11 +96,11 @@ export function dockOpenItems(
  * and the list is the quickest thing to tap. Elsewhere the canvas says that
  * no tab is open and points at the strip's "+" (``DockEmptyArrow``).
  */
-export function DockLauncher({ items, phone = false, covering = false, computer = 'this computer' }: {
+export function DockLauncher({ items, phone = false, chat = 'beside', computer = 'this computer' }: {
   items: DockOpenItem[]
   phone?: boolean
-  /** The canvas covers the chat. */
-  covering?: boolean
+  /** Where the chat is: beside the canvas, under it, or not shown (the Dashboard's place). */
+  chat?: 'beside' | 'covered' | 'hidden'
   /** The computer's name, for its own group's heading ("On Drive"). */
   computer?: string
 }) {
@@ -138,11 +138,11 @@ export function DockLauncher({ items, phone = false, covering = false, computer 
       </div>
     )
   }
-  return <DockEmpty itemCount={items.length} covering={covering} />
+  return <DockEmpty itemCount={items.length} chat={chat} />
 }
 
 /** "No tab open", with the arrow to "+" and its shortcut, while there is one. */
-function DockEmpty({ itemCount, covering }: { itemCount: number; covering: boolean }) {
+function DockEmpty({ itemCount, chat }: { itemCount: number; chat: 'beside' | 'covered' | 'hidden' }) {
   const vimMode = useDisplayPrefsStore((s) => s.vimMode) && isVimModeAvailable()
   const { os } = usePlatform()
   const shortcut = useShortcutLabel()
@@ -159,11 +159,11 @@ function DockEmpty({ itemCount, covering }: { itemCount: number; covering: boole
             <Kbd className="pointer-coarse:hidden">{shortcut('newTab')}</Kbd>
           </p>
         )}
-        {vimMode && (
+        {vimMode && chat !== 'hidden' && (
           // A covered chat is inert, so Ctrl+h cannot reach it; i uncovers it.
           <p data-dock-way-out="" className="flex items-center justify-center gap-1.5 text-xs text-(--color-text-muted) pointer-coarse:hidden">
             Back to chat with
-            <Kbd>{covering ? 'i' : formatChord({ key: 'h', ctrl: true }, os)}</Kbd>
+            <Kbd>{chat === 'covered' ? 'i' : formatChord({ key: 'h', ctrl: true }, os)}</Kbd>
           </p>
         )}
       </div>
