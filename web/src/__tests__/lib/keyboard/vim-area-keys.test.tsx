@@ -477,6 +477,16 @@ describe('Vim mode — Ctrl+h, j, k, l window moves', () => {
     expect(document.activeElement).not.toBe(areas.composerField)
   })
 
+  // The sidebar marks an unsaved draft's row current, and that row is no control.
+  it('passes over a current row that cannot take focus', () => {
+    const areas = renderWindows()
+    areas.sidebar.removeAttribute('aria-current')
+    areas.sidebar.parentElement!.insertAdjacentHTML('beforeend', '<div aria-current="page">New session</div>')
+    areas.transcript.focus()
+    move('h')
+    expect(id()).toBe('row-1')
+  })
+
   it('leaves the chord to a text field', () => {
     const areas = renderWindows()
     areas.composerField.focus()

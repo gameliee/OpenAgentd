@@ -76,7 +76,9 @@ export function enterRegion(region: HTMLElement): HTMLElement {
   const remembered = lastFocused.get(region)
   if (region.hasAttribute('data-region-self') && !canFocus(remembered, region)) return focusSelf(region)
   const marked = region.querySelector<HTMLElement>('[data-region-entry]')
-  const current = region.querySelector<HTMLElement>('[aria-current="page"], [aria-current="true"]')
+  // The sidebar's unsaved "New session" row is current but no control.
+  const current = Array.from(region.querySelectorAll<HTMLElement>('[aria-current="page"], [aria-current="true"]'))
+    .find((el) => el.matches('a[href], button, [tabindex]'))
   const first = Array.from(region.querySelectorAll<HTMLElement>(FOCUSABLE)).find((el) => canFocus(el, region))
   const target = [remembered, marked, current, first].find((el) => canFocus(el, region))
   if (target) {
