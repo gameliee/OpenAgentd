@@ -10,6 +10,7 @@ import { DockLauncher, dockOpenItems } from '@/components/WorkspacePanel/DockLau
 import { DockOpenMenu, DockOpenSheet } from '@/components/WorkspacePanel/DockOpenMenu'
 import { arrowGeometry } from '@/components/WorkspacePanel/DockEmptyArrow'
 import { restoreNavigatorOS, setNavigatorOS } from '@/__tests__/helpers/navigator-os'
+import { useDisplayPrefsStore } from '@/stores/useDisplayPrefsStore'
 import { APP_SHORTCUTS, shortcutLabel, type AppShortcutName } from '@/lib/app-shortcuts'
 import type { OS } from '@/hooks/use-platform'
 
@@ -98,6 +99,41 @@ describe('DockLauncher on desktop and tablet', () => {
     setNavigatorOS('linux')
     render(<DockLauncher items={dockOpenItems(labelsFor('linux'), everything)} />)
     expect(document.querySelector('kbd')?.textContent).toBe('Ctrl+T')
+  })
+
+  describe('in Vim mode', () => {
+    beforeEach(() => {
+      useDisplayPrefsStore.setState({ vimMode: true })
+    })
+    afterEach(() => {
+      cleanup()
+      useDisplayPrefsStore.setState({ vimMode: false })
+    })
+
+    const wayOut = () => document.querySelector('[data-dock-way-out]')?.textContent
+
+    it('names the key back to the chat beside it', () => {
+      render(<DockLauncher items={dockOpenItems(labelsFor('macos'), everything)} />)
+      expect(wayOut()).toBe('Back to chat with⌃H')
+    })
+
+    it('names i while the canvas covers the chat, which Ctrl+h cannot reach', () => {
+      render(<DockLauncher chat="covered" items={dockOpenItems(labelsFor('macos'), everything)} />)
+      expect(wayOut()).toBe('Back to chat withi')
+    })
+  })
+
+  it('names no way to a chat beside the Dashboard, which shows none', () => {
+    useDisplayPrefsStore.setState({ vimMode: true })
+    render(<DockLauncher chat="hidden" items={dockOpenItems(labelsFor('macos'), everything)} />)
+    expect(document.querySelector('[data-dock-way-out]')).toBeNull()
+    cleanup()
+    useDisplayPrefsStore.setState({ vimMode: false })
+  })
+
+  it('names no way out with Vim mode off', () => {
+    render(<DockLauncher items={dockOpenItems(labelsFor('macos'), everything)} />)
+    expect(document.querySelector('[data-dock-way-out]')).toBeNull()
   })
 
   it('draws no arrow without a "+" to point at', () => {

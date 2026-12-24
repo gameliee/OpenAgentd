@@ -747,6 +747,7 @@ export function AgentChatView({ sessionId, workspace = null, sessionLoading = fa
               onAddComment={handleAddFileComment}
               onRequestClose={() => setWorkspacePanel(null)}
               chatTitle={chatTitle}
+              overDashboard={dashboard}
               dragHandlers={dragHandlers}
               phoneBackHandlers={canvasBackHandlers}
               // Covering the chat, the canvas owns the panel and its strip is

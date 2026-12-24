@@ -4,7 +4,8 @@
  * The canvas starts with no tabs (Changes opens on demand, like any other
  * tab). On desktop and tablet it says "No tab open" and points a dotted arrow
  * at the strip's "+", whose menu lists everything it can open
- * (``dockOpenItems``). A phone's "+" sits in its page bar
+ * (``dockOpenItems``). In Vim mode it also names the key back to the chat,
+ * since an empty canvas has nothing for the movement keys to move. A phone's "+" sits in its page bar
  * (``PhoneReviewBar``), so an empty phone canvas lists those rows itself,
  * one tap each. Automations and Usage are the whole computer's, not this
  * chat's: they come last, in their own "On <computer>" group.
@@ -13,8 +14,12 @@ import { useRef } from 'react'
 import { ChevronRight } from 'lucide-react'
 import { Kbd } from '@/components/ui/kbd'
 
+import { usePlatform } from '@/hooks/use-platform'
 import type { AppShortcutName } from '@/lib/app-shortcuts'
+import { formatChord } from '@/lib/keyboard/chord'
 import { useShortcutLabel } from '@/lib/keyboard/hooks'
+import { isVimModeAvailable } from '@/lib/keyboard/vim-availability'
+import { useDisplayPrefsStore } from '@/stores/useDisplayPrefsStore'
 import { DockEmptyArrow } from './DockEmptyArrow'
 
 export interface DockOpenItem {
@@ -91,9 +96,11 @@ export function dockOpenItems(
  * and the list is the quickest thing to tap. Elsewhere the canvas says that
  * no tab is open and points at the strip's "+" (``DockEmptyArrow``).
  */
-export function DockLauncher({ items, phone = false, computer = 'this computer' }: {
+export function DockLauncher({ items, phone = false, chat = 'beside', computer = 'this computer' }: {
   items: DockOpenItem[]
   phone?: boolean
+  /** Where the chat is: beside the canvas, under it, or not shown (the Dashboard's place). */
+  chat?: 'beside' | 'covered' | 'hidden'
   /** The computer's name, for its own group's heading ("On Drive"). */
   computer?: string
 }) {
@@ -131,11 +138,13 @@ export function DockLauncher({ items, phone = false, computer = 'this computer' 
       </div>
     )
   }
-  return <DockEmpty itemCount={items.length} />
+  return <DockEmpty itemCount={items.length} chat={chat} />
 }
 
 /** "No tab open", with the arrow to "+" and its shortcut, while there is one. */
-function DockEmpty({ itemCount }: { itemCount: number }) {
+function DockEmpty({ itemCount, chat }: { itemCount: number; chat: 'beside' | 'covered' | 'hidden' }) {
+  const vimMode = useDisplayPrefsStore((s) => s.vimMode) && isVimModeAvailable()
+  const { os } = usePlatform()
   const shortcut = useShortcutLabel()
   const bodyRef = useRef<HTMLDivElement>(null)
   const messageRef = useRef<HTMLDivElement>(null)
@@ -148,6 +157,13 @@ function DockEmpty({ itemCount }: { itemCount: number }) {
             Open one with +
             {/* Hidden on touch, as menu shortcuts are: no keyboard to press it with. */}
             <Kbd className="pointer-coarse:hidden">{shortcut('newTab')}</Kbd>
+          </p>
+        )}
+        {vimMode && chat !== 'hidden' && (
+          // A covered chat is inert, so Ctrl+h cannot reach it; i uncovers it.
+          <p data-dock-way-out="" className="flex items-center justify-center gap-1.5 text-xs text-(--color-text-muted) pointer-coarse:hidden">
+            Back to chat with
+            <Kbd>{chat === 'covered' ? 'i' : formatChord({ key: 'h', ctrl: true }, os)}</Kbd>
           </p>
         )}
       </div>
