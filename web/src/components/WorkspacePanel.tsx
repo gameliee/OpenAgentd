@@ -555,7 +555,7 @@ export function WorkspacePanel({
       case 'preview':
         return null
       default:
-        return <DockLauncher items={openItems} phone={phone} computer={computerName} />
+        return <DockLauncher items={openItems} phone={phone} covering={!mobile && overlay} computer={computerName} />
     }
   }
 

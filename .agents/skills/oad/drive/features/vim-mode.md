@@ -41,6 +41,11 @@ ignored there.
   hidden with its tabs kept. Focus moves into the composer once the chat is no
   longer inert. A real field then types as usual. The Focus the message input
   chord only restores a maximized canvas.
+- **The way out of an empty canvas:** an empty canvas has nothing for j, k, h
+  and l to move, so under “No tab open” it names the key back to the chat:
+  Ctrl+h while the chat is beside it, i while the canvas covers the chat
+  (maximized or a narrow window), where the chat is inert. Vim mode off and
+  phones show nothing extra.
 - **Finding with /, n and N:** / opens the find bar of the area in front: the
   transcript's find bar, the viewer find for a file or diff in the dock, or
   the terminal's find bar when focus is in the terminal's dock area outside
