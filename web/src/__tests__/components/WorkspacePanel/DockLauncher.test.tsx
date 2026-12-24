@@ -102,7 +102,9 @@ describe('DockLauncher on desktop and tablet', () => {
   })
 
   describe('in Vim mode', () => {
-    beforeEach(() => useDisplayPrefsStore.setState({ vimMode: true }))
+    beforeEach(() => {
+      useDisplayPrefsStore.setState({ vimMode: true })
+    })
     afterEach(() => {
       cleanup()
       useDisplayPrefsStore.setState({ vimMode: false })
