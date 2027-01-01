@@ -9,7 +9,7 @@
 import { markKeyboardNavigation } from '@/lib/desktop-shell'
 import { enterRegion, focusSelf, visibleRegions } from '@/lib/focus-regions'
 
-import { activeArea } from './vim-area'
+import { activeArea, noteArea } from './vim-area'
 import { isEditableTarget } from './is-editable-target'
 
 const FALLBACK = 'transcript'
@@ -17,6 +17,8 @@ const FALLBACK = 'transcript'
 const nameOf = (region: Element) => region.getAttribute('data-focus-region') ?? ''
 
 export function enterRegionForCommands(region: HTMLElement): HTMLElement {
+  // Focusing what already has focus fires no ``focusin``.
+  noteArea(region)
   if (nameOf(region) === 'composer') return focusSelf(region)
   // Inactive terminal tabs stay mounted but hidden, and refuse focus.
   for (const shell of region.querySelectorAll<HTMLElement>('.xterm textarea')) {

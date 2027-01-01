@@ -570,6 +570,7 @@ export function Sidebar({
 
       {/* The floating panel on the desktop stage; elsewhere a plain column. */}
       <div
+        data-pane="sidebar"
         data-sidebar-panel="" data-stage-slide={stageSlide} data-stage-panel={isMobile ? undefined : ''}
         className={cn('flex min-h-0 flex-1 flex-col', !isMobile && stagePanelClass, !isMobile && drawer && 'shadow-(--shadow-depth)', pinRows && 'shrink-0 self-end')}
         style={pinRows ? { width: sidebarResize.width - STAGE_GAP } : undefined}
