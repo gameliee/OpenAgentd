@@ -223,7 +223,8 @@ ignored there.
   Ctrl+h, j, k and l move left, down, up and right with no wrap, and after
   Space w the Next keys box lists h, j, k and l with Space w then h, j, k or l
   making the same moves. F6 and Shift+F6 still step focus through the areas in
-  order.
+  order. A click on chat text leaves `activeElement` on the body while making
+  the chat the current pane for those moves.
 - Preview page: `iframe[title="Preview page of <file>"]`; focus the body for
   j/k, a page field for keeping keys, a page element with its own key handler
   for keeping the page's key.
@@ -259,6 +260,19 @@ ignored there.
   to the shell.
 - Ctrl+d, Ctrl+u and z are not bound: PageUp and PageDown stay native and no
   area draws a cursor line.
+- App shortcuts use Mod (Meta on macOS, Control elsewhere), so the journey
+  opens the canvas and Dashboard with `ControlOrMeta+d` and `ControlOrMeta+e`;
+  Vim's Ctrl+h, j, k and l stay Control on every OS.
+- The Vim key table loads lazily after a full navigation. The journey waits
+  for the gate before pressing keys (a synthetic `g` from the body opens the
+  next-keys box, then Escape closes it), and waits for the transcript's height
+  to settle before measuring the first k. Without those waits WebKit can lose
+  the first k while the chunk loads or a height change clamps the view.
+- Finding: in WebKit at phone width every vim-mode step passes, but navigating
+  while requests are in flight raises `pageerror` entries such as `Fetch API
+  cannot load http://localhost:.../api/settings/providers due to access control
+  checks`; the journey then fails its final uncaught-error check. The browser
+  journey has not passed on WebKit.
 - H and L put focus back in the area they were pressed from (the transcript
   when focus was on the page), so repeated H or L keep stepping without a
   click; a session opened by a click or Enter still starts in the composer as
