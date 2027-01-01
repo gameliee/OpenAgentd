@@ -104,7 +104,7 @@ pub(super) fn failures_after(previous: u32, stayed_up: Option<Duration>) -> u32 
 
 /// 401 or 403: the access key is wrong or was revoked.
 pub(super) fn rejected_key(status: reqwest::StatusCode) -> Option<AuthRejected> {
-    (status == reqwest::StatusCode::UNAUTHORIZED || status == reqwest::StatusCode::FORBIDDEN).then(|| AuthRejected(status.as_u16()))
+    (status == reqwest::StatusCode::UNAUTHORIZED || status == reqwest::StatusCode::FORBIDDEN).then_some(AuthRejected(status.as_u16()))
 }
 
 /// Whether the computer slept between two ticks: `Instant` stops while a
