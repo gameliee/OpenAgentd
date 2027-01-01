@@ -87,12 +87,17 @@ ignored there.
   following and shows Jump to latest. G is Shift+g; g g goes to the first row,
   first tab or top of the scrolling area in front; G goes to its last row,
   last tab or bottom.
+  A press anywhere in a pane (chat, sidebar or canvas, their headers
+  included) or focus moving there makes it the area in front, which Ctrl+h, j,
+  k, l, w and the motion keys start from, also when the press leaves nothing
+  focused (`lib/keyboard/vim-area`). A press in a menu, a dialog or between
+  panes changes nothing. `vim-click-pane` drives it, in Chromium and, with
+  `DRIVE_BROWSER=webkit`, in WebKit.
   w then h moves to the previous area and w then l or w to the next one,
   through the existing focus-region functions: sidebar, transcript, composer,
   dock, status bar, in the order F6 and Shift+F6 take. Reaching the composer
   focuses the area, not its field, so keys stay commands until i or a click;
-  F6 still focuses the field. After a click on chat text the chat is the area
-  w moves from. The prefix is inert
+  F6 still focuses the field. The prefix is inert
   while focus is in a text field; F6 still leaves one.
 - **Stepping sessions with H and L:** H goes to the previous session and L to
   the next top-level session in the sidebar's recent-activity order, wrapping

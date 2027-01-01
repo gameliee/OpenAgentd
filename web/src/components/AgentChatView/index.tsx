@@ -645,6 +645,7 @@ export function AgentChatView({ sessionId, workspace = null, sessionLoading = fa
         )}
         <main
           id={dashboard ? undefined : 'main'}
+          data-pane="transcript"
           className={cn('relative flex min-w-0 flex-1 flex-col overflow-hidden', stage && stagePanelClass, dashboard && 'hidden')}
           data-stage-panel={stage ? '' : undefined}
           inert={chatCoveredByDock}

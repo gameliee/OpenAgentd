@@ -84,6 +84,7 @@ on every `up`, `run` and `down`.
 .agents/skills/oad/drive/scripts/drive.sh run review terminal # only these
 WIDTHS=phone .agents/skills/oad/drive/scripts/drive.sh run    # one width
 WIDTHS=tablet .agents/skills/oad/drive/scripts/drive.sh run message review # an iPad, upright
+DRIVE_BROWSER=webkit .agents/skills/oad/drive/scripts/drive.sh run vim-click-pane # WebKit, as the macOS app
 COLOR_SCHEME=dark .agents/skills/oad/drive/scripts/drive.sh run review      # the dark theme
 ```
 

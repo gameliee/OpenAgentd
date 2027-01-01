@@ -614,6 +614,7 @@ export function WorkspacePanel({
     >
       <div
         data-review-dock
+        data-pane="dock"
         data-dock-parked={parked || undefined}
         // Reduced motion fades it as it shows and hides (index.css).
         data-stage-slide={stageSlide}

@@ -4,9 +4,9 @@
  * arrow handling answers (the sidebar row walker, a tablist's arrow keys,
  * the transcript's three-line scroll).
  *
- * The area in front is the focused ``data-focus-region``, else the
- * transcript. A key is dispatched on the focused element inside that area
- * (so a row, tab or widget sees it first), else on the area itself.
+ * The area in front is the one ``vim-area`` names. A key is dispatched on the
+ * focused element inside that area (so a row, tab or widget sees it first),
+ * else on the area itself, entered first when nothing there has focus.
  *
  * The preview page runs on another origin, so a synthetic arrow cannot
  * reach its document. When that page is the dock's content, j and k ask its
@@ -19,6 +19,7 @@ import { markKeyboardNavigation } from '@/lib/desktop-shell'
 import { adjacentRegion, enterRegion, visibleRegions } from '@/lib/focus-regions'
 
 import { activeArea } from './vim-area'
+import { isEditableTarget } from './is-editable-target'
 import { enterRegionForCommands } from './vim-region-focus'
 import { VIM_SCROLL_LINES } from './scroll-step'
 import { vimPreviewTarget } from './vim-preview'
@@ -38,14 +39,17 @@ export function pressIntoArea(key: VimMotionKey): boolean {
     preview.scrollToEdge(key === 'Home' ? 'top' : 'bottom')
     return true
   }
-  area.target.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true }))
+  // Clicked but not focused: enter the pane, so its own arrow handling answers.
+  const target = !area.region.contains(document.activeElement) && !area.region.hasAttribute('data-region-self')
+    ? enterRegionForCommands(area.region)
+    : area.target
+  // A terminal just entered: the press that reached it must not run in its shell.
+  if (target !== area.target && isEditableTarget(target, false)) return true
+  target.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true }))
   return true
 }
 
-/**
- * ``w`` then ``h`` or ``l``: the neighbour of the area in front. A click on
- * chat text leaves nothing focused, and the chat is then the area in front.
- */
+/** ``w`` then ``h`` or ``l``: the neighbour of the area in front. */
 export function moveToArea(delta: 1 | -1): void {
   const region = adjacentRegion(delta, activeArea()?.region ?? null)
   if (!region) return

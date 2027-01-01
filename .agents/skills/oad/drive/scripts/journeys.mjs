@@ -22,7 +22,7 @@ const OUT_DIR = process.env.OUT_DIR
 const HERE = new URL(".", import.meta.url).pathname
 
 // Playwright is installed once, for the README screenshots.
-const { chromium, expect } = createRequire(`${ROOT}/scripts/readme-shots/`)("playwright/test")
+const { chromium, webkit, expect } = createRequire(`${ROOT}/scripts/readme-shots/`)("playwright/test")
 
 const WIDTHS = {
   phone: { viewport: { width: 402, height: 874 }, hasTouch: true, isMobile: true },
@@ -256,7 +256,9 @@ const widths = (process.env.WIDTHS ?? "phone,desktop").split(",")
 
 mkdirSync(OUT_DIR, { recursive: true })
 // The bundled Chromium when it is installed, else the system Chrome.
-const browser = await chromium.launch().catch(() => chromium.launch({ channel: "chrome" }))
+const browser = process.env.DRIVE_BROWSER === "webkit"
+  ? await webkit.launch()
+  : await chromium.launch().catch(() => chromium.launch({ channel: "chrome" }))
 const report = []
 try {
   for (const name of names) {

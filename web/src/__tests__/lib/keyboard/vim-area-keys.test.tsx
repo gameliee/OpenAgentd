@@ -218,8 +218,11 @@ describe('Vim mode — w area keys through the real focus regions', () => {
   })
 
   it('moves from the chat when a click on its text left nothing focused', () => {
-    renderAreas()
-    const clickChat = () => (document.activeElement as HTMLElement).blur()
+    const areas = renderAreas()
+    const clickChat = () => act(() => {
+      areas.transcript.querySelector('p')!.dispatchEvent(new MouseEvent('pointerdown', { bubbles: true }))
+      ;(document.activeElement as HTMLElement | null)?.blur()
+    })
 
     clickChat()
     actPress(document.body, 'w')
@@ -468,7 +471,11 @@ describe('Vim mode — Ctrl+h, j, k, l window moves', () => {
   it('moves from the chat on an empty new chat with nothing focused', () => {
     const areas = renderWindows()
     areas.transcript.removeAttribute('data-focus-region')
+    // Each key follows a click on the blank chat pane, which holds no area yet.
+    const chat = document.body.appendChild(document.createElement('div'))
+    chat.setAttribute('data-pane', 'transcript')
     const seen = ['h', 'j', 'k', 'l'].map((key) => {
+      chat.dispatchEvent(new MouseEvent('pointerdown', { bubbles: true }))
       ;(document.activeElement as HTMLElement | null)?.blur()
       actPress(document.body, key, { ctrlKey: true })
       return region()
@@ -520,5 +527,57 @@ describe('Vim mode — Ctrl+h, j, k, l window moves', () => {
     areas.sidebar.focus()
     move('l')
     expect(document.activeElement).toBe(areas.sidebar)
+  })
+})
+
+// The ask: "I'm telling you the `ctrl hjkl` doesn't work." A click that leaves
+// focus on the page body still makes its pane the current one.
+describe('Vim mode — the clicked pane is current', () => {
+  /** A click where nothing is focusable: the press, and focus falling to the body. */
+  function clickBlank(target: Element) {
+    act(() => {
+      target.dispatchEvent(new MouseEvent('pointerdown', { bubbles: true }))
+      ;(document.activeElement as HTMLElement | null)?.blur()
+    })
+  }
+
+  function renderPanes() {
+    render(
+      <>
+        <div data-pane="sidebar"><header id="side-head">Sessions</header><nav data-focus-region="sidebar"><button aria-current="page" id="row">One</button></nav></div>
+        <main data-pane="transcript"><header id="chat-head">Chat</header><div data-focus-region="transcript" data-region-self="" id="transcript" tabIndex={-1}><p id="turn">Turn</p></div></main>
+        <div data-pane="dock"><div data-focus-region="dock"><p id="empty">No tab open</p><button id="tab" aria-current="true">a.ts</button></div></div>
+      </>,
+    )
+    // Happy DOM has no layout: give the three panes their places.
+    for (const [name, left] of [['sidebar', 0], ['transcript', 100], ['dock', 200]] as const) {
+      const region = document.querySelector<HTMLElement>(`[data-focus-region="${name}"]`)!
+      region.getBoundingClientRect = () => new DOMRect(left, 0, 100, 100)
+    }
+    renderMode()
+    return (id: string) => document.getElementById(id)!
+  }
+
+  const area = () => document.activeElement?.closest('[data-focus-region]')?.getAttribute('data-focus-region')
+
+  it.each([
+    ['chat text, Ctrl+h', 'turn', 'h', 'sidebar'],
+    ['empty canvas space, Ctrl+h', 'empty', 'h', 'transcript'],
+    ['the sidebar header, Ctrl+l', 'side-head', 'l', 'transcript'],
+    ['the chat header, Ctrl+l', 'chat-head', 'l', 'dock'],
+  ])('after a click on %s moves from that pane', (_where, id, key, expected) => {
+    const at = renderPanes()
+    at(id === 'turn' ? 'tab' : 'transcript').focus()
+    clickBlank(at(id))
+    actPress(document.body, key, { ctrlKey: true })
+    expect(area()).toBe(expected)
+  })
+
+  it('a click outside every pane leaves the current one', () => {
+    const at = renderPanes()
+    clickBlank(at('empty'))
+    clickBlank(document.body)
+    actPress(document.body, 'h', { ctrlKey: true })
+    expect(area()).toBe('transcript')
   })
 })

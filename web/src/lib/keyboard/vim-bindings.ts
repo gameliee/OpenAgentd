@@ -10,9 +10,11 @@
  * prefix waits for its next key: Escape ends it, Backspace goes up one level (or ends it at
  * the top), a group key opens its level, a matching key runs its entry, and
  * any other key ends the wait and acts as itself; a pointer press or focus
- * moving into a text field also ends it.
+ * moving into a text field also ends it. A press or focus also makes its pane
+ * the current one (``vim-area``).
  */
 import { isEditableTarget } from './is-editable-target'
+import { forgetArea, noteArea } from './vim-area'
 import { registerBareKeyGate } from './dispatcher'
 import { hideVimWriteHint } from './vim-hint'
 import { isVimModeAvailable, subscribeVimModeAvailability, vimKeyGate } from './vim-key-table'
@@ -46,18 +48,24 @@ function mountVimBindings(): () => void {
     endVimPrefix()
     hideVimWriteHint()
   }
+  const onPointerDown = (event: PointerEvent) => {
+    noteArea(event.target)
+    leave()
+  }
   const onFocusIn = (event: FocusEvent) => {
+    noteArea(event.target)
     if (isEditableTarget(event.target)) leave()
   }
-  window.addEventListener('pointerdown', leave, true)
+  window.addEventListener('pointerdown', onPointerDown, true)
   document.addEventListener('focusin', onFocusIn)
   window.addEventListener('blur', leave)
   return () => {
     unregister()
     resetVimPrefix()
     hideVimWriteHint()
+    forgetArea()
     uninstallBox()
-    window.removeEventListener('pointerdown', leave, true)
+    window.removeEventListener('pointerdown', onPointerDown, true)
     document.removeEventListener('focusin', onFocusIn)
     window.removeEventListener('blur', leave)
   }
