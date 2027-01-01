@@ -178,7 +178,7 @@ afterEach(() => {
 
 describe('Vim mode — the one key table', () => {
   it('has every mode key once, with its label, group, keys and handler', () => {
-    const expected: Record<string, { label: string; group: string; keys: string[]; opensLevel?: true; menuName?: string; command?: true; canvasTab?: true }> = {
+    const expected: Record<string, { label: string; group: string; keys: string[]; opensLevel?: true; menuName?: string; command?: true; canvasTab?: true; leader?: true }> = {
       'prefix-g': { label: 'Go to…', group: 'Moving', keys: ['g'], opensLevel: true, menuName: 'go to' },
       'move-first': { label: 'Go to the first item', group: 'Moving', keys: ['g', 'g'] },
       'move-last': { label: 'Go to the last item', group: 'Moving', keys: ['G'] },
@@ -199,10 +199,11 @@ describe('Vim mode — the one key table', () => {
       'move-right': { label: 'Move right', group: 'Moving', keys: ['l'] },
       'session-prev': { label: 'Go to the previous session', group: 'Moving', keys: ['H'] },
       'session-next': { label: 'Go to the next session', group: 'Moving', keys: ['L'] },
-      'prefix-w': { label: 'Move to another area…', group: 'Moving', keys: ['w'], opensLevel: true, menuName: 'areas' },
-      'area-previous': { label: 'Move to the previous area', group: 'Moving', keys: ['w', 'h'] },
-      'area-next': { label: 'Move to the next area', group: 'Moving', keys: ['w', 'l'] },
-      'area-cycle': { label: 'Cycle to the next area', group: 'Moving', keys: ['w', 'w'] },
+      'prefix-w': { label: 'Move to another area…', group: 'Moving', keys: ['w'], opensLevel: true, menuName: 'areas', leader: true },
+      'window-left': { label: 'Move to the area left', group: 'Moving', keys: ['w', 'h'], leader: true },
+      'window-down': { label: 'Move to the area below', group: 'Moving', keys: ['w', 'j'], leader: true },
+      'window-up': { label: 'Move to the area above', group: 'Moving', keys: ['w', 'k'], leader: true },
+      'window-right': { label: 'Move to the area right', group: 'Moving', keys: ['w', 'l'], leader: true },
       'leader': { label: 'Leader key', group: 'Moving', keys: [' '] },
       'find': { label: 'Find in the area in front', group: 'Reading', keys: ['/'], command: true },
       'find-next': { label: 'Next match', group: 'Reading', keys: ['n'] },
@@ -363,13 +364,12 @@ describe('Vim mode — the pending prefix machine', () => {
     expect(pendingVimPrefix()).toBeNull()
     expect(transcript.scrollTop).toBe(60)
 
-    actPress(transcript, 'g')
-    actPress(transcript, 'w')
-    expect(pendingVimPrefix()).toBe('w')
-    resetVimPrefix()
-
     actPress(transcript, ' ')
     expect(pendingVimPrefix()).toBe(' ')
+    resetVimPrefix()
+
+    actPress(transcript, 'g')
+    expect(pendingVimPrefix()).toBe('g')
     actPress(transcript, 'k')
     expect(pendingVimPrefix()).toBeNull()
     expect(transcript.scrollTop).toBe(0)

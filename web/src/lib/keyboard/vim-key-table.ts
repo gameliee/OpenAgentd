@@ -32,9 +32,9 @@ import { isFrameFieldKey, isFrameForwardedKey, isVimModeAvailable } from './fram
 import { closeVimFind, openVimFind, stepVimFind } from './vim-find'
 import { showVimWriteHint, hideVimWriteHint } from './vim-hint'
 import { vimCanvasTabActions } from './vim-canvas-tabs'
-import { focusComposer, leaveComposer, moveToArea, pressIntoArea, type VimMotionKey } from './vim-motion'
+import { focusComposer, leaveComposer, pressIntoArea, type VimMotionKey } from './vim-motion'
 import { vimSessionActions } from './vim-sessions'
-import { keepRegionFocus, moveWindow, type WindowDirection } from './vim-region-focus'
+import { keepRegionFocus, moveWindow, takeSpaceLeaderAfterMove, type WindowDirection } from './vim-region-focus'
 import { isEditableTarget } from './is-editable-target'
 import {
   backVimPrefix,
@@ -66,6 +66,8 @@ export interface VimKeyEntry {
   command?: true
   /** Does something only while the canvas is open with a tab. */
   canvasTab?: true
+  /** Runs only under the leader, never as a bare key. */
+  leader?: true
   handler: (event: KeyboardEvent) => void
 }
 
@@ -109,6 +111,7 @@ const SPACE_ACTIVATED = [
 
 /** True when Space on this press's target belongs to the control, not the leader. */
 function spaceActivates(event: KeyboardEvent): boolean {
+  if (takeSpaceLeaderAfterMove()) return false
   return event.key === ' ' && event.target instanceof Element && event.target.closest(SPACE_ACTIVATED) !== null
 }
 
@@ -167,8 +170,8 @@ function startPrefix(first: string): (event: KeyboardEvent) => void {
   return () => { beginVimPrefix(first) }
 }
 
-function moveArea(delta: 1 | -1): () => void {
-  return () => { moveToArea(delta) }
+function moveDirection(direction: WindowDirection): () => void {
+  return () => { moveWindow(direction) }
 }
 
 /** The leader reads the device setting at press time, so a newly recorded leader takes over at once. */
@@ -190,10 +193,11 @@ export const VIM_KEY_TABLE: readonly VimKeyEntry[] = [
   { id: 'move-right', label: 'Move right', group: 'Moving', keys: ['l'], handler: move('ArrowRight') },
   { id: 'session-prev', label: 'Go to the previous session', group: 'Moving', keys: ['H'], handler: stepSession(-1) },
   { id: 'session-next', label: 'Go to the next session', group: 'Moving', keys: ['L'], handler: stepSession(1) },
-  { id: 'prefix-w', label: 'Move to another area…', group: 'Moving', keys: ['w'], opensLevel: true, menuName: 'areas', handler: startPrefix('w') },
-  { id: 'area-previous', label: 'Move to the previous area', group: 'Moving', keys: ['w', 'h'], handler: moveArea(-1) },
-  { id: 'area-next', label: 'Move to the next area', group: 'Moving', keys: ['w', 'l'], handler: moveArea(1) },
-  { id: 'area-cycle', label: 'Cycle to the next area', group: 'Moving', keys: ['w', 'w'], handler: moveArea(1) },
+  { id: 'prefix-w', label: 'Move to another area…', group: 'Moving', keys: ['w'], opensLevel: true, menuName: 'areas', leader: true, handler: startPrefix('w') },
+  { id: 'window-left', label: 'Move to the area left', group: 'Moving', keys: ['w', 'h'], leader: true, handler: moveDirection('left') },
+  { id: 'window-down', label: 'Move to the area below', group: 'Moving', keys: ['w', 'j'], leader: true, handler: moveDirection('down') },
+  { id: 'window-up', label: 'Move to the area above', group: 'Moving', keys: ['w', 'k'], leader: true, handler: moveDirection('up') },
+  { id: 'window-right', label: 'Move to the area right', group: 'Moving', keys: ['w', 'l'], leader: true, handler: moveDirection('right') },
   { id: 'leader', label: 'Leader key', group: 'Moving', get keys() { return [vimLeaderKey()] }, handler: startLeaderPrefix },
   { id: 'find', label: 'Find in the area in front', group: 'Reading', keys: ['/'], command: true, handler: findInFront },
   { id: 'find-next', label: 'Next match', group: 'Reading', keys: ['n'], handler: findNext },
@@ -382,7 +386,7 @@ export const vimKeyGate = {
     hideVimWriteHint()
     if (spaceActivates(event)) return false
     const entry = singleKeyEntry(event)
-    if (entry) entry.handler(event)
+    if (entry && !entry.leader) entry.handler(event)
     else showVimWriteHint()
     return true
   },

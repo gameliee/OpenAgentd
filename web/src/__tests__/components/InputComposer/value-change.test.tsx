@@ -8,6 +8,7 @@ import { describe, it, expect, afterEach, mock } from 'bun:test'
 import { render, screen, cleanup, fireEvent, act } from '@testing-library/react'
 import { createRef } from 'react'
 import { InputComposer, type InputComposerHandle } from '@/components/InputComposer'
+import { APP_EVENTS } from '@/lib/app-events'
 
 mock.module('lucide-react', () => new Proxy({}, { get: () => () => null }))
 
@@ -38,6 +39,22 @@ describe('InputComposer onValueChange', () => {
   // The first message of a new chat moves the chat's draft to the session it
   // creates; when the empty box was reported only after that, the sent text
   // was saved as the session's draft and came back on reload.
+  it('signals a sent message so Vim mode can leave the box for the chat', () => {
+    let heard = 0
+    const onSent = () => { heard += 1 }
+    window.addEventListener(APP_EVENTS.vimAfterSend, onSent)
+    try {
+      render(<InputComposer onSubmit={() => {}} />)
+      const input = screen.getByLabelText('Message input')
+      fireEvent.change(input, { target: { value: 'go to chat' } })
+      expect(heard).toBe(0)
+      fireEvent.keyDown(input, { key: 'Enter' })
+      expect(heard).toBe(1)
+    } finally {
+      window.removeEventListener(APP_EVENTS.vimAfterSend, onSent)
+    }
+  })
+
   it('reports the cleared box before it hands the message over', () => {
     const seen: string[] = []
     const onSubmit = mock(() => { seen.push('submit') })

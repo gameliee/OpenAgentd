@@ -24,6 +24,8 @@ export const APP_EVENTS = {
   resetLayout: 'oa:reset-layout',
   // Show the Review panel (a plugin's panel was asked for; the dock opens its tab).
   openReviewPanel: 'oa:open-review-panel',
+  // A message went out from the composer: Vim mode leaves the box for the chat.
+  vimAfterSend: 'oa:vim-after-send',
 } as const
 
 export type AppEvent = (typeof APP_EVENTS)[keyof typeof APP_EVENTS]

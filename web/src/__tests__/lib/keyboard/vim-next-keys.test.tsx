@@ -156,20 +156,21 @@ describe('Vim mode — the next-keys box', () => {
     actPressKey(transcript, 'w')
     expect(title()).toBe('Space w')
     expect(rows()).toEqual([
-      ['h', 'Move to the previous area'],
-      ['l', 'Move to the next area'],
-      ['w', 'Cycle to the next area'],
+      ['h', 'Move to the area left'],
+      ['j', 'Move to the area below'],
+      ['k', 'Move to the area above'],
+      ['l', 'Move to the area right'],
     ])
 
     expect(actPress(transcript, 'Escape').defaultPrevented).toBe(true)
     expect(box()).toBeNull()
 
+    // Bare w no longer opens a prefix: it is swallowed with the write hint.
     actPressKey(transcript, 'w')
-    expect(title()).toBe('w')
-    expect(footer()).toBe('esc close')
-    actPress(transcript, 'Backspace')
     expect(pendingVimPrefix()).toBeNull()
     expect(box()).toBeNull()
+    expect(vimWriteHintElement()).not.toBeNull()
+    hideVimWriteHint()
   })
 
   it('leaves out the tab rows while no canvas tab could answer them', () => {
@@ -200,7 +201,7 @@ describe('Vim mode — the next-keys box', () => {
   it('ends the wait on an unbound key, which shows the write hint in the same corner', () => {
     const transcript = renderTranscript()
     renderMode()
-    actPressKey(transcript, 'w')
+    actPressKey(transcript, 'g')
 
     actPress(transcript, 'x')
 

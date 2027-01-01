@@ -20,6 +20,7 @@ import type { AgentCapabilities } from '@/api/types'
 import { buildAcceptString } from './files'
 import { useInputComposerAttachments } from './attachments'
 import { useKeepKeyboard } from './keepKeyboard'
+import { APP_EVENTS, dispatchAppEvent } from '@/lib/app-events'
 import { cn } from '@/lib/utils'
 import { designFeedbackMentions, type DesignFeedback } from '@/lib/design-feedback'
 import { usePromptHistory } from './history'
@@ -411,7 +412,7 @@ export const InputComposer = forwardRef<InputComposerHandle, InputComposerProps>
       allMentions.length > 0 ? allMentions : undefined,
       delivery,
     )
-    clearAfterSubmit(message)
+    clearAfterSubmit(message); dispatchAppEvent(APP_EVENTS.vimAfterSend)
   }, [disabled, sendBlockedReason, value, files, isStreaming, onSubmit, mentions, pastedTexts, designFeedback, planComments, onValueChange, clearAfterSubmit])
 
   const handleKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {

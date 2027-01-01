@@ -164,7 +164,7 @@ describe('shortcutHelp — Vim mode', () => {
     // The sheet lists the one key table, Space drawn by name.
     expect(entries.slice(0, VIM_KEY_TABLE.length)).toEqual(VIM_KEY_TABLE.map((entry) => ({
       label: entry.label,
-      keys: entry.keys.map((key) => (key === ' ' ? 'Space' : key)),
+      keys: (entry.leader ? [' ', ...entry.keys] : entry.keys).map((key) => (key === ' ' ? 'Space' : key)),
     })))
     // LazyVim's window moves are Control chords, outside the bare-key table.
     expect(entries.slice(VIM_KEY_TABLE.length)).toEqual([
@@ -174,9 +174,12 @@ describe('shortcutHelp — Vim mode', () => {
     expect(entries).toContainEqual({ label: 'Go to the first item', keys: ['g', 'g'] })
     expect(entries).toContainEqual({ label: 'Go to the previous session', keys: ['H'] })
     expect(entries).toContainEqual({ label: 'Go to the next session', keys: ['L'] })
-    expect(entries).toContainEqual({ label: 'Move to the previous area', keys: ['w', 'h'] })
-    expect(entries).toContainEqual({ label: 'Move to the next area', keys: ['w', 'l'] })
-    expect(entries).toContainEqual({ label: 'Cycle to the next area', keys: ['w', 'w'] })
+    expect(entries).toContainEqual({ label: 'Move to another area…', keys: ['Space', 'w'] })
+    expect(entries).toContainEqual({ label: 'Move to the area left', keys: ['Space', 'w', 'h'] })
+    expect(entries).toContainEqual({ label: 'Move to the area below', keys: ['Space', 'w', 'j'] })
+    expect(entries).toContainEqual({ label: 'Move to the area above', keys: ['Space', 'w', 'k'] })
+    expect(entries).toContainEqual({ label: 'Move to the area right', keys: ['Space', 'w', 'l'] })
+    expect(entries.some((entry) => entry.keys.length === 1 && entry.keys[0] === 'w')).toBe(false)
     expect(entries).toContainEqual({ label: 'Go to the next canvas tab', keys: ['g', 't'] })
     expect(entries).toContainEqual({ label: 'Go to the previous canvas tab', keys: ['g', 'T'] })
     expect(entries).toContainEqual({ label: 'Open the last canvas tab', keys: ['g', '9'] })

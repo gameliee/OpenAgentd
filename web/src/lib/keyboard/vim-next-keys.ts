@@ -1,6 +1,6 @@
 /**
  * Vim mode's next-keys box: a which-key style card in the window's lower right
- * that lists what may follow while a prefix (g, w or the leader) waits, read
+ * that lists what may follow while a prefix (g, or the leader's w) waits, read
  * from the one key table so the app never lists a key it does not have.
  *
  * Its title is the keys pressed so far and each row is ``key ➜ label``. Rows
@@ -48,7 +48,7 @@ function compareRows(a: VimNextKeyRow, b: VimNextKeyRow): number {
   return Number(a.key !== lowerA) - Number(b.key !== lowerB)
 }
 
-/** ``prefix`` is the keys under the leader, or the direct g or w and what followed. */
+/** ``prefix`` is the keys under the leader, or the direct g and what followed. */
 function rowsAfterPrefix(prefix: readonly string[]): VimNextKeyRow[] {
   const hasCanvasTabs = vimCanvasTabActions() !== null
   const rows: VimNextKeyRow[] = []
