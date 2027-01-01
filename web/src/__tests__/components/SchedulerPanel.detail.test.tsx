@@ -3,7 +3,7 @@
  * in words, the rest in a ⋯ menu with Delete last), state tiles, and the
  * status strip, Recent runs, Does, and Where and when, then the dates line.
  */
-import { afterEach, beforeEach, describe, expect, it, mock } from 'bun:test'
+import { afterEach, beforeEach, describe, expect, it, mock, spyOn } from 'bun:test'
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import type { ScheduledTaskResponse } from '@/api/types'
@@ -242,8 +242,13 @@ describe('TaskDetailView schedule', () => {
   })
 
   it('says a one-off task as "Once at" its date', () => {
-    renderDetail({ schedule_type: 'at', every_seconds: null, at_datetime: '2024-10-24T09:00:00Z' })
-    expect(row('When').textContent).toBe('WhenOnce at Oct 24, 2024, 09:00')
+    const now = spyOn(Date, 'now').mockReturnValue(Date.parse('2026-10-24T12:00:00Z'))
+    try {
+      renderDetail({ schedule_type: 'at', every_seconds: null, at_datetime: '2024-10-24T09:00:00Z' })
+      expect(row('When').textContent).toBe('WhenOnce at Oct 24, 2024, 09:00')
+    } finally {
+      now.mockRestore()
+    }
   })
 })
 

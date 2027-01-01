@@ -223,12 +223,13 @@ export function TaskFields({
     )
   }
 
+  const now = Date.now()
   const nextTimed = timed && !fieldErrors.time
-    ? previewCron(timedCron(values), isoToWallClock(new Date().toISOString(), timezone)).next
+    ? previewCron(timedCron(values), isoToWallClock(new Date(now).toISOString(), timezone)).next
     : null
   // The scheduler counts the first interval from the save (create or edit).
   const nextInterval = values.when === 'interval' && values.every_seconds > 0
-    ? formatInTimezone(new Date(Date.now() + values.every_seconds * 1000).toISOString(), localTz)
+    ? formatInTimezone(new Date(now + values.every_seconds * 1000).toISOString(), localTz, new Date(now))
     : null
 
   const replyOptions: SegmentedOption<SessionType>[] = [

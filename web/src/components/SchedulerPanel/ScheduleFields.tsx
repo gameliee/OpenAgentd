@@ -106,7 +106,7 @@ export function CronField({
   error?: string
 }) {
   const trimmed = value.trim()
-  const preview = trimmed ? previewCron(trimmed, isoToWallClock(new Date().toISOString(), timezone)) : null
+  const preview = trimmed ? previewCron(trimmed, isoToWallClock(new Date(Date.now()).toISOString(), timezone)) : null
   const errorId = `${id}-error`
   const previewId = `${id}-preview`
 
