@@ -72,9 +72,9 @@ describe('formatScheduleLabel', () => {
   })
 
   it('says "once at" the date and time in the task timezone', () => {
-    expect(formatScheduleLabel({ ...base, schedule_type: 'at', at_datetime: '2024-10-24T09:00:00Z', timezone: 'UTC' })).toBe('once at Oct 24, 2024, 09:00')
+    expect(formatScheduleLabel({ ...base, schedule_type: 'at', at_datetime: '2024-10-24T09:00:00Z', timezone: 'UTC' }, NOW)).toBe('once at Oct 24, 2024, 09:00')
     // The saved timezone wins over the browser's
-    expect(formatScheduleLabel({ ...base, schedule_type: 'at', at_datetime: '2024-10-24T09:00:00Z', timezone: 'Asia/Ho_Chi_Minh' })).toBe('once at Oct 24, 2024, 16:00')
+    expect(formatScheduleLabel({ ...base, schedule_type: 'at', at_datetime: '2024-10-24T09:00:00Z', timezone: 'Asia/Ho_Chi_Minh' }, NOW)).toBe('once at Oct 24, 2024, 16:00')
   })
 
   it('falls back when the schedule has nothing to show', () => {

@@ -102,7 +102,7 @@ export function TaskDetailView({
   const nextRun = nextRunLabel(task)
   const cron =
     task.schedule_type === 'cron' && task.cron_expression
-      ? previewCron(task.cron_expression, isoToWallClock(new Date().toISOString(), task.timezone))
+      ? previewCron(task.cron_expression, isoToWallClock(new Date(Date.now()).toISOString(), task.timezone))
       : null
 
   const scheduleLabel = formatScheduleLabel(task)
