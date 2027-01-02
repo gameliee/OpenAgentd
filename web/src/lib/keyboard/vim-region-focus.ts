@@ -8,6 +8,7 @@
  */
 import { markKeyboardNavigation } from '@/lib/desktop-shell'
 import { enterRegion, focusSelf, visibleRegions } from '@/lib/focus-regions'
+import { useLayoutStore } from '@/stores/useLayoutStore'
 
 import { activeArea, noteArea } from './vim-area'
 import { isEditableTarget } from './is-editable-target'
@@ -35,6 +36,24 @@ export type WindowDirection = 'left' | 'down' | 'up' | 'right'
 const EDGE_SLACK = 2
 
 /**
+ * A pane move puts focus on a control in its new area (a sidebar row, a tab),
+ * and Space on such a control would press it. Right after a move Space still
+ * starts the leader, so Space w moves again from there; any other key, a
+ * press or a focus change ends that one-key grace.
+ */
+let spaceLeadsAfterMove = false
+
+export function setSpaceLeaderAfterMove(leads: boolean): void {
+  spaceLeadsAfterMove = leads
+}
+
+export function takeSpaceLeaderAfterMove(): boolean {
+  const leads = spaceLeadsAfterMove
+  spaceLeadsAfterMove = false
+  return leads
+}
+
+/**
  * The area beside the one in front, like ``:wincmd``: the nearest one wholly
  * in that direction that shares some of its height (or width), the larger
  * share winning a tie. Nothing wraps.
@@ -43,6 +62,14 @@ const EDGE_SLACK = 2
  * box is the chat: moves start from it, and down steps into it.
  */
 export function moveWindow(direction: WindowDirection): void {
+  const layout = useLayoutStore.getState()
+  if (layout.dockMaximized && direction === 'left') {
+    // A covering canvas leaves the chat inert; restore it first, then the move
+    // lands in the chat on the next frame.
+    layout.setDockMaximized(false)
+    requestAnimationFrame(() => moveWindow(direction))
+    return
+  }
   const regions = visibleRegions()
   const front = activeArea()?.region
   const from = front ?? regions.find((region) => nameOf(region) === 'composer')
@@ -62,9 +89,13 @@ export function moveWindow(direction: WindowDirection): void {
     .filter(({ gap, shared }) => gap >= -EDGE_SLACK && shared > 0)
     .sort((x, y) => x.gap - y.gap || y.shared - x.shared)[0]
   const to = found?.region ?? (!front && direction === 'down' ? from : undefined)
-  if (!to) return
+  if (!to) {
+    setSpaceLeaderAfterMove(true)
+    return
+  }
   markKeyboardNavigation()
   enterRegionForCommands(to)
+  setSpaceLeaderAfterMove(true)
 }
 
 /**

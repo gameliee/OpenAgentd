@@ -1,11 +1,12 @@
 // Vim mode: the switch in Settings → Keyboard shortcuts (desktop only), the
 // leader key setting beside it, bare keys that never type and show the quiet
 // i hint, i putting focus in the composer, j/k/gg/G reading the transcript,
-// the next-keys box at the lower right opening on a prefix (leader, g, w),
-// opening a group key's level, Backspace going up and Esc ending it, w then h, l or w moving
-// focus between the sidebar, transcript, composer, dock and status bar like
-// F6 and Shift+F6 (and staying inert in a text field), Space leading off
-// controls while a focused button keeps Space, the sheet's Vim mode group
+// the next-keys box at the lower right opening on a prefix (leader, g),
+// opening a group key's level, Backspace going up and Esc ending it, Ctrl+h, j,
+// k, l and Space w then h, j, k, l moving by direction with no wrap and staying
+// inert in a text field, Space leading off controls while a focused button
+// keeps Space, Space w working right after a move, a send leaving focus on the
+// chat, a maximized canvas restoring on a move toward the chat, the sheet's Vim mode group
 // built from the one key table, and the same table in the sidebar, file and
 // diff viewers, canvas tab strip, preview page and terminal, and a key-by-area
 // walk of one key from each family (Moving j, Reading /, Writing i, App ?)
@@ -70,7 +71,7 @@ export default async function vimMode({ page, expect, step, open, phone, sandbox
   const id = seedChat(sandbox, { title: `Vim mode ${run}`, mark: run, turns: 40 })
 
   const openKeyboardSettings = async () => {
-    await open("/")
+    await openWithVim("/")
     if (phone) {
       // A phone lists Keyboard shortcuts only once a hardware key was pressed.
       await page.keyboard.press("Tab")
@@ -84,10 +85,48 @@ export default async function vimMode({ page, expect, step, open, phone, sandbox
     await expect(page.getByRole("heading", { name: "Keyboard shortcuts" }).first()).toBeAttached()
   }
 
+  // Vim bindings load lazily in their own chunk after a full page load. Wait
+  // until the gate answers a synthetic g from the page body and close the box
+  // it opens, so a first real key is not lost while the chunk is still loading
+  // and never types into an autofocused composer.
+  const openWithVim = async (path) => {
+    await open(path)
+    if (phone) return
+    const wantsVim = await page.evaluate(() => {
+      try {
+        return JSON.parse(localStorage.getItem("oa.display.v1") ?? "{}").state?.vimMode === true
+      } catch {
+        return false
+      }
+    })
+    if (!wantsVim) return
+    await expect.poll(() => page.evaluate(() => {
+      if (document.querySelector("[data-vim-next-keys]")) return true
+      document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "g", bubbles: true, cancelable: true }))
+      return document.querySelector("[data-vim-next-keys]") !== null
+    })).toBe(true)
+    await page.evaluate(() => {
+      document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }))
+    })
+    await expect(nextKeys).toHaveCount(0)
+  }
+
+  // WebKit can settle a freshly opened transcript's height a moment after its
+  // last key is measured; wait for two equal readings before a scroll key.
+  const settleTranscriptHeight = async () => {
+    let last = -1
+    await expect.poll(async () => {
+      const height = await transcript.evaluate((el) => el.scrollHeight)
+      const settled = height === last
+      last = height
+      return settled
+    }).toBe(true)
+  }
+
   await step("the Vim mode switch is offered on a desktop and never on a phone", async () => {
     if (phone) {
       // A stored switch from before the phone rule must not turn Vim mode on.
-      await open("/")
+      await openWithVim("/")
       await page.evaluate(() => {
         const raw = JSON.parse(localStorage.getItem("oa.display.v1") ?? '{"state":{},"version":0}')
         raw.state = { ...raw.state, vimMode: true }
@@ -96,7 +135,7 @@ export default async function vimMode({ page, expect, step, open, phone, sandbox
       await openKeyboardSettings()
       await expect(vimSwitch).toHaveCount(0)
       await shot("phone-stored-vim-off")
-      await open(`/${id}`)
+      await openWithVim(`/${id}`)
       const finalTurn = transcript.getByText(`Final turn ${run}`)
       await expect(finalTurn).toBeVisible()
       await finalTurn.click()
@@ -153,7 +192,7 @@ export default async function vimMode({ page, expect, step, open, phone, sandbox
 
   if (phone) {
     await step("key-by-area walk at phone width: sidebar keeps native keys", async () => {
-      await open("/")
+      await openWithVim("/")
       const back = page.getByRole("button", { name: "Back to Sessions" })
       if (await back.waitFor({ timeout: 3000 }).then(() => true, () => false)) await back.click()
       await expect(page.locator("[data-sessions-page-bar]")).toBeVisible()
@@ -175,7 +214,7 @@ export default async function vimMode({ page, expect, step, open, phone, sandbox
     })
 
     await step("key-by-area walk at phone width: transcript keeps native keys and typing", async () => {
-      await open(`/${id}`)
+      await openWithVim(`/${id}`)
       const finalTurn = transcript.getByText(`Final turn ${run}`)
       await expect(finalTurn).toBeVisible()
       await finalTurn.click()
@@ -191,7 +230,7 @@ export default async function vimMode({ page, expect, step, open, phone, sandbox
     })
 
     await step("key-by-area walk at phone width: canvas viewers keep native keys and typing", async () => {
-      await open(`/${id}`)
+      await openWithVim(`/${id}`)
       await send(`Look at \`${longFile}:1\``)
       const citation = page.getByRole("button", { name: `${longFile}:1`, exact: true }).last()
       await expect(citation).toBeVisible()
@@ -216,7 +255,7 @@ export default async function vimMode({ page, expect, step, open, phone, sandbox
     })
 
     await step("key-by-area walk at phone width: canvas diff keeps native keys and typing", async () => {
-      await open(`/${id}`)
+      await openWithVim(`/${id}`)
       const changes = await openInReviewPanel("Changes", (p) => p.getByRole("region", { name: "Changes" }))
       await changes.getByRole("button", { name: `More actions for ${diffFile}` }).click()
       const menu = page.getByRole("menu").getByRole("menuitem", { name: "Open diff in tab" })
@@ -241,7 +280,7 @@ export default async function vimMode({ page, expect, step, open, phone, sandbox
     })
 
     await step("key-by-area walk at phone width: preview page keeps native keys and fields", async () => {
-      await open(`/${id}`)
+      await openWithVim(`/${id}`)
       await send(`drive:preview {"action": "open", "path": "${previewFile}"}`)
       await expect(page.locator("p").filter({ hasText: /^Stub \(chat\): the tool finished\.$/ })).toBeVisible()
       const iframe = page.locator(`iframe[title="Preview page of ${previewFile}"]`)
@@ -285,7 +324,7 @@ export default async function vimMode({ page, expect, step, open, phone, sandbox
     await expect(status).toHaveText("Leader key: ,")
     await page.keyboard.press("Escape")
     // The recorded leader persists on this device across a reload and opens the box.
-    await open("/")
+    await openWithVim("/")
     await expect.poll(async () => {
       await page.keyboard.press(",")
       return nextKeys.count()
@@ -302,13 +341,14 @@ export default async function vimMode({ page, expect, step, open, phone, sandbox
   })
 
   await step("k reads back up the transcript and offers Jump to latest", async () => {
-    await open(`/${id}`)
+    await openWithVim(`/${id}`)
     const finalTurn = transcript.getByText(`Final turn ${run}`)
     await expect(finalTurn).toBeVisible()
     // The composer holds focus on open, so click the reading surface first:
     // a bare j or k in a field keeps typing.
     await finalTurn.click()
     await expect(input).not.toBeFocused()
+    await settleTranscriptHeight()
     // Reading up moves the view away from the live end; absolute scrollTop can
     // rise if content lands above while reading, so measure the end distance.
     const before = await fromEnd()
@@ -323,21 +363,21 @@ export default async function vimMode({ page, expect, step, open, phone, sandbox
     await expect.poll(fromEnd).toBeLessThan(before)
   })
 
-  await step("Ctrl+d and Ctrl+u do not scroll or type, z is swallowed, and PageUp and PageDown stay native", async () => {
+  await step("Mod+D and Ctrl+u do not scroll or type, z is swallowed, and PageUp and PageDown stay native", async () => {
     await transcript.getByText(`Final turn ${run}`).click()
     await expect(input).not.toBeFocused()
     await page.keyboard.press("Shift+G")
     await expect.poll(fromEnd).toBeLessThanOrEqual(1)
-    // On Linux Ctrl+D is also the app's Mod+D canvas toggle. Opening the
-    // canvas reflows the transcript and can bring in rows, so the live end
-    // moves by itself; wait for the pair to restore the canvas, then check
-    // Vim kept the reading position at the live end and Ctrl+D typed nothing.
+    // Mod+D is the app's canvas toggle (Ctrl+D on Linux, Meta+D on macOS).
+    // Opening the canvas reflows the transcript and can bring in rows, so the
+    // live end moves by itself; wait for the pair to restore the canvas, then
+    // check Vim kept the reading position at the live end and typed nothing.
     const canvas = page.getByRole("complementary", { name: "Canvas" })
     const canvasWasVisible = await canvas.isVisible()
-    await page.keyboard.press("Control+d")
+    await page.keyboard.press("ControlOrMeta+d")
     await expect.poll(() => canvas.isVisible()).toBe(!canvasWasVisible)
     await expect(input).toHaveValue("")
-    await page.keyboard.press("Control+d")
+    await page.keyboard.press("ControlOrMeta+d")
     await expect.poll(() => canvas.isVisible()).toBe(canvasWasVisible)
     await expect.poll(fromEnd).toBeLessThanOrEqual(1)
     // Closing the canvas returns focus to the composer by the app's own focus
@@ -419,100 +459,62 @@ export default async function vimMode({ page, expect, step, open, phone, sandbox
     await expect(nextKeys).toHaveCount(0)
   })
 
-  await step("w then h, l or w moves focus between areas and the box lists w's keys", async () => {
+  await step("Space w then h, j, k or l moves by direction, and bare w is gone", async () => {
     const focusedRegion = () => page.evaluate(() => document.activeElement?.closest("[data-focus-region]")?.getAttribute("data-focus-region") ?? "")
-    // F6 from the page enters the first area, the sidebar; w and its keys then
-    // walk the same focus regions without moving the transcript.
-    await page.keyboard.press("F6")
-    await expect.poll(focusedRegion).toBe("sidebar")
-    await page.keyboard.press("w")
-    await expect(nextKeys).toBeVisible()
-    await expect.poll(boxRows).toEqual(["h", "l", "w"])
-    await expect(nextKeys.getByText("Move to the previous area", { exact: true })).toBeVisible()
-    await expect(nextKeys.getByText("Move to the next area", { exact: true })).toBeVisible()
-    await expect(nextKeys.getByText("Cycle to the next area", { exact: true })).toBeVisible()
-    await shot("area-box")
-    await page.keyboard.press("Escape")
-    await expect(nextKeys).toHaveCount(0)
-    expect(await focusedRegion()).toBe("sidebar")
-    // w l moves to the transcript; w h goes back to the sidebar.
-    await page.keyboard.press("w")
-    await page.keyboard.press("l")
-    await expect.poll(focusedRegion).toBe("transcript")
-    await expect(nextKeys).toHaveCount(0)
-    await page.keyboard.press("w")
-    await page.keyboard.press("h")
-    await expect.poll(focusedRegion).toBe("sidebar")
-    // w l moves from the sidebar to the transcript, and w w cycles forward
-    // from the transcript to the message box without starting to type, so the
-    // area keys keep moving from there.
-    await page.keyboard.press("w")
-    await page.keyboard.press("l")
-    await expect.poll(focusedRegion).toBe("transcript")
-    await page.keyboard.press("w")
-    await page.keyboard.press("w")
-    await expect.poll(focusedRegion).toBe("composer")
-    await expect(input).not.toBeFocused()
-    await shot("area-composer")
-    await page.keyboard.press("w")
-    await page.keyboard.press("h")
-    await expect.poll(focusedRegion).toBe("transcript")
-    await expect(input).toHaveValue("")
-    // A click on chat text leaves nothing focused: the chat is still the area
-    // w l and w h move from.
+    const canvas = page.getByRole("complementary", { name: "Canvas" })
+    if (!(await canvas.isVisible())) await page.getByRole("button", { name: "Canvas", exact: true }).click()
+    await expect(canvas).toBeVisible()
+    // Clicking chat text leaves nothing focused: Space opens the leader there.
     const clickChat = () => transcript.getByText(/First turn /).click()
     await clickChat()
+    await page.keyboard.press("Space")
+    await expect(nextKeys).toBeVisible()
+    await expect.poll(boxRows).toEqual(["r", "R", "/", ":", "?", "g", "w"])
     await page.keyboard.press("w")
-    await page.keyboard.press("l")
-    await expect.poll(focusedRegion).toBe("composer")
-    await expect(input).not.toBeFocused()
-    // The desktop app hides the ring after a click until a key moves focus
-    // (index.css, lib/desktop-shell); the move must show it on the message box.
-    await page.evaluate(() => {
-      document.documentElement.setAttribute("data-shell", "desktop")
-      document.documentElement.setAttribute("data-input-modality", "pointer")
-    })
+    await expect.poll(boxRows).toEqual(["h", "j", "k", "l"])
+    await expect(nextKeys.getByText("Move to the area left", { exact: true })).toBeVisible()
+    await expect(nextKeys.getByText("Move to the area below", { exact: true })).toBeVisible()
+    await expect(nextKeys.getByText("Move to the area above", { exact: true })).toBeVisible()
+    await expect(nextKeys.getByText("Move to the area right", { exact: true })).toBeVisible()
+    await shot("window-box")
+    await page.keyboard.press("Escape")
+    await expect(nextKeys).toHaveCount(0)
+    // Bare w no longer moves between areas: it is swallowed with the write hint.
+    // Clicking chat text leaves activeElement on body; the pointer press made
+    // the chat the current pane without focusing it, which is the click rule.
     await clickChat()
     await page.keyboard.press("w")
+    await expect(hint).toBeVisible()
+    await expect(nextKeys).toHaveCount(0)
+    // Space w then l moves right to the canvas; h goes back, j down, k up.
+    await page.keyboard.press("Space")
+    await page.keyboard.press("w")
     await page.keyboard.press("l")
-    await expect.poll(focusedRegion).toBe("composer")
-    const ring = () => page.evaluate(() => {
-      const style = getComputedStyle(document.activeElement)
-      return { style: style.outlineStyle, width: style.outlineWidth, shown: style.outlineColor !== "rgba(0, 0, 0, 0)" }
-    })
-    await expect.poll(ring).toEqual({ style: "solid", width: "2px", shown: true })
-    await shot("area-composer-desktop-app")
-    await page.evaluate(() => {
-      document.documentElement.removeAttribute("data-shell")
-      document.documentElement.removeAttribute("data-input-modality")
-    })
-    await clickChat()
+    await expect.poll(focusedRegion).toBe("dock")
+    await expect(nextKeys).toHaveCount(0)
+    // Right after the move Space w still works, even with a canvas control focused.
+    await page.keyboard.press("Space")
     await page.keyboard.press("w")
     await page.keyboard.press("h")
-    await expect.poll(focusedRegion).toBe("sidebar")
-    // i starts typing; in the field the prefix is inert and F6 still leaves.
+    await expect.poll(focusedRegion).toBe("transcript")
+    await page.keyboard.press("Space")
     await page.keyboard.press("w")
-    await page.keyboard.press("l")
-    await page.keyboard.press("w")
-    await page.keyboard.press("l")
+    await page.keyboard.press("j")
     await expect.poll(focusedRegion).toBe("composer")
-    await page.keyboard.press("i")
-    await expect(input).toBeFocused()
-    await expect(nextKeys).toHaveCount(0)
+    await expect(input).not.toBeFocused()
+    await shot("window-composer")
+    await page.keyboard.press("Space")
     await page.keyboard.press("w")
-    await expect(input).toHaveValue("w")
-    await expect(nextKeys).toHaveCount(0)
-    await page.keyboard.press("Backspace")
-    await expect(input).toHaveValue("")
-    await page.keyboard.press("F6")
-    await expect.poll(focusedRegion).not.toBe("composer")
-    // A click on the message box starts typing too.
+    await page.keyboard.press("k")
+    await expect.poll(focusedRegion).toBe("transcript")
+    // A text field keeps Space w and its keys as typing.
     await input.click()
-    await page.keyboard.press("w")
-    await expect(input).toHaveValue("w")
-    await page.keyboard.press("Backspace")
+    await page.keyboard.type("w h")
+    await expect(input).toHaveValue("w h")
+    await input.fill("")
     await page.keyboard.press("Escape")
     await expect(input).not.toBeFocused()
+    await expect.poll(focusedRegion).toBe("transcript")
   })
 
   await step("a bare letter never types: the quiet hint names i, which puts focus in the composer", async () => {
@@ -569,6 +571,9 @@ export default async function vimMode({ page, expect, step, open, phone, sandbox
     await expect(sheet.getByText("Previous match", { exact: true })).toBeVisible()
     await expect(sheet.getByText("Write a message from anywhere", { exact: true })).toBeVisible()
     await expect(sheet.getByText("Reload the window", { exact: true })).toBeVisible()
+    await expect(sheet.getByText("Move to the area left", { exact: true })).toBeVisible()
+    await expect(sheet.getByText("Move to the area right", { exact: true })).toBeVisible()
+    await expect(sheet.getByText("Move to the previous area", { exact: true })).toHaveCount(0)
     await page.keyboard.press("Escape")
     await expect(sheet).toHaveCount(0)
   })
@@ -612,8 +617,7 @@ export default async function vimMode({ page, expect, step, open, phone, sandbox
     await box.fill(`Final turn ${run}`)
     await expect(count).toHaveText(/^1 of \d+$/)
     await page.keyboard.press("Enter")
-    await page.keyboard.press("w")
-    await page.keyboard.press("l")
+    await page.keyboard.press("Control+j")
     await expect.poll(() => page.evaluate(() => document.activeElement?.getAttribute("data-focus-region"))).toBe("composer")
     await shot("chat-find-composer-area")
     await page.keyboard.press("Escape")
@@ -751,7 +755,7 @@ export default async function vimMode({ page, expect, step, open, phone, sandbox
   })
 
   await step("the sidebar walks rows with j and k, climbs and folds with h, enters with l, and Enter opens the row", async () => {
-    await open(`/${id}`)
+    await openWithVim(`/${id}`)
     const list = page.getByRole("complementary").first()
     const header = list.getByRole("button", { name: "Open workspace demo", exact: true })
     const collapse = list.getByRole("button", { name: "Collapse workspace demo", exact: true })
@@ -794,7 +798,7 @@ export default async function vimMode({ page, expect, step, open, phone, sandbox
   })
 
   await step("H and L step sessions through the session switcher from the transcript", async () => {
-    await open(`/${sidebarTwoId}`)
+    await openWithVim(`/${sidebarTwoId}`)
     const reading = page.getByLabel("Transcript").getByText(`Stub reply (chat): ${sidebarTwo}`)
     await expect(reading).toBeVisible()
     await reading.click()
@@ -920,7 +924,7 @@ export default async function vimMode({ page, expect, step, open, phone, sandbox
   })
 
   await step("beside the Dashboard, Esc closes the file's find bar and keeps the canvas", async () => {
-    await page.keyboard.press("Control+e")
+    await page.keyboard.press("ControlOrMeta+e")
     await expect(page).toHaveURL(/\/dashboard$/)
     const canvas = page.getByRole("complementary", { name: "Canvas" })
     const fileScroller = canvas.locator('[data-scroll-capture="true"]').first()
@@ -934,7 +938,7 @@ export default async function vimMode({ page, expect, step, open, phone, sandbox
     await expect(find).toHaveCount(0)
     await expect(fileScroller).toBeVisible()
     await shot("dashboard-find-closed")
-    await page.keyboard.press("Control+e")
+    await page.keyboard.press("ControlOrMeta+e")
     await expect(page).not.toHaveURL(/\/dashboard$/)
   })
 
@@ -954,8 +958,112 @@ export default async function vimMode({ page, expect, step, open, phone, sandbox
     await expect(canvas.locator('button[aria-current="true"]').first()).toBeFocused()
   })
 
+  await step("at desktop width, Ctrl+h, j, k, l and Space w h, j, k, l move from each pane", async () => {
+    const area = () => page.evaluate(() => document.activeElement?.closest("[data-focus-region]")?.getAttribute("data-focus-region") ?? "")
+    const ctrl = async (key) => { await page.keyboard.press(`Control+${key}`); return area() }
+    const leaderMove = async (key) => {
+      await page.keyboard.press("Space")
+      await page.keyboard.press("w")
+      await page.keyboard.press(key)
+      return area()
+    }
+    const focusArea = async (target) => {
+      for (let i = 0; i < 6 && (await area()) !== target; i++) await page.keyboard.press("F6")
+      expect(await area()).toBe(target)
+    }
+    await openWithVim(`/${viewerId}`)
+    await settleRestoredTerminalFocus()
+    const canvas = page.getByRole("complementary", { name: "Canvas" })
+    await expect(canvas).toBeVisible()
+    await focusArea("transcript")
+    // From the chat: h left, j down, l right, k up stays.
+    expect(await ctrl("h")).toBe("sidebar")
+    expect(await ctrl("l")).toBe("transcript")
+    expect(await ctrl("j")).toBe("composer")
+    expect(await ctrl("k")).toBe("transcript")
+    expect(await ctrl("l")).toBe("dock")
+    expect(await ctrl("h")).toBe("transcript")
+    expect(await ctrl("k")).toBe("transcript")
+    // From the message box area: h left, l right, j down stays, k up.
+    expect(await ctrl("j")).toBe("composer")
+    expect(await ctrl("h")).toBe("sidebar")
+    await focusArea("transcript")
+    expect(await ctrl("j")).toBe("composer")
+    expect(await ctrl("l")).toBe("dock")
+    await focusArea("transcript")
+    expect(await ctrl("j")).toBe("composer")
+    expect(await ctrl("j")).toBe("composer")
+    expect(await ctrl("k")).toBe("transcript")
+    // From the canvas: h left, l, j and k stay, no wrap in any direction.
+    expect(await ctrl("l")).toBe("dock")
+    expect(await ctrl("h")).toBe("transcript")
+    expect(await ctrl("l")).toBe("dock")
+    expect(await ctrl("l")).toBe("dock")
+    expect(await ctrl("j")).toBe("dock")
+    expect(await ctrl("k")).toBe("dock")
+    // From the sidebar: l right, h, j and k stay.
+    await focusArea("transcript")
+    expect(await ctrl("h")).toBe("sidebar")
+    expect(await ctrl("h")).toBe("sidebar")
+    expect(await ctrl("j")).toBe("sidebar")
+    expect(await ctrl("k")).toBe("sidebar")
+    expect(await ctrl("l")).toBe("transcript")
+    // The same four directions under Space w, from each pane.
+    await focusArea("transcript")
+    expect(await leaderMove("l")).toBe("dock")
+    expect(await leaderMove("h")).toBe("transcript")
+    expect(await leaderMove("j")).toBe("composer")
+    expect(await leaderMove("k")).toBe("transcript")
+    expect(await leaderMove("h")).toBe("sidebar")
+    expect(await leaderMove("l")).toBe("transcript")
+    expect(await ctrl("j")).toBe("composer")
+    expect(await leaderMove("l")).toBe("dock")
+    expect(await leaderMove("h")).toBe("transcript")
+    expect(await ctrl("l")).toBe("dock")
+    expect(await leaderMove("h")).toBe("transcript")
+    expect(await leaderMove("l")).toBe("dock")
+    expect(await leaderMove("l")).toBe("dock")
+    await focusArea("transcript")
+    expect(await ctrl("h")).toBe("sidebar")
+    expect(await leaderMove("h")).toBe("sidebar")
+    expect(await leaderMove("l")).toBe("transcript")
+    await shot("pane-moves")
+  })
+
+  await step("after a send, Vim mode leaves the box for the chat and i writes again", async () => {
+    const area = () => page.evaluate(() => document.activeElement?.closest("[data-focus-region]")?.getAttribute("data-focus-region") ?? "")
+    await input.click()
+    await input.fill(`after send ${run}`)
+    await page.keyboard.press("Enter")
+    await expect.poll(area).toBe("transcript")
+    await expect(input).not.toBeFocused()
+    await expect(input).toHaveValue("")
+    await page.keyboard.press("i")
+    await expect(input).toBeFocused()
+    // The message box keeps the pane chords for its own editing.
+    await page.keyboard.press("Control+h")
+    await expect(input).toBeFocused()
+    expect(await area()).toBe("composer")
+    await input.fill("")
+  })
+
+  await step("a move toward the chat from a maximized canvas restores it and lands in the chat", async () => {
+    const area = () => page.evaluate(() => document.activeElement?.closest("[data-focus-region]")?.getAttribute("data-focus-region") ?? "")
+    const canvas = page.getByRole("complementary", { name: "Canvas" })
+    await expect(canvas).toBeVisible()
+    await canvas.getByRole("button", { name: /^Maximize canvas/ }).click()
+    await expect(page.locator("[data-dock-maximized]")).toHaveCount(1)
+    const activeTab = canvas.locator('button[aria-current="true"]').first()
+    await activeTab.focus()
+    await page.keyboard.press("Control+h")
+    await expect(page.locator("[data-dock-maximized]")).toHaveCount(0)
+    await expect(page.locator("#main")).not.toHaveAttribute("inert", "")
+    await expect.poll(area).toBe("transcript")
+    await shot("max-canvas-to-chat")
+  })
+
   await step("the preview page forwards unhandled bare keys, keeps keys in a field and keeps its own j handler", async () => {
-    await open(`/${viewerId}`)
+    await openWithVim(`/${viewerId}`)
     await send(`drive:preview {"action": "open", "path": "${previewFile}"}`)
     await expect(page.locator("p").filter({ hasText: /^Stub \(chat\): the tool finished\.$/ })).toBeVisible()
     const frame = page.frameLocator(`iframe[title="Preview page of ${previewFile}"]`)
@@ -1084,7 +1192,7 @@ export default async function vimMode({ page, expect, step, open, phone, sandbox
     await expect(input).toBeVisible()
     const canvas = page.getByRole("complementary", { name: "Canvas" })
     const area = () => page.evaluate(() => document.activeElement?.closest("[data-focus-region]")?.getAttribute("data-focus-region") ?? "")
-    if (!(await canvas.isVisible())) await page.keyboard.press("Control+d")
+    if (!(await canvas.isVisible())) await page.keyboard.press("ControlOrMeta+d")
     await expect(canvas.getByText("No tab open")).toBeVisible()
     const add = canvas.getByRole("button", { name: "Open in canvas" })
     const wayOut = canvas.locator("[data-dock-way-out]")
@@ -1107,7 +1215,7 @@ export default async function vimMode({ page, expect, step, open, phone, sandbox
   })
 
   await step("the terminal keeps its keys for the shell, and Ctrl+h, j, k, l and F6 leave it", async () => {
-    await open(`/${viewerId}`)
+    await openWithVim(`/${viewerId}`)
     await expect(input).toBeVisible()
     await input.click()
     await page.keyboard.press("ControlOrMeta+k")
@@ -1210,7 +1318,7 @@ export default async function vimMode({ page, expect, step, open, phone, sandbox
   })
 
   await step("key-by-area walk at desktop width: sidebar takes j, /, i and ? to their defined results", async () => {
-    await open(`/${id}`)
+    await openWithVim(`/${id}`)
     await settleRestoredTerminalFocus()
     const list = page.getByRole("complementary").first()
     const header = list.getByRole("button", { name: "Open workspace demo", exact: true })
@@ -1245,7 +1353,7 @@ export default async function vimMode({ page, expect, step, open, phone, sandbox
   })
 
   await step("key-by-area walk at desktop width: transcript takes j, /, i and ? to their defined results", async () => {
-    await open(`/${id}`)
+    await openWithVim(`/${id}`)
     await settleRestoredTerminalFocus()
     const finalTurn = transcript.getByText(`Final turn ${run}`)
     await expect(finalTurn).toBeVisible()
@@ -1282,7 +1390,7 @@ export default async function vimMode({ page, expect, step, open, phone, sandbox
   })
 
   await step("key-by-area walk at desktop width: canvas tabs, file viewer and diff take j, /, i and ? to their defined results", async () => {
-    await open(`/${viewerId}`)
+    await openWithVim(`/${viewerId}`)
     await settleRestoredTerminalFocus()
     const canvas = page.getByRole("complementary", { name: "Canvas" })
     // Open the long file's preview tab so the tab strip and the viewer share it.
@@ -1365,7 +1473,7 @@ export default async function vimMode({ page, expect, step, open, phone, sandbox
   })
 
   await step("key-by-area walk at desktop width: preview page takes j, /, i and ? to their defined results", async () => {
-    await open(`/${viewerId}`)
+    await openWithVim(`/${viewerId}`)
     await settleRestoredTerminalFocus()
     await send(`drive:preview {"action": "open", "path": "${previewFile}"}`)
     await expect(page.locator("p").filter({ hasText: /^Stub \(chat\): the tool finished\.$/ })).toBeVisible()

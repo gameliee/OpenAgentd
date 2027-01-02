@@ -286,7 +286,9 @@ async fn every_tool_schema_reaches_every_provider_intact() {
 /// which keys move, find, write and reload when Vim mode is on.
 /// Raised by 109 for that line's Ctrl+h, j, k, l window moves, which, with
 /// F6, the terminal does not keep.
-const LEAD_ALWAYS_ON_CHARS: usize = 37_779;
+/// Raised by 46 for the line's Space w moves, the send leaving focus on the
+/// chat and the move into the chat restoring a maximized canvas.
+const LEAD_ALWAYS_ON_CHARS: usize = 37_825;
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_coding_leads_always_on_text_stays_within_its_budget() {

@@ -28,7 +28,8 @@ import { setVimCanvasTabActions } from '@/lib/keyboard/vim-canvas-tabs'
 import { useVimFindTarget, vimFindTargetFor } from '@/lib/keyboard/vim-find-target'
 import { hideVimWriteHint, vimWriteHintElement } from '@/lib/keyboard/vim-hint'
 import { VIM_KEY_TABLE, type VimKeyEntry, vimKeyLabel } from '@/lib/keyboard/vim-key-table'
-import { pendingVimPrefix, resetVimPrefix } from '@/lib/keyboard/vim-prefix'
+import { pendingVimPrefix, pendingVimPrefixPath, resetVimPrefix } from '@/lib/keyboard/vim-prefix'
+import { setSpaceLeaderAfterMove } from '@/lib/keyboard/vim-region-focus'
 import { setVimPreviewTarget } from '@/lib/keyboard/vim-preview'
 import { setVimSessionActions } from '@/lib/keyboard/vim-sessions'
 import { isOverlayOpen } from '@/stores/overlay-state'
@@ -64,6 +65,7 @@ const AREAS: readonly { id: AreaId; name: string }[] = [
  */
 type Effect =
   | readonly ['prefix', string]
+  | readonly ['leader-group', string]
   | readonly ['native-space']
   | readonly ['composer']
   | readonly ['palette']
@@ -86,7 +88,7 @@ type Effect =
   | readonly ['stay']
 
 const EFFECT_KINDS = new Set<Effect[0]>([
-  'prefix', 'native-space', 'composer', 'palette', 'shortcuts', 'reload-window', 'preview-reload',
+  'prefix', 'leader-group', 'native-space', 'composer', 'palette', 'shortcuts', 'reload-window', 'preview-reload',
   'preview-scroll', 'preview-edge', 'canvas-tab-step', 'canvas-tab-open', 'session-step', 'find-open',
   'find-step', 'area', 'sidebar-focus', 'transcript-top', 'viewer-top', 'diff-top', 'tab', 'stay',
 ])
@@ -114,10 +116,11 @@ const MATRIX: Record<AreaId, Record<string, Effect>> = {
     'move-right': ['sidebar-focus', 'One'],
     'session-prev': ['session-step', -1],
     'session-next': ['session-step', 1],
-    'prefix-w': ['prefix', 'w'],
-    'area-previous': ['area', 'dock'],
-    'area-next': ['area', 'transcript'],
-    'area-cycle': ['area', 'transcript'],
+    'prefix-w': ['leader-group', 'w'],
+    'window-left': ['stay'],
+    'window-down': ['stay'],
+    'window-up': ['stay'],
+    'window-right': ['area', 'transcript'],
     leader: ['native-space'],
     find: ['stay'],
     'find-next': ['stay'],
@@ -150,10 +153,11 @@ const MATRIX: Record<AreaId, Record<string, Effect>> = {
     'move-right': ['stay'],
     'session-prev': ['session-step', -1],
     'session-next': ['session-step', 1],
-    'prefix-w': ['prefix', 'w'],
-    'area-previous': ['area', 'sidebar'],
-    'area-next': ['area', 'composer'],
-    'area-cycle': ['area', 'composer'],
+    'prefix-w': ['leader-group', 'w'],
+    'window-left': ['area', 'sidebar'],
+    'window-down': ['area', 'composer'],
+    'window-up': ['stay'],
+    'window-right': ['area', 'dock'],
     leader: ['prefix', ' '],
     find: ['find-open', 'Find in session'],
     'find-next': ['find-step', '2 of 3'],
@@ -186,10 +190,11 @@ const MATRIX: Record<AreaId, Record<string, Effect>> = {
     'move-right': ['tab', 'result'],
     'session-prev': ['session-step', -1],
     'session-next': ['session-step', 1],
-    'prefix-w': ['prefix', 'w'],
-    'area-previous': ['area', 'composer'],
-    'area-next': ['area', 'sidebar'],
-    'area-cycle': ['area', 'sidebar'],
+    'prefix-w': ['leader-group', 'w'],
+    'window-left': ['area', 'transcript'],
+    'window-down': ['stay'],
+    'window-up': ['stay'],
+    'window-right': ['stay'],
     leader: ['native-space'],
     find: ['find-open', 'Find in file'],
     'find-next': ['find-step', '2 of 3'],
@@ -222,10 +227,11 @@ const MATRIX: Record<AreaId, Record<string, Effect>> = {
     'move-right': ['stay'],
     'session-prev': ['session-step', -1],
     'session-next': ['session-step', 1],
-    'prefix-w': ['prefix', 'w'],
-    'area-previous': ['area', 'composer'],
-    'area-next': ['area', 'sidebar'],
-    'area-cycle': ['area', 'sidebar'],
+    'prefix-w': ['leader-group', 'w'],
+    'window-left': ['area', 'transcript'],
+    'window-down': ['stay'],
+    'window-up': ['stay'],
+    'window-right': ['stay'],
     leader: ['prefix', ' '],
     find: ['find-open', 'Find in file'],
     'find-next': ['find-step', '2 of 3'],
@@ -258,10 +264,11 @@ const MATRIX: Record<AreaId, Record<string, Effect>> = {
     'move-right': ['stay'],
     'session-prev': ['session-step', -1],
     'session-next': ['session-step', 1],
-    'prefix-w': ['prefix', 'w'],
-    'area-previous': ['area', 'composer'],
-    'area-next': ['area', 'sidebar'],
-    'area-cycle': ['area', 'sidebar'],
+    'prefix-w': ['leader-group', 'w'],
+    'window-left': ['area', 'transcript'],
+    'window-down': ['stay'],
+    'window-up': ['stay'],
+    'window-right': ['stay'],
     leader: ['prefix', ' '],
     find: ['find-open', 'Find in diff'],
     'find-next': ['find-step', '2 of 3'],
@@ -294,10 +301,11 @@ const MATRIX: Record<AreaId, Record<string, Effect>> = {
     'move-right': ['stay'],
     'session-prev': ['session-step', -1],
     'session-next': ['session-step', 1],
-    'prefix-w': ['prefix', 'w'],
-    'area-previous': ['area', 'composer'],
-    'area-next': ['area', 'sidebar'],
-    'area-cycle': ['area', 'sidebar'],
+    'prefix-w': ['leader-group', 'w'],
+    'window-left': ['area', 'transcript'],
+    'window-down': ['stay'],
+    'window-up': ['stay'],
+    'window-right': ['stay'],
     leader: ['prefix', ' '],
     find: ['stay'],
     'find-next': ['stay'],
@@ -558,6 +566,12 @@ async function mount(area: AreaId) {
     )) as unknown as typeof fetch
   }
   render(<MatrixShell area={area} />)
+  // The desktop window at 1440 x 900: sidebar, chat over message box, canvas.
+  const boxes = { sidebar: [9, 9, 275, 891], transcript: [285, 9, 953, 760], composer: [285, 760, 953, 891], dock: [963, 9, 1431, 891] } as const
+  for (const [name, [left, top, right, bottom]] of Object.entries(boxes)) {
+    const region = document.querySelector<HTMLElement>(`[data-focus-region="${name}"]`)!
+    region.getBoundingClientRect = () => new DOMRect(left, top, right - left, bottom - top)
+  }
   if (area === 'canvas-viewer') {
     // The viewer registers its find in an effect that can run after its rows are in the DOM.
     await waitFor(() => expect(vimFindTargetFor('dock')).not.toBeNull())
@@ -618,6 +632,7 @@ function snapshot() {
     activeTab: activeTabId(),
     focusedTab: focusedTabId(),
     pending: pendingVimPrefix(),
+    pendingPath: pendingVimPrefixPath(),
     hint: vimWriteHintElement() !== null,
     box: boxRows(),
     palette: isOverlayOpen(useUIStore.getState(), 'palette'),
@@ -639,8 +654,8 @@ function snapshot() {
 /** The next-keys box each waiting prefix shows with a canvas tab open, in order. */
 const BOX_KEYS: Record<string, string[]> = {
   ' ': ['r', 'R', '/', ':', '?', 'g', 'w'],
+  ' w': ['h', 'j', 'k', 'l'],
   g: ['1-9', 'g', 'i', 't', 'T'],
-  w: ['h', 'l', 'w'],
 }
 
 const findLabelFor: Partial<Record<AreaId, string>> = {
@@ -685,8 +700,10 @@ async function drive(area: AreaId, entry: VimKeyEntry): Promise<Effect> {
     if (event.target === previewFrame() && event.key === forwarding) pressed.push(event)
   }
   if (area === 'preview-page') window.addEventListener('keydown', recordReplay)
+  const keys = entry.leader ? [' ', ...entry.keys] : entry.keys
   try {
-    for (const key of entry.keys) {
+    if (entry.leader) setSpaceLeaderAfterMove(true)
+    for (const key of keys) {
       if (area === 'preview-page') {
         forwarding = key
         forwardFromPreview(key)
@@ -697,7 +714,7 @@ async function drive(area: AreaId, entry: VimKeyEntry): Promise<Effect> {
         pressed.push(event)
       }
     }
-    expect(pressed).toHaveLength(entry.keys.length)
+    expect(pressed).toHaveLength(keys.length)
     expect(typed).toEqual([])
     expect(composerEl().value).toBe('')
 
@@ -707,6 +724,10 @@ async function drive(area: AreaId, entry: VimKeyEntry): Promise<Effect> {
       const pending = pendingVimPrefix()
       expect(pending).toBe(effect[1])
       expect(after.box).toEqual(BOX_KEYS[pending!])
+    } else if (effect[0] === 'leader-group') {
+      expect(pendingVimPrefix()).toBe(' ')
+      expect(after.pendingPath).toEqual(effect[1].split(' '))
+      expect(after.box).toEqual(BOX_KEYS[` ${effect[1]}`])
     } else {
       expect(pendingVimPrefix()).toBeNull()
       expect(after.box).toEqual([])
@@ -739,7 +760,10 @@ async function drive(area: AreaId, entry: VimKeyEntry): Promise<Effect> {
 
 function observe(area: AreaId, entry: VimKeyEntry, before: ReturnType<typeof snapshot>, after: ReturnType<typeof snapshot>, pressed: KeyboardEvent[]): Effect {
   const pending = pendingVimPrefix()
-  if (pending !== null) return ['prefix', pending]
+  if (pending !== null) {
+    const path = pendingVimPrefixPath()
+    return path.length > 0 ? ['leader-group', path.join(' ')] : ['prefix', pending]
+  }
   if (after.composer > before.composer) {
     expect(document.activeElement).toBe(composerEl())
     return ['composer']
@@ -778,12 +802,13 @@ function observe(area: AreaId, entry: VimKeyEntry, before: ReturnType<typeof sna
 const PRINTABLE_ASCII = Array.from({ length: 95 }, (_, i) => String.fromCharCode(32 + i))
 const PRINTABLE_EXTRA = ['é', 'ñ', 'п', '中', '😀', '👍🏽']
 const PRINTABLE_KEYS = [...PRINTABLE_ASCII, ...PRINTABLE_EXTRA]
-const SINGLE_TABLE_KEYS = new Set(VIM_KEY_TABLE.filter((entry) => entry.keys.length === 1).map((entry) => entry.keys[0]))
+const SINGLE_TABLE_KEYS = new Set(VIM_KEY_TABLE.filter((entry) => entry.keys.length === 1 && !entry.leader).map((entry) => entry.keys[0]))
 
 beforeEach(() => {
   _resetKeyboardForTests()
   resetVimPrefix()
   hideVimWriteHint()
+  setSpaceLeaderAfterMove(false)
   setVimPreviewTarget(null)
   setVimCanvasTabActions(null)
   setVimSessionActions(null)
@@ -812,6 +837,7 @@ afterEach(() => {
   _resetKeyboardForTests()
   resetVimPrefix()
   hideVimWriteHint()
+  setSpaceLeaderAfterMove(false)
   setVimPreviewTarget(null)
   setVimCanvasTabActions(null)
   setVimSessionActions(null)

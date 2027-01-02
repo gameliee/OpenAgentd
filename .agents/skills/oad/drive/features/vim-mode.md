@@ -6,13 +6,15 @@ show a quiet hint that names i for writing. j k h l and gg G are the arrow,
 Home and End keys pressed into the area in front, H and L step to the previous
 and next session, gt and gT step to the previous and next canvas tab, g1 to g9
 pick the canvas tab at that position (g9 the last), / opens find there with n
-and N stepping its matches, i and g i put the cursor in the composer, : opens
-the command palette, ? the keyboard shortcuts sheet, r reloads the preview
-page of the canvas tab in front and R the window, and the leader (Space by
-default, or the recorded leader key) opens a quiet next-keys box at the
-lower right of the window. Esc closes an open menu, stops a running turn on a
-double press and closes the top layer first; the last unused Esc moves focus
-out of the composer with the draft kept. Turned on in Settings → Keyboard
+and N stepping its matches, Ctrl+h, j, k and l move left, down, up and right
+between panes with no wrap, Space w then h, j, k or l makes the same moves,
+i and g i put the cursor in the composer, : opens the command palette, ? the
+keyboard shortcuts sheet, r reloads the preview page of the canvas tab in
+front and R the window, and the leader (Space by default, or the recorded
+leader key) opens a quiet next-keys box at the lower right of the window.
+Esc closes an open menu, stops a running turn on a double press and closes
+the top layer first; the last unused Esc moves focus out of the composer with
+the draft kept, and a send leaves focus on the chat so i writes again. Turned on in Settings → Keyboard
 shortcuts; mobile never shows Vim mode: the switch is hidden in the mobile
 app, the phone layout and on touch-first screens, and a stored switch is
 ignored there.
@@ -35,12 +37,13 @@ ignored there.
   own handler runs first. Text fields and the preview page's own inputs keep
   every key; the terminal keeps every key but Ctrl+h, j, k, l and F6.
 - **Writing with i and g i:** i moves focus into the composer and dismisses
-  the hint; g i does the same from the g level. While the canvas covers the
-  chat, both go back to it first, as the header's way back does: a maximized
-  canvas is restored beside the chat, and one covering a narrow window is
-  hidden with its tabs kept. Focus moves into the composer once the chat is no
-  longer inert. A real field then types as usual. The Focus the message input
-  chord only restores a maximized canvas.
+  the hint; g i does the same from the g level. After sending, the composer
+  leaves focus on the chat so pane keys work at once and i writes again. While
+  the canvas covers the chat, both go back to it first, as the header's way
+  back does: a maximized canvas is restored beside the chat, and one covering
+  a narrow window is hidden with its tabs kept. Focus moves into the composer
+  once the chat is no longer inert. A real field then types as usual. The
+  Focus the message input chord only restores a maximized canvas.
 - **The way out of an empty canvas:** an empty canvas has nothing for j, k, h
   and l to move, so under “No tab open” it names the key back to the chat:
   Ctrl+h while the chat is beside it, i while the canvas covers the chat
@@ -89,16 +92,20 @@ ignored there.
   last tab or bottom.
   A press anywhere in a pane (chat, sidebar or canvas, their headers
   included) or focus moving there makes it the area in front, which Ctrl+h, j,
-  k, l, w and the motion keys start from, also when the press leaves nothing
+  k, l and the motion keys start from, also when the press leaves nothing
   focused (`lib/keyboard/vim-area`). A press in a menu, a dialog or between
   panes changes nothing. `vim-click-pane` drives it, in Chromium and, with
   `DRIVE_BROWSER=webkit`, in WebKit.
-  w then h moves to the previous area and w then l or w to the next one,
-  through the existing focus-region functions: sidebar, transcript, composer,
-  dock, status bar, in the order F6 and Shift+F6 take. Reaching the composer
-  focuses the area, not its field, so keys stay commands until i or a click;
-  F6 still focuses the field. The prefix is inert
-  while focus is in a text field; F6 still leaves one.
+  Ctrl+h, j, k and l move to the area left, below, above and right through the
+  existing focus-region geometry, with no wrap, from any area including a
+  terminal's shell; Space w then h, j, k or l makes the same four moves. A
+  move toward the chat from a maximized canvas restores the canvas beside the
+  chat and lands in the chat. Space w works right after a key move even when
+  the move focused a button or other Space-activated control. Reaching the
+  composer focuses the area, not its field, so keys stay commands until i or a
+  click; F6 still focuses the field. The moves are inert while focus is in a
+  text field, and the message box keeps Win/Linux app shortcuts such as
+  Ctrl+k; Esc leaves the box first, and F6 still leaves a field.
 - **Stepping sessions with H and L:** H goes to the previous session and L to
   the next top-level session in the sidebar's recent-activity order, wrapping
   at both ends. Both call the same open action as a sidebar row (the session
@@ -130,8 +137,8 @@ ignored there.
   never swallowed. A key replayed from a preview page is ignored for R, so a
   page shown in a preview tab cannot reload the window while focus is inside
   it; R still reloads from the rest of the app.
-- **Prefixes without a timeout:** g, w and the leader open a pending
-  wait held by a state machine. No timer ends it: Esc ends it, a matching
+- **Prefixes without a timeout:** g and the leader open a pending
+  wait held by a state machine (w is reached under the leader, Space w). No timer ends it: Esc ends it, a matching
   second key runs its entry, and any other key ends it and acts as itself.
   A pointer press, focus entering a text
   field or the window losing focus also ends it. A held first key keeps waiting. Space on a focused control that Space
@@ -139,16 +146,19 @@ ignored there.
   button/switch/tab/menuitem/checkbox/radio/option/link role) belongs to that
   control, not the leader, because a focused control keeps its own Space
   activation and Zed scopes Vim keys to the editor rather than workspace
-  controls; a wait pending on Space ends there and the control acts. While
-  the mode is on, Space no longer pages the transcript.
+  controls; a wait pending on Space ends there and the control acts. Right
+  after a Vim key move, one Space still starts the leader even with such a
+  control focused, so Space w works under the control the move landed on.
+  While the mode is on, Space no longer pages the transcript.
 - **The next-keys box:** while a prefix waits, a box at the lower right of the
   window lists what may follow, styled after which-key.nvim. Its title is the
   keys pressed so far and each row is key ➜ label. Groups (+go to, +areas)
   come last, letters and digits before symbols, then alphabetically with lower
   case first. The leader's top level lists only commands and groups (r, R, /,
-  :, ?, g, w); motions, H, L, n, N and i still run from it. g 1 to g 9 share
-  one 1-9 row, and it, g t and g T are left out unless the canvas is open with
-  a tab. The footer shows esc close, and bs back below the leader. Where one
+  :, ?, g, w); motions, H, L, n, N and i still run from it. Under w the box
+  lists h, j, k and l with the four directional move labels, and w is shown
+  with the leader's key (Space w). g 1 to g 9 share one 1-9 row, and it, g t
+  and g T are left out unless the canvas is open with a tab. The footer shows esc close, and bs back below the leader. Where one
   column does not fit above the message box it splits into two. The box and
   the “Press i to write” hint sit in the lower right, above the message box
   when that reaches under them. The box takes no pointer and no focus, has no
@@ -176,10 +186,12 @@ ignored there.
   front and n and N step matches; r reloads the preview and R the window; i or
   g i starts a message; : opens the command palette and ? the shortcuts sheet;
   Esc closes a menu, stops a run on a double press or closes the top layer
-  first, and otherwise leaves the composer with the draft kept; w then h
-  moves to the previous area and w then l or w to the next; the leader
-  (Space by default) opens the next-keys box, where g and w open their
-  levels, Backspace goes back and Esc closes it.
+  first, and otherwise leaves the composer with the draft kept, while a send
+  leaves focus on the chat for i to write again; Ctrl+h, j, k and l move left,
+  down, up and right between panes with no wrap, and Space w then h, j, k or l
+  makes the same moves (a move toward the chat from a maximized canvas
+  restores it there); the leader (Space by default) opens the next-keys box,
+  where g and w open their levels, Backspace goes back and Esc closes it.
 - **Menu:** the Keyboard Shortcuts sheet (⌘/) names the mode's keys while it
   is on.
 - **Phone:** the switch is not shown and Vim mode never runs, even in the
@@ -208,9 +220,11 @@ ignored there.
 - Canvas tab strip: the active tab is the canvas's `button[aria-current="true"]`;
   every tab button carries `data-dock-tab` with its id, in strip order.
 - Areas: the focused area is `document.activeElement.closest("[data-focus-region]")`;
-  after w the Next keys box lists h, l and w, and w then h, w then l or
-  w then w move focus between sidebar, transcript, composer, dock and status
-  bar like Shift+F6 and F6.
+  Ctrl+h, j, k and l move left, down, up and right with no wrap, and after
+  Space w the Next keys box lists h, j, k and l with Space w then h, j, k or l
+  making the same moves. F6 and Shift+F6 still step focus through the areas in
+  order. A click on chat text leaves `activeElement` on the body while making
+  the chat the current pane for those moves.
 - Preview page: `iframe[title="Preview page of <file>"]`; focus the body for
   j/k, a page field for keeping keys, a page element with its own key handler
   for keeping the page's key.
@@ -246,6 +260,19 @@ ignored there.
   to the shell.
 - Ctrl+d, Ctrl+u and z are not bound: PageUp and PageDown stay native and no
   area draws a cursor line.
+- App shortcuts use Mod (Meta on macOS, Control elsewhere), so the journey
+  opens the canvas and Dashboard with `ControlOrMeta+d` and `ControlOrMeta+e`;
+  Vim's Ctrl+h, j, k and l stay Control on every OS.
+- The Vim key table loads lazily after a full navigation. The journey waits
+  for the gate before pressing keys (a synthetic `g` from the body opens the
+  next-keys box, then Escape closes it), and waits for the transcript's height
+  to settle before measuring the first k. Without those waits WebKit can lose
+  the first k while the chunk loads or a height change clamps the view.
+- Finding: in WebKit at phone width every vim-mode step passes, but navigating
+  while requests are in flight raises `pageerror` entries such as `Fetch API
+  cannot load http://localhost:.../api/settings/providers due to access control
+  checks`; the journey then fails its final uncaught-error check. The browser
+  journey has not passed on WebKit.
 - H and L put focus back in the area they were pressed from (the transcript
   when focus was on the page), so repeated H or L keep stepping without a
   click; a session opened by a click or Enter still starts in the composer as
@@ -262,20 +289,24 @@ ignored there.
   the terminal, or switch to another tab and back, to focus the shell as
   before.
 - Ctrl+h, j, k and l move to the area left, below, above or right, from the
-  terminal's shell too, and stop at the edge. A text field keeps them.
-  Moving into a terminal types into its shell again; no other move focuses a
-  text field. With text selected in the terminal, ⌘L on macOS and Ctrl+L
-  elsewhere add it to the chat.
+  terminal's shell too, and stop at the edge with no wrap. A text field keeps
+  them. Moving into a terminal types into its shell again; no other move
+  focuses a text field. With text selected in the terminal, ⌘L on macOS and
+  Ctrl+L elsewhere add it to the chat.
 - The terminal keeps every other key for its shell; while the mode is on, F6 moves
   focus out of the terminal's dock area and Shift+F6 returns to it. With the
   mode off, both stay with the shell.
 - On a long windowed transcript the first g g draws the earlier turns as Home
   does, and a second g g reaches the very first turn.
-- g, w and the leader wait with no timeout; Esc ends the wait, Backspace goes
-  up one level (and closes it at the top), and the next key otherwise acts as
-  itself. The box reads the key table, so w lists h, l and w from it.
-- w then h, w then l and w then w do nothing while focus is in a text field
-  (the composer included); F6 and Shift+F6 still leave the field.
+- g and the leader wait with no timeout; Esc ends the wait, Backspace goes up
+  one level (and closes it at the top), and the next key otherwise acts as
+  itself. The box reads the key table, so w lists h, j, k and l from it. Bare
+  w no longer waits: it is swallowed with the write hint.
+- Ctrl+h, j, k, l and Space w then h, j, k or l do nothing while focus is in a
+  text field (the composer included); F6 and Shift+F6 still leave the field.
+- With the leader on Space, one Space after any Vim key move still opens the
+  leader even when focus landed on a button; a later Space belongs to the
+  button as usual.
 - Space on a focused control that Space activates presses it (or scrolls its
   native default) instead of starting the leader wait; the leader still works
   on the transcript, the page body and other areas without such a control.

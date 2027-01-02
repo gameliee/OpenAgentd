@@ -15,8 +15,7 @@
  * dock keeps its own Home and End.
  */
 import { focusChatComposer } from '@/lib/focus/chat-input'
-import { markKeyboardNavigation } from '@/lib/desktop-shell'
-import { adjacentRegion, enterRegion, visibleRegions } from '@/lib/focus-regions'
+import { enterRegion, focusSelf, visibleRegions } from '@/lib/focus-regions'
 
 import { activeArea } from './vim-area'
 import { isEditableTarget } from './is-editable-target'
@@ -49,14 +48,6 @@ export function pressIntoArea(key: VimMotionKey): boolean {
   return true
 }
 
-/** ``w`` then ``h`` or ``l``: the neighbour of the area in front. */
-export function moveToArea(delta: 1 | -1): void {
-  const region = adjacentRegion(delta, activeArea()?.region ?? null)
-  if (!region) return
-  markKeyboardNavigation()
-  enterRegionForCommands(region)
-}
-
 /** Put focus in the composer so the next keys are words. */
 export function focusComposer(): void {
   // A canvas covering the chat leaves it inert; its strip's way back is inert otherwise.
@@ -69,6 +60,15 @@ export function focusComposer(): void {
   requestAnimationFrame(focusChatComposer)
 }
 
+/** Put focus on the chat transcript when it is on screen; false when the chat draws none. */
+export function focusChatArea(): boolean {
+  if (typeof document === 'undefined') return false
+  const region = visibleRegions().find((candidate) => candidate.getAttribute('data-focus-region') === 'transcript')
+  if (!region) return false
+  focusSelf(region)
+  return document.activeElement === region
+}
+
 /** Move focus out of the composer to another visible area, leaving its draft in place. */
 export function leaveComposer(): boolean {
   if (typeof document === 'undefined') return false
@@ -76,5 +76,5 @@ export function leaveComposer(): boolean {
   const target = regions.find((region) => region.getAttribute('data-focus-region') === 'transcript') ?? regions[0]
   if (!target) return false
   enterRegion(target)
-  return document.activeElement === target || target.contains(document.activeElement)
+  return target.contains(document.activeElement)
 }

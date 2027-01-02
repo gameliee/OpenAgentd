@@ -69,8 +69,9 @@ describe("app guide contract (appv3/crates/agent/data/builtin_prompts.json app_g
     expect(vim).toContain("phones and touch screens never show it")
     expect(vim).toContain(`leader key (${vimKeyLabel(" ")} by default)`)
     expect(vim).toContain("Esc leaves the composer after its other jobs")
+    expect(vim).toContain("a send leaves focus on the chat")
     const phrases: Record<string, string> = {
-      "prefix-g": "g, w or the leader key",
+      "prefix-g": "g or the leader key",
       "move-first": "g g and G go to its first and last",
       "move-last": "g g and G go to its first and last",
       "tab-next": "g t and g T step canvas tabs",
@@ -90,10 +91,11 @@ describe("app guide contract (appv3/crates/agent/data/builtin_prompts.json app_g
       "move-right": "j, k, h and l move in the area in front",
       "session-prev": "H and L step sessions",
       "session-next": "H and L step sessions",
-      "prefix-w": "g, w or the leader key",
-      "area-previous": "w then h",
-      "area-next": "w then l",
-      "area-cycle": "w w",
+      "prefix-w": "Space w then h, j, k or l",
+      "window-left": "Space w then h, j, k or l",
+      "window-down": "Space w then h, j, k or l",
+      "window-up": "Space w then h, j, k or l",
+      "window-right": "Space w then h, j, k or l",
       "leader": `leader key (${vimKeyLabel(" ")} by default)`,
       "find": "/ finds in the area in front",
       "find-next": "n and N step matches",

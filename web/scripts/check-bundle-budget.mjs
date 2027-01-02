@@ -335,7 +335,13 @@ export const LAZY_SURFACES = ['SettingsModal', 'TelemetryOverlay', 'settings.plu
 // 1018280 largest chunk on Bun 1.4.5. With Vim mode's load-time typing fix
 // (its availability check is startup code) it measures 690732 gzip, so the
 // gzip limit rose by 0.8 kB.
-export const LIMITS = { eagerBytes: 2_039_140, eagerGzipBytes: 690_800, largestChunkBytes: 1_031_800 }
+// Vim mode's pane rule (Ctrl+h, j, k, l and Space w moves, the box and sheet
+// wording, a send leaving focus on the chat, a maximized canvas restoring on
+// a move toward it) keeps its table and handlers in the lazy Vim chunks;
+// startup keeps the composer's send notice and the shared area-focus helper,
+// measuring 2017453 bytes raw and 690815 gzip on Bun 1.4.5, so the gzip limit
+// rose by 0.1 kB.
+export const LIMITS = { eagerBytes: 2_039_140, eagerGzipBytes: 690_900, largestChunkBytes: 1_031_800 }
 
 /** Each lazy surface must have a chunk of its own, outside the startup path. */
 export function lazySurfaceFailures(directory, names = LAZY_SURFACES) {

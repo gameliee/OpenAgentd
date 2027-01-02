@@ -6,7 +6,7 @@ import { KeyboardShortcutsSheet } from '@/components/KeyboardShortcutsSheet'
 import { getPlatform } from '@/hooks/use-platform'
 import { _resetKeyboardForTests } from '@/lib/keyboard/dispatcher'
 import { useAppShortcut } from '@/lib/keyboard/hooks'
-import { VIM_KEY_TABLE, vimKeyLabel } from '@/lib/keyboard/vim-key-table'
+import { VIM_KEY_TABLE, vimKeyLabel, vimLeaderKey } from '@/lib/keyboard/vim-key-table'
 import { useDisplayPrefsStore } from '@/stores/useDisplayPrefsStore'
 import { useUIStore } from '@/stores/useUIStore'
 import { isOverlayOpen } from '@/stores/overlay-state'
@@ -64,8 +64,9 @@ describe('KeyboardShortcutsSheet', () => {
       for (const entry of VIM_KEY_TABLE) {
         const label = within(section as HTMLElement).getByText(entry.label)
         const row = label.parentElement!
+        const keys = entry.leader ? [vimLeaderKey(), ...entry.keys] : entry.keys
         expect([entry.id, Array.from(row.querySelectorAll('kbd')).map((kbd) => kbd.textContent)])
-          .toEqual([entry.id, entry.keys.map(vimKeyLabel)])
+          .toEqual([entry.id, keys.map(vimKeyLabel)])
       }
     } finally {
       useDisplayPrefsStore.setState({ vimMode: false })

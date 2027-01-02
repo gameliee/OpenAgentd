@@ -1,9 +1,9 @@
 /**
  * Vim mode's pending prefix (``web/src/AGENTS.md`` → State machines).
  *
- * ``idle`` waits for a key. Pressing a prefix key (``g``, ``w`` or the
+ * ``idle`` waits for a key. Pressing a prefix key (``g`` or the
  * leader) moves to ``pending`` holding that key; ``path`` is the group keys
- * opened below it in the leader menu (empty after a direct ``g`` or ``w``).
+ * opened below it in the leader menu (empty after a direct ``g``).
  * A second key either completes an entry from the key table (``complete``),
  * opens another group level (``open``), goes back one level (``back``), or
  * ends the wait (``end``) and acts as itself. Backspace at the top level goes

@@ -13,6 +13,7 @@
  * moving into a text field also ends it. A press or focus also makes its pane
  * the current one (``vim-area``).
  */
+import { APP_EVENTS } from '@/lib/app-events'
 import { isEditableTarget } from './is-editable-target'
 import { forgetArea, noteArea } from './vim-area'
 import { registerBareKeyGate } from './dispatcher'
@@ -20,6 +21,8 @@ import { hideVimWriteHint } from './vim-hint'
 import { isVimModeAvailable, subscribeVimModeAvailability, vimKeyGate } from './vim-key-table'
 import { installVimNextKeysBox } from './vim-next-keys'
 import { endVimPrefix, resetVimPrefix } from './vim-prefix'
+import { focusChatArea } from './vim-motion'
+import { setSpaceLeaderAfterMove } from './vim-region-focus'
 
 export function installVimModeBindings(): () => void {
   let dispose: (() => void) | undefined
@@ -47,6 +50,7 @@ function mountVimBindings(): () => void {
   const leave = () => {
     endVimPrefix()
     hideVimWriteHint()
+    setSpaceLeaderAfterMove(false)
   }
   const onPointerDown = (event: PointerEvent) => {
     noteArea(event.target)
@@ -54,19 +58,40 @@ function mountVimBindings(): () => void {
   }
   const onFocusIn = (event: FocusEvent) => {
     noteArea(event.target)
+    setSpaceLeaderAfterMove(false)
     if (isEditableTarget(event.target)) leave()
   }
+  const onKeyDown = (event: KeyboardEvent) => {
+    if (event.key !== ' ') setSpaceLeaderAfterMove(false)
+  }
+  let afterSendFrame = 0
+  let afterSendTries = 0
+  const focusChatAfterSend = () => {
+    afterSendFrame = 0
+    if (!focusChatArea() && afterSendTries++ < 60) afterSendFrame = requestAnimationFrame(focusChatAfterSend)
+  }
+  const onAfterSend = () => {
+    cancelAnimationFrame(afterSendFrame)
+    afterSendTries = 0
+    focusChatAfterSend()
+  }
   window.addEventListener('pointerdown', onPointerDown, true)
+  window.addEventListener('keydown', onKeyDown, true)
   document.addEventListener('focusin', onFocusIn)
   window.addEventListener('blur', leave)
+  window.addEventListener(APP_EVENTS.vimAfterSend, onAfterSend)
   return () => {
     unregister()
     resetVimPrefix()
     hideVimWriteHint()
     forgetArea()
     uninstallBox()
+    cancelAnimationFrame(afterSendFrame)
+    setSpaceLeaderAfterMove(false)
     window.removeEventListener('pointerdown', onPointerDown, true)
+    window.removeEventListener('keydown', onKeyDown, true)
     document.removeEventListener('focusin', onFocusIn)
     window.removeEventListener('blur', leave)
+    window.removeEventListener(APP_EVENTS.vimAfterSend, onAfterSend)
   }
 }
