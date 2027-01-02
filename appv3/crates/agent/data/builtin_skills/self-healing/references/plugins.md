@@ -64,10 +64,17 @@ current API and the one before it. `"engines": { "openagentd": ">=4.1.0" }`
 works with; another version refuses it with a message. Set it when the
 plugin uses `keybindings` or `themes`, which older apps ignore.
 API 2 adds Luau (`dev.openagentd/plugin.luau`, `local oad = require("@openagentd")`),
-lifecycle hooks (`turn.context`, `turn.stopping`, `dispose`, typed `tool.before`
-decisions `{ action: "allow" | "deny" | "ask" | "modify" }`), and UI v2 (`statusItems`,
-`panels[].placement: "dock" | "page"`, custom HTML `settings: { entry }`,
-`ui.emit` / `ui.setStatus`, and `{ text, ui: { entry, data } }` chat cards).
+lifecycle hooks (`turn.context`, `turn.stopping`, `turn.completed`, `dispose`,
+typed `tool.before` decisions `{ action: "allow" | "deny" | "ask" | "modify" }`),
+and UI v2 (`statusItems`, `panels[].placement: "dock" | "page"`, custom HTML
+`settings: { entry }`, `ui.emit` / `ui.setStatus`, and
+`{ text, ui: { entry, data } }` chat cards).
+
+`turn.completed` runs after a turn closes with `sessionId`, `runId` (the one
+its tool hooks saw), `workspace`, `agentName`, `status` (`completed`, `error`
+or `stopped`) and `responseText` (empty for a failed or stopped turn). It is
+an observer: its return is ignored and a failure is logged without changing
+the turn.
 
 The code in `dev.openagentd/` is sandboxed: without permissions it reads its
 own folder, reads and writes its data folder, and nothing else. Grant only what
@@ -79,6 +86,13 @@ the session calling it), `credentials` (provider ids such as `openai`,
 `{ apiKey }` or ChatGPT sign-in `{ accessToken, accountId }`). A call outside
 them throws an error naming the permission to add. MCP servers are **not**
 sandboxed: they run with the user's permissions, like any program.
+
+The official marketplace lists only plugins whose code lives in the
+`openagentd/plugins` repository under `plugins/<id>/`. Add the code there
+first, then list the merged commit with `source`
+`https://github.com/openagentd/plugins.git` and `path: "plugins/<id>"`; a
+third-party source is refused. For the user's own marketplace, `agentd plugin
+add <git-url>` remains available.
 
 For binary data, `fetch(url, { binary: true })` makes `await res.base64()`
 exact, `multipart: [{ name, value } | { name, filename, contentType, base64 }]`
@@ -159,7 +173,9 @@ Declare them in `plugin.json`, next to `permissions`:
 - **Themes** restyle the app: `"themes": [{ "id": "night", "path":
   "themes/night.json" }]`, a file in `dev.openagentd/` shaped
   `{ "schema_version": 1, "name": "Night", "light": { "--bg-page": "#…" },
-  "dark": { … }, "effects": { "wash": { "stops": [[r, g, b], …] } } }`.
+  "dark": { … }, "effects": { "wash": { "stops": [[r, g, b], …] } } }`;
+  `"drift": true` in `wash` moves the gradient slowly (still under Reduce
+  motion, and in OpenAgentd releases before it).
   `light` and `dark` hold the app's colour tokens (unknown ones are ignored
   with a warning, missing ones keep Paper's); the user picks a light and a
   dark theme in Settings → Appearance and their mode chooses between them.
@@ -183,9 +199,10 @@ Use the `agentd plugin` command from `shell`:
    permissions or tools, ask before installing, even when they asked for the
    install: MCP servers run unsandboxed. A plugin with only skills can go
    ahead when they asked for it. Then run it again with `--yes`.
-   A command from the marketplace (Settings → Plugins → Add puts it in the
-   chat) is pinned: `--rev <commit>` installs exactly that commit, and
-   `--sha256 <hex>` refuses files with another fingerprint. Keep both exactly
+   A command from the marketplace (its install dialog's "Set up with an agent
+   instead" puts it in the chat) is pinned: `--rev <commit>` installs exactly
+   that commit, and `--sha256 <hex>` refuses files with another fingerprint.
+   Keep both exactly
    as given, on the `--yes` run too. When it refuses with "do not match", the
    files are not what the marketplace listed: tell the user, and never retry
    without the pins or with the value it got.
@@ -204,7 +221,7 @@ Use the `agentd plugin` command from `shell`:
    Settings → Plugins.
 
 In the desktop app `agentd` lives inside the app, and `shell` adds its folder
-to the end of `PATH`. The user's own terminal does not have it: for them, give
+to the front of `PATH`, before any `agentd` the user installed. The user's own terminal does not have it: for them, give
 the full path that `command -v agentd` prints. From `shell` the CLI cannot ask
 the app's server: it listens on another port, or refuses the CLI because the
 shell gets no access key. So the commands report that no server answered or
@@ -230,6 +247,13 @@ reloads the folders, and shows each plugin's contents and errors.
   to answer (a scheduled task, a goal, a sub-agent) the call is refused. A
   permission rule that denies still wins over an ask.
 - `tool.after(input, { output })` — replace `output` to change what the model sees.
+- `turn.completed(ctx)` — runs once after the turn closes, whatever its outcome.
+  `ctx` has `sessionId`, `runId`, `workspace`, `agentName`, `status`
+  (`"completed"`, `"error"` or `"stopped"`) and `responseText` (the turn's final
+  answer; empty when it produced none). `runId` is the same one `tool.before`,
+  `tool.after` and `turn.stopping` received. It is an observer: its return is
+  ignored and a failure is logged without changing the turn. Compaction runs
+  do not call it.
 - `applies_to(agentName, role)` — limit to some agents (`role` is always `"agent"`).
 - Plugins wrap in the order they load; the first is the outermost.
 

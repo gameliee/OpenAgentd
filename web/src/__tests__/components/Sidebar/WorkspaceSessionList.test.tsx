@@ -278,14 +278,14 @@ describe('WorkspaceSessionList — several checkouts', () => {
     agent_name: 'code',
   })
 
-  function renderCheckouts(rows: SessionResponse[], onSelect = mock(() => {})) {
+  function renderCheckouts(rows: SessionResponse[], onSelect = mock(() => {}), draftWorkspace: string | null = null) {
     const client = testQueryClient()
     const paths = ['/repo/project', '/wt/task-a']
     client.setQueryData(queryKeys.session.sessions.checkouts(paths, 'activity'), {
       pages: [{ data: rows, has_more: false, next_cursor: null }],
       pageParams: [null],
     })
-    renderList({ path: '/repo/project', paths, checkoutNames: new Map([['/wt/task-a', 'task-a']]), onSessionSelect: onSelect }, client)
+    renderList({ path: '/repo/project', paths, checkoutNames: new Map([['/wt/task-a', 'task-a']]), draftWorkspace, onSessionSelect: onSelect }, client)
     return onSelect
   }
 
@@ -297,12 +297,23 @@ describe('WorkspaceSessionList — several checkouts', () => {
 
     const worktreeRow = screen.getByText('Worktree work').closest('[data-session-row]') as HTMLElement
     const mainRow = screen.getByText('Main work').closest('[data-session-row]') as HTMLElement
-    // The worktree is in the row's tooltip, not drawn on the row at rest.
-    expect(worktreeRow.querySelector('[data-checkout-tag]')).toBeNull()
-    expect(worktreeRow.querySelector('[data-sidebar-session]')?.getAttribute('title')).toContain('worktree task-a')
-    expect(mainRow.querySelector('[data-sidebar-session]')?.getAttribute('title')).not.toContain('worktree')
+    expect(worktreeRow.querySelector('[data-checkout-tag]')?.textContent).toBe('task-a')
+    expect(mainRow.querySelector('[data-checkout-tag]')).toBeNull()
     // Screen readers hear the checkout as part of the row name.
-    expect(screen.getByText('Worktree work').closest('button')?.textContent).toContain('in worktree task-a')
+    expect(screen.getByText('Worktree work').closest('button')?.textContent).toContain('in task-a')
+  })
+
+  it('names the folder of a new-session draft, unless it is the main checkout', () => {
+    renderCheckouts([], undefined, '/wt/task-a')
+    expect(document.querySelector('[data-draft-session]')?.textContent).toBe('New sessiontask-a')
+    cleanup()
+
+    renderCheckouts([], undefined, '/repo/project')
+    expect(document.querySelector('[data-draft-session]')?.textContent).toBe('New session')
+    cleanup()
+
+    renderCheckouts([])
+    expect(document.querySelector('[data-draft-session]')).toBeNull()
   })
 
   it('drops rows from other workspaces when an older server ignores the filter', () => {
@@ -356,5 +367,59 @@ describe('WorkspaceSessionList — the open session', () => {
     expect((await screen.findByRole('alert')).textContent).toContain("Couldn't load sessions.")
     expect(screen.getByRole('button', { name: 'Retry' })).toBeTruthy()
     expect(screen.queryByText('No sessions yet')).toBeNull()
+  })
+})
+
+/** A run of automation `task` in `/test/workspace`, titled as the scheduler titles it. */
+const runRow = (id: string, task: string, n: number, extra: Partial<SessionResponse> = {}): SessionResponse =>
+  session(id, `Run ${n}`, { scheduled_task_name: task, ...extra })
+
+describe('WorkspaceSessionList — automation runs', () => {
+  beforeEach(() => {
+    useSidebarViewStore.setState({ unfoldedLeads: [] })
+    useAgentStore.setState({ sessionId: null, parentSessionId: null })
+  })
+
+  it('shows an automation as one row named after it, and folds its runs under its chip', () => {
+    const client = testQueryClient()
+    seedPage(client, [
+      runRow('r-3', 'Nightly tests', 3, { automation: { name: 'Nightly tests', runs: 3, needs_you: true } }),
+      session('mine', 'Fix the thing'),
+    ])
+    client.setQueryData(queryKeys.session.sessions.runs('/test/workspace', 'Nightly tests'), {
+      pages: [{ data: [runRow('r-3', 'Nightly tests', 3), runRow('r-2', 'Nightly tests', 2), runRow('r-1', 'Nightly tests', 1)], has_more: false, next_cursor: null }],
+      pageParams: [null],
+    })
+    const handleSelect = mock(() => {})
+    renderList({ onSessionSelect: handleSelect }, client)
+
+    expect(screen.getByText('Nightly tests')).toBeTruthy()
+    expect(screen.queryByText('Run 3')).toBeNull()
+    const chip = screen.getByRole('button', { name: 'Show 3 runs of Nightly tests, one needs you' })
+    expect(chip.querySelector('[data-runs-needs-you]')).not.toBeNull()
+
+    fireEvent.click(chip)
+    expect(screen.getByRole('button', { name: 'Fold 3 runs of Nightly tests, one needs you' }).getAttribute('aria-expanded')).toBe('true')
+    const fold = screen.getByText('Run 1').closest('[data-automation-runs="Nightly tests"]') as HTMLElement
+    expect(fold).not.toBeNull()
+    // Newest first, each by its number alone: the row above names the automation.
+    expect(Array.from(fold.querySelectorAll('[data-session-row]')).map((row) => row.textContent?.match(/Run \d/)?.[0])).toEqual(['Run 3', 'Run 2', 'Run 1'])
+    expect(useSidebarViewStore.getState().unfoldedLeads).toEqual(['automation:/test/workspace:Nightly tests'])
+
+    fireEvent.click(screen.getByText('Run 2'))
+    expect(handleSelect.mock.calls[0][0]).toMatchObject({ id: 'r-2' })
+  })
+
+  it('has no chip for an automation with one run, and names a run outside its fold', () => {
+    const client = testQueryClient()
+    seedPage(client, [
+      runRow('only', 'Weekly digest', 1, { automation: { name: 'Weekly digest', runs: 1 } }),
+      // A run in a list that does not fold (an older server): it says whose run it is.
+      runRow('loose', 'PR triage', 4),
+    ])
+    renderList({}, client)
+    expect(screen.getByText('Weekly digest')).toBeTruthy()
+    expect(screen.queryByRole('button', { name: /runs of Weekly digest/ })).toBeNull()
+    expect(screen.getByText('PR triage · Run 4')).toBeTruthy()
   })
 })

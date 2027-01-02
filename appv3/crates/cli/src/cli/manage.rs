@@ -10,10 +10,18 @@ pub enum SessionsCmd {
     /// List sessions, newest activity first
     #[command(visible_alias = "ls")]
     List(SessionsListArgs),
+    /// Find sessions by their title or what was said in them
+    Search(SessionsSearchArgs),
     /// Print a session's conversation
     Show(SessionShowArgs),
     /// Write a session's conversation as Markdown or JSON
     Export(SessionExportArgs),
+    /// Give a session a title of your own
+    Rename(SessionRenameArgs),
+    /// Pin a session to the top of the sidebar
+    Pin(SessionPinArgs),
+    /// Unpin a session
+    Unpin(SessionPinArgs),
     /// Delete sessions with their files and snapshots
     #[command(visible_alias = "delete")]
     Rm(SessionRmArgs),
@@ -33,8 +41,42 @@ pub struct SessionsListArgs {
 }
 
 #[derive(Debug, Args)]
+pub struct SessionsSearchArgs {
+    /// The text to find, as written (an agent's own session is left out)
+    pub text: String,
+    /// Sessions of this workspace folder instead of the current one
+    #[arg(short = 'w', long, value_name = "DIR", default_value = ".")]
+    pub workspace: PathBuf,
+    /// Search the sessions of every workspace
+    #[arg(short, long, conflicts_with = "workspace")]
+    pub all: bool,
+    /// How many to list (1-100)
+    #[arg(short = 'n', long, default_value_t = 10, value_parser = clap::value_parser!(u8).range(1..=100))]
+    pub limit: u8,
+    /// Print the matches as JSON
+    #[arg(long)]
+    pub json: bool,
+}
+
+#[derive(Debug, Args)]
 pub struct SessionShowArgs {
     /// Session ID (from `agentd sessions list`)
+    pub id: String,
+}
+
+#[derive(Debug, Args)]
+pub struct SessionRenameArgs {
+    /// The new title; automatic titles no longer replace it
+    pub title: String,
+    /// Session ID (from `agentd sessions list`); an agent's own session when left out
+    #[arg(long, value_name = "ID", env = "AGENTD_SESSION_ID")]
+    pub session: String,
+}
+
+#[derive(Debug, Args)]
+pub struct SessionPinArgs {
+    /// Session ID (from `agentd sessions list`); an agent's own session when left out
+    #[arg(value_name = "ID", env = "AGENTD_SESSION_ID")]
     pub id: String,
 }
 

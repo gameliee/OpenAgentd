@@ -69,6 +69,9 @@ message:
   to the next one and cools the first
 - a user message holding ``drive:status <4xx|5xx>``: that HTTP status for
   any key, every time (a web search provider source that fails)
+- a user message holding ``drive:cut <n>``: its first ``n`` streamed answers
+  stop halfway, with no closing event, as when a provider or a proxy drops the
+  connection; the one after them is whole
 - a summary request (compaction: the last user message asks to summarise or
   update the handoff note): ``Stub summary (<protocol>): the session so far.``
   When an earlier message in the request holds ``drive:slow-summary
@@ -80,7 +83,7 @@ message:
 - a ``<workspace>…</workspace>`` note never counts (nor its
   ``<workspace_files>`` and ``<project_instructions>``, the
   ``<openagentd_memory>`` note, the ``<available_skills>`` and ``<agents>``
-  lists or the ``<current_date>``): the
+  lists, the ``<current_date>`` or the ``<attribution>`` note): the
   backend sends them as hidden notes merged into the user message after
   them, and the stub answers what the user wrote
 - a request without ``stream``: the title request's own ``<message>`` text,
@@ -122,6 +125,9 @@ PNG_1X1 = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEh
 LIMIT = re.compile(r"drive:limit\s+(\d+)")
 LIMITED_KEY = "drive-limited"
 STATUS = re.compile(r"drive:status\s+([45]\d\d)")
+CUT = re.compile(r"drive:cut\s+(\d+)")
+# How many streamed answers each `drive:cut` prompt has had cut.
+_CUTS: dict[str, int] = {}
 # The opening words of the backend's summary requests (`summary_request`,
 # `summary_merge` in builtin_prompts.json).
 SUMMARY_REQUEST = ("Summarise the conversation above", "Update the earlier handoff note")
@@ -134,7 +140,7 @@ COPY_HEADER = re.compile(r"\[You are a (?:fork|copy) of [^\n]*\n")
 # The hidden notes naming the session's workspace, holding its project's
 # AGENTS.md and its memory, the installed skills and the date. They go out merged into the next user message, so
 # the stub drops them and answers what the user wrote.
-WORKSPACE_NOTE = re.compile(r"<(workspace|workspace_files|project_instructions|openagentd_memory|available_skills|agents|current_date)\b[^>]*>.*?</\1>\s*", re.S)
+WORKSPACE_NOTE = re.compile(r"<(workspace|workspace_files|project_instructions|openagentd_memory|available_skills|agents|current_date|attribution)\b[^>]*>.*?</\1>\s*", re.S)
 # A Markdown image in a tool result, which the reply after it repeats.
 MARKDOWN_IMAGE = re.compile(r"!\[[^\]\n]*\]\([^)\s]+\)")
 # How much of a user message a reply echoes (`--reply-chars`).
@@ -388,8 +394,13 @@ class Handler(BaseHTTPRequestHandler):
         slow = SLOW_SUMMARY.search(json.dumps(body))
         if slow and value.startswith("Stub summary ("):
             time.sleep(float(slow.group(1)))
+        events = events_for(kind, value)
+        cut = CUT.search(last)
+        if cut and _CUTS.get(last, 0) < int(cut.group(1)):
+            _CUTS[last] = _CUTS.get(last, 0) + 1
+            events = events[: len(events) // 2]
         try:
-            for name, event in events_for(kind, value):
+            for name, event in events:
                 prefix = f"event: {name}\n" if name else ""
                 self.wfile.write(f"{prefix}data: {json.dumps(event)}\n\n".encode())
                 self.wfile.flush()

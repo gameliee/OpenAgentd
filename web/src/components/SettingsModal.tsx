@@ -56,7 +56,8 @@ import { AboutSettingsPage } from '@/components/settings/pages/settings.about'
 import { AppearanceSettingsPage, ChatSettingsPage } from '@/components/settings/pages/settings.general'
 import { KeyboardSettingsPage } from '@/components/settings/pages/settings.keyboard'
 import { DesktopSettingsPage } from '@/components/settings/pages/settings.desktop'
-import { AccountDevicesSettingsPage } from '@/components/settings/pages/settings.account_devices'
+import { AccountDevicesSettingsPage, PhoneAccountSettingsPage } from '@/components/settings/pages/settings.account_devices'
+import { FEATURE_NAME } from '@/components/settings/pages/remote-copy'
 import { LocalServersSettingsPage } from '@/components/settings/pages/settings.local_servers'
 import { ToolsSettingsPage } from '@/components/settings/pages/settings.tools'
 import { NewSkillPage } from '@/components/settings/pages/settings.skills.new'
@@ -65,7 +66,7 @@ import { NewConnectorPage } from '@/components/settings/pages/settings.connector
 import { ConnectorDetailPage } from '@/components/settings/pages/settings.connectors.$name'
 import { MemorySettingsPage } from '@/components/settings/pages/settings.memory'
 import { AgentsSettingsPage } from '@/components/settings/pages/settings.agents'
-import { ModelsSettingsPage } from '@/components/settings/pages/settings.models'
+import { ModelsSettingsPage, ProviderSettingsPage } from '@/components/settings/pages/settings.models'
 import { WebSearchSettingsPage } from '@/components/settings/pages/settings.web_search'
 import { PermissionsSettingsPage } from '@/components/settings/pages/settings.permissions'
 import { WorkspacesSettingsPage } from '@/components/settings/pages/settings.workspaces'
@@ -195,6 +196,7 @@ function ModalSidebar({
 
   return (
     <nav
+      data-settings-nav=""
       aria-label="Settings categories"
       className={cn(
         'hidden h-full w-12 shrink-0 flex-col overflow-x-hidden overflow-y-auto border-r border-(--color-border) bg-(--bg-sidebar) px-1.5 pt-2 pb-4 select-none md:flex',
@@ -285,6 +287,8 @@ function SectionContent({
       return <LocalServersSettingsPage />
     case 'account_devices':
       return <AccountDevicesSettingsPage />
+    case 'account_devices-account':
+      return <PhoneAccountSettingsPage />
     case 'tools':
       return <ToolsSettingsPage />
     // The Extensions group: a page per kind (an editor's Back lands on its list).
@@ -318,6 +322,8 @@ function SectionContent({
     case 'agents':       return <AgentsSettingsPage />
     case 'plugins':      return <PluginsSettingsPage />
     case 'models':        return <ModelsSettingsPage />
+    // Only a phone opens one: a desktop folds a provider open in the list.
+    case 'models-edit':   return selectedName ? <ProviderSettingsPage id={selectedName} /> : null
     case 'web_search': return <WebSearchSettingsPage />
     case 'permissions': return <PermissionsSettingsPage />
     case 'workspaces':   return <WorkspacesSettingsPage />
@@ -341,10 +347,12 @@ export function SettingsModal() {
   const closeSettings = useSettingsStore((s) => s.closeSettings)
   const pendingNavigation = useSettingsStore((s) => s.pendingNavigation)
   const resolveNavigation = useSettingsStore((s) => s.resolvePendingNavigation)
+  const discards = useSettingsStore((s) => s.discards)
 
   // A search result for one setting opens its section, then scrolls to the
   // setting and focuses its control once the page has rendered it.
   const mainRef = useRef<HTMLElement>(null)
+  const clearSearch = useRef<(() => boolean) | null>(null)
   const [reveal, setReveal] = useState<{ anchor: string; nonce: number } | null>(null)
   const openHit = (hit: SettingsHit) => {
     setSection(hit.section)
@@ -374,7 +382,8 @@ export function SettingsModal() {
     },
   }), [])
   const atIndex = mobileView === 'index'
-  const sectionLabel = pageLabel(section)
+  // A page under a list is named for itself (Remote control under Account devices); an editor keeps its list's name, with its own as the page's title.
+  const sectionLabel = section === 'account_devices-account' ? FEATURE_NAME : pageLabel(section)
   const backTarget = mobileBackTarget(section)
   const goBack = () => {
     if (backTarget === 'index') showIndex()
@@ -405,8 +414,9 @@ export function SettingsModal() {
       {!banded && (
         <CloseButton className="absolute top-3 right-3 z-10" onClick={closeSettings} label="Close settings" />
       )}
-      {/* Keyed by the page, so a new section fades in (``fast``). */}
-      <div key={`${section}:${selectedName ?? ''}`} className="oa-fade-in-fast min-h-0 flex-1 overflow-hidden flex flex-col">
+      {/* Keyed by the page, so a new section fades in (``fast``), and by
+          Discard, so a discarded page comes back without its edits. */}
+      <div key={`${section}:${selectedName ?? ''}:${discards}`} className="oa-fade-in-fast min-h-0 flex-1 overflow-hidden flex flex-col">
         <SectionContent
           section={section}
           selectedName={selectedName}
@@ -420,7 +430,8 @@ export function SettingsModal() {
     <AppOverlay
       open={open}
       onClose={closeSettings}
-      onEscape={phone && !atIndex ? goBack : undefined}
+      // A phone's Back (and Escape) goes up a level; on the index it clears a search first.
+      onEscape={phone ? (atIndex ? () => { if (!clearSearch.current?.()) closeSettings() } : goBack) : undefined}
       label="Settings"
       maxWidth={OVERLAY_MAX_WIDTH.wide}
       appLevel
@@ -431,10 +442,8 @@ export function SettingsModal() {
       toggleShortcut="settings"
       allowSwitch={() => Object.keys(useSettingsStore.getState().dirtyDrafts).length === 0}
     >
-      {/* `group/settings`: an open editor brings its own Back, so the
-          overlay's mobile Back hides while one is shown (one Back only).
-          Settings pages scope their own shortcuts (⌘S) to this root. */}
-      <div data-settings-modal="" className="group/settings flex min-h-0 flex-1 flex-col">
+      {/* Settings pages scope their own shortcuts (⌘S) to this root. */}
+      <div data-settings-modal="" className="group/settings relative flex min-h-0 flex-1 flex-col">
         {banded && <OverlayHeader
           title={
             // A phone's index carries a large title of its own.
@@ -451,7 +460,8 @@ export function SettingsModal() {
           back={atIndex ? undefined : {
             label: backTarget === 'index' ? 'Settings' : pageLabel(backTarget),
             onBack: goBack,
-            className: 'md:hidden group-has-[[data-editor-kind]]/settings:hidden',
+            // An editor shows its own "‹ Skills" where this one is hidden (EditorSubHeader).
+            className: 'md:hidden',
           }}
         />}
 
@@ -461,13 +471,13 @@ export function SettingsModal() {
             <PhoneStack
               root={(
                 <div className="flex h-full min-w-0 flex-col overflow-hidden">
-                  <SettingsMobileIndex phone onSelect={(s) => setSection(s)} onOpenHit={openHit} />
+                  <SettingsMobileIndex phone onSelect={(s) => setSection(s)} onOpenHit={openHit} clearSearchRef={clearSearch} />
                 </div>
               )}
               page={page}
               pushed={!atIndex}
               onBack={goBack}
-              // An editor two levels down brings its own Back to its list.
+              // A page two levels down (an editor, Remote control) goes back with the bar's ‹.
               backEnabled={backTarget === 'index'}
             />
           </div>
@@ -489,7 +499,7 @@ export function SettingsModal() {
         open={pendingNavigation !== null}
         onOpenChange={(next) => { if (!next) resolveNavigation(false) }}
         title="Discard changes?"
-        description="Your unsaved settings will be lost."
+        description="Your unsaved changes will be lost."
         confirmLabel="Discard changes"
         onConfirm={() => resolveNavigation(true)}
       />

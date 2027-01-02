@@ -11,8 +11,15 @@ pub const HANDSHAKE_FILE_ENV: &str = "OPENAGENTD_HANDSHAKE_FILE";
 pub const QS_TOKEN_PARAM: &str = "_token";
 
 /// Server-process variables no child process may inherit: any child holding
-/// the token could call the API with full rights.
-pub const CHILD_ENV_SECRETS: [&str; 3] = [DESKTOP_TOKEN_ENV, ACCESS_KEY_ENV, HANDSHAKE_FILE_ENV];
+/// the token could call the API with full rights, and an agent's command
+/// holding a web search key could spend the user's paid quota.
+pub const CHILD_ENV_SECRETS: [&str; 6] = [DESKTOP_TOKEN_ENV, ACCESS_KEY_ENV, HANDSHAKE_FILE_ENV, "EXA_API_KEY", "FIRECRAWL_API_KEY", "TREG_API_KEY"];
+
+/// The keyed web search providers' keys among [`CHILD_ENV_SECRETS`]. The
+/// server keeps using an exported one as a pinned key (it is moved into
+/// [`crate::env::keep_scrubbed`] before the variable is removed), while no
+/// child process inherits it.
+pub const PROVIDER_ENV_KEYS: [&str; 3] = ["EXA_API_KEY", "FIRECRAWL_API_KEY", "TREG_API_KEY"];
 
 /// Set to `1` in every process an agent can drive: the server and
 /// `agentd run` set it on themselves before any thread starts, so the
@@ -22,6 +29,10 @@ pub const CHILD_ENV_SECRETS: [&str; 3] = [DESKTOP_TOKEN_ENV, ACCESS_KEY_ENV, HAN
 /// `agentd cloud approve` refuses to run under it: approving a device is for
 /// the person, not for an agent (`tunnel-threats.md`, "Computer signers").
 pub const AGENT_MARKER_ENV: &str = "AGENTD_AGENT";
+
+/// The session whose agent runs a `shell` command, so `agentd sessions
+/// rename` and `pin` act on it when none is named. It grants nothing.
+pub const AGENT_SESSION_ENV: &str = "AGENTD_SESSION_ID";
 
 /// Marks this process (and so its children) as agent-driven. Call before
 /// the async runtime starts: environment mutation is not thread-safe.
@@ -45,9 +56,17 @@ pub fn is_desktop_session() -> bool {
 /// server has read them, so nothing it spawns (agent shell, terminal, git
 /// hooks, package installs, MCP servers, plugins) inherits them. Call before
 /// the async runtime starts: environment mutation is not thread-safe.
+///
+/// Exported provider keys ([`PROVIDER_ENV_KEYS`]) are kept in memory first:
+/// the server still reads them as the pinned key, while its children do not.
 pub fn scrub_child_env_secrets() {
     is_desktop_session();
     for k in CHILD_ENV_SECRETS {
+        if PROVIDER_ENV_KEYS.contains(&k) {
+            if let Some(v) = crate::env::os_environ(k) {
+                crate::env::keep_scrubbed(k, v);
+            }
+        }
         std::env::remove_var(k);
     }
 }
@@ -116,6 +135,35 @@ pub fn is_local_host_name(host: &str) -> bool {
     is_loopback_host(h) || b.len() > SUFFIX.len() && b[b.len() - SUFFIX.len()..].eq_ignore_ascii_case(SUFFIX)
 }
 
+/// Whether a `Host` can be accepted on a server without an access key that
+/// listens on the LAN: an IP address literal (any address — the machine's
+/// own on the LAN), a mDNS `.local` name, or a name that can only mean
+/// this machine, spelled exactly ([`is_local_host_name`] without its
+/// trailing-dot leniency). Names that only look like these are refused:
+/// `evil.local.example.com` and `192.168.1.10.nip.io` do not end in
+/// `.local` and do not parse as an address; userinfo, a trailing dot and a
+/// malformed port never reach here — [`authority_host`] refuses those
+/// shapes — and `mybox.local.` is a different name from `mybox.local`.
+pub fn is_lan_host_name(host: &str) -> bool {
+    if let Ok(ip) = host.parse::<std::net::IpAddr>() {
+        // The unspecified address is no page's address; as elsewhere here,
+        // a spelling no caller sends is not quietly accepted.
+        return !ip.is_unspecified();
+    }
+    const SUFFIXES: [&[u8]; 2] = [b".local", b".localhost"];
+    let b = host.as_bytes();
+    SUFFIXES.iter().any(|s| b.len() > s.len() && b[b.len() - s.len()..].eq_ignore_ascii_case(s)) || host.eq_ignore_ascii_case("localhost")
+}
+
+/// Whether `origin` is the origin of a page served by a server that
+/// received `host`, on a listener meant for the LAN: the same rule as
+/// [`origin_matches_host`], with [`is_lan_host_name`] for the host part
+/// (a LAN IP or a `.local` name is not a [`is_local_host_name`]).
+pub fn origin_matches_host_lan(origin: &str, host: &str) -> bool {
+    let Some(authority) = origin.strip_prefix("http://").or_else(|| origin.strip_prefix("https://")) else { return false };
+    authority.eq_ignore_ascii_case(host.trim()) && authority_host(authority).is_some_and(is_lan_host_name)
+}
+
 /// Whether an `Origin` is one of this app's Tauri webviews
 /// (`tauri://localhost` on macOS/iOS/Linux, `http(s)://tauri.localhost` on
 /// Windows/Android).
@@ -169,6 +217,29 @@ mod tests {
         assert!(is_loopback_host("::1"));
         assert!(is_loopback_host("localhost"));
         assert!(!is_loopback_host("192.168.1.2"));
+    }
+
+    /// The LAN `Host` screen: the machine's own addresses, `.local` names
+    /// and local names — and nothing that only looks like them.
+    #[test]
+    fn lan_host_names_are_the_machine_and_nothing_else() {
+        for h in ["localhost", "LocalHost", "127.0.0.1", "::1", "192.168.1.10", "2001:db8::1", "mybox.local", "MYBOX.LOCAL", "app.localhost"] {
+            assert!(is_lan_host_name(h), "{h}");
+        }
+        for h in ["evil.local.example.com", "192.168.1.10.nip.io", "mybox.local.", "localhost.", ".local", "example.com", "notlocal", "local", ""] {
+            assert!(!is_lan_host_name(h), "{h:?}");
+        }
+        for h in ["0.0.0.0", "::"] {
+            assert!(!is_lan_host_name(h), "{h}");
+        }
+        // The page's own origin on the LAN, and a listed-style host with a
+        // port; a different port is a different page.
+        assert!(origin_matches_host_lan("http://192.168.1.10:8000", "192.168.1.10:8000"));
+        assert!(origin_matches_host_lan("http://mybox.local:8000", "mybox.local:8000"));
+        assert!(!origin_matches_host_lan("http://192.168.1.10:5173", "192.168.1.10:8000"));
+        assert!(!origin_matches_host_lan("https://evil.example", "192.168.1.10:8000"));
+        // Local mode's own rule stays: a LAN address is not a local name.
+        assert!(!origin_matches_host("http://192.168.1.10:8000", "192.168.1.10:8000"));
     }
 
     /// The answer is for a host as a socket or `authority_host` gives it.

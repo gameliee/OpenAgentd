@@ -249,3 +249,262 @@ fn update_keeps_file_mode() {
     apply_patch(&d, "*** Begin Patch\n*** Update File: run.sh\n@@\n-echo 1\n+echo 2\n*** End Patch").unwrap();
     assert_eq!(std::fs::metadata(&p).unwrap().permissions().mode() & 0o7777, 0o755);
 }
+
+/// Run `patch` with a `write` argument, as a repaired `write` call does.
+async fn run_write(ws: &Path, patch_text: &str, path: &str, content: &str) -> ToolResult {
+    let ctx = ToolContext {
+        session_id: None,
+        agent_name: "t".into(),
+        tool_call_id: "c".into(),
+        paths: std::sync::Arc::new(dp(ws)),
+        workspace: None,
+        output: None,
+        metadata: Default::default(),
+        messages: None,
+    };
+    PatchTool.run(&ctx, json!({"patch_text": patch_text, WRITE_ARGUMENT: {"path": path, "content": content}})).await
+}
+
+/// The text the user approved says whether the write replaces a file. A
+/// write whose text says "add" over a file that exists would overwrite it
+/// with no delete ask, so it is refused, and so is a "replace" over a file
+/// that is gone. The error says to send the write again.
+#[tokio::test]
+async fn a_write_runs_only_under_the_stub_for_the_files_state_now() {
+    let t = tempfile::tempdir().unwrap();
+    std::fs::write(t.path().join("old.txt"), "keep").unwrap();
+
+    let err = run_write(t.path(), &write_stub("old.txt", false), "old.txt", "gone").await.unwrap_err().to_string();
+    assert!(err.contains("send the write again"), "{err}");
+    assert_eq!(std::fs::read_to_string(t.path().join("old.txt")).unwrap(), "keep");
+
+    let err = run_write(t.path(), &write_stub("new.txt", true), "new.txt", "x").await.unwrap_err().to_string();
+    assert!(err.contains("send the write again"), "{err}");
+    assert!(!t.path().join("new.txt").exists());
+
+    run_write(t.path(), &write_stub("old.txt", true), "old.txt", "new").await.unwrap();
+    run_write(t.path(), &write_stub("new.txt", false), "new.txt", "x").await.unwrap();
+    assert_eq!(std::fs::read_to_string(t.path().join("old.txt")).unwrap(), "new");
+    assert_eq!(std::fs::read_to_string(t.path().join("new.txt")).unwrap(), "x");
+}
+
+/// The card shows the trimmed path, so a path with spaces around it or a line
+/// break in it is not written.
+#[tokio::test]
+async fn a_write_path_must_be_what_the_card_shows() {
+    let t = tempfile::tempdir().unwrap();
+    for path in [" a.txt", "a.txt ", "a.txt\n", "a\r.txt", "a\n.txt"] {
+        assert!(run_write(t.path(), &write_stub(path, false), path, "x").await.is_err(), "{path:?}");
+    }
+    assert_eq!(std::fs::read_dir(t.path()).unwrap().count(), 0);
+}
+
+/// The file's state is read under the path lock. A file created while the
+/// write waits for the lock is seen, so an "add" is refused and nothing is
+/// overwritten.
+#[tokio::test]
+async fn a_write_reads_the_files_state_after_taking_the_path_lock() {
+    let t = tempfile::tempdir().unwrap();
+    let held = appv3_core::acquire_all_locks(&[dp(t.path()).resolve_input("a.txt").unwrap()]).await;
+    let ws = t.path().to_path_buf();
+    let write = tokio::spawn(async move { run_write(&ws, &write_stub("a.txt", false), "a.txt", "mine").await });
+    for _ in 0..20 {
+        tokio::task::yield_now().await;
+    }
+    std::fs::write(t.path().join("a.txt"), "theirs").unwrap();
+    drop(held);
+
+    let err = write.await.unwrap().unwrap_err().to_string();
+    assert!(err.contains("send the write again"), "{err}");
+    assert_eq!(std::fs::read_to_string(t.path().join("a.txt")).unwrap(), "theirs");
+}
+
+/// `write_file` itself refuses a write meant to add a file when one is there,
+/// and one meant to replace a file when none is, whatever the caller checked.
+#[test]
+fn write_file_refuses_a_file_state_the_write_did_not_expect() {
+    let t = tempfile::tempdir().unwrap();
+    let d = dp(t.path());
+    std::fs::write(t.path().join("old.txt"), "keep").unwrap();
+
+    let err = write_file(&d, "old.txt", "gone", false).unwrap_err().to_string();
+    assert!(err.contains("already exists"), "{err}");
+    assert_eq!(std::fs::read_to_string(t.path().join("old.txt")).unwrap(), "keep");
+
+    let err = write_file(&d, "new.txt", "x", true).unwrap_err().to_string();
+    assert!(err.contains("not found"), "{err}");
+    assert!(!t.path().join("new.txt").exists());
+
+    write_file(&d, "old.txt", "new", true).unwrap();
+    write_file(&d, "new.txt", "x", false).unwrap();
+    assert_eq!(std::fs::read_to_string(t.path().join("old.txt")).unwrap(), "new");
+}
+
+/// Each hunk reports the rule that placed it, so the log shows how often a
+/// looser rule decided where an edit went.
+#[test]
+fn each_hunk_names_the_rule_that_placed_it() {
+    let chunks = |text: &str| parse_patch(text).unwrap().remove(0).chunks;
+    let file = "fn a() {\n    one();\n}\nfn b() {\n    two();\n}\n";
+    let exact = chunks("*** Begin Patch\n*** Update File: f.rs\n@@\n fn a() {\n-    one();\n+    uno();\n*** End Patch");
+    let indent = chunks("*** Begin Patch\n*** Update File: f.rs\n@@\n-  two();\n+  dos();\n*** End Patch");
+    let both = [exact.clone(), indent.clone()].concat();
+    let (out, _, rules) = apply_chunks(file, &both, "f.rs").unwrap();
+    assert_eq!(out, "fn a() {\n    uno();\n}\nfn b() {\n    dos();\n}\n");
+    assert_eq!(rules, ["exact", "indent"]);
+    let spaced = chunks("*** Begin Patch\n*** Update File: f.rs\n@@\n fn a() {  \n-    one();\n+    uno();\n*** End Patch");
+    assert_eq!(apply_chunks(file, &spaced, "f.rs").unwrap().2, ["trailing_whitespace"]);
+    assert_eq!(rule_counts(&["indent", "exact", "exact"]), "exact:2,indent:1");
+}
+
+/// A model that closes each file's section with `*** End Patch` and then
+/// starts the next file gets one patch with both sections, not a context
+/// line that matches nothing.
+#[test]
+fn a_closing_line_before_the_next_file_ends_the_section() {
+    let between = ["*** End Patch\n", "*** End Patch\n*** Begin Patch\n", "*** End Patch\n\n*** Begin Patch\n\n", "*** End Patch\n\n"];
+    for gap in between {
+        let t = tempfile::tempdir().unwrap();
+        let d = dp(t.path());
+        std::fs::write(t.path().join("a.txt"), "one\n").unwrap();
+        std::fs::write(t.path().join("b.txt"), "two\n").unwrap();
+        let text = format!("*** Begin Patch\n*** Update File: a.txt\n@@\n-one\n+uno\n{gap}*** Update File: b.txt\n@@\n-two\n+dos\n*** End Patch");
+        apply_patch(&d, &text).unwrap_or_else(|e| panic!("{gap:?}: {e}"));
+        assert_eq!(std::fs::read_to_string(t.path().join("a.txt")).unwrap(), "uno\n", "{gap:?}");
+        assert_eq!(std::fs::read_to_string(t.path().join("b.txt")).unwrap(), "dos\n", "{gap:?}");
+    }
+    // After an Add section too.
+    let t = tempfile::tempdir().unwrap();
+    let d = dp(t.path());
+    std::fs::write(t.path().join("a.txt"), "one\n").unwrap();
+    apply_patch(&d, "*** Begin Patch\n*** Add File: c.txt\n+c\n*** End Patch\n*** Update File: a.txt\n@@\n-one\n+uno\n*** End Patch").unwrap();
+    assert_eq!(std::fs::read_to_string(t.path().join("c.txt")).unwrap(), "c\n");
+    assert_eq!(std::fs::read_to_string(t.path().join("a.txt")).unwrap(), "uno\n");
+}
+
+/// The marker as a context line, as added content, or followed by anything
+/// but a file header reads as before.
+#[test]
+fn a_closing_line_that_is_file_text_stays_file_text() {
+    let t = tempfile::tempdir().unwrap();
+    let d = dp(t.path());
+    std::fs::write(t.path().join("a.txt"), "x\n*** End Patch\n").unwrap();
+    std::fs::write(t.path().join("b.txt"), "two\n").unwrap();
+    // A leading space makes it a context line, even before a header.
+    apply_patch(&d, "*** Begin Patch\n*** Update File: a.txt\n@@\n-x\n+y\n *** End Patch\n*** Update File: b.txt\n@@\n-two\n+dos\n*** End Patch").unwrap();
+    assert_eq!(std::fs::read_to_string(t.path().join("a.txt")).unwrap(), "y\n*** End Patch\n");
+    // A `+` makes it a line of the added file.
+    apply_patch(&d, "*** Begin Patch\n*** Add File: c.txt\n+*** End Patch\n*** Update File: b.txt\n@@\n-dos\n+tres\n*** End Patch").unwrap();
+    assert_eq!(std::fs::read_to_string(t.path().join("c.txt")).unwrap(), "*** End Patch\n");
+    // Followed by the closing line or a hunk line, it is context.
+    apply_patch(&d, "*** Begin Patch\n*** Update File: a.txt\n@@\n-y\n+z\n*** End Patch\n*** End Patch").unwrap();
+    assert_eq!(std::fs::read_to_string(t.path().join("a.txt")).unwrap(), "z\n*** End Patch\n");
+    std::fs::write(t.path().join("d.txt"), "a\n*** End Patch\nb\n").unwrap();
+    apply_patch(&d, "*** Begin Patch\n*** Update File: d.txt\n@@\n-a\n+A\n*** End Patch\n b\n*** End Patch").unwrap();
+    assert_eq!(std::fs::read_to_string(t.path().join("d.txt")).unwrap(), "A\n*** End Patch\nb\n");
+}
+
+/// Applies `hunks` to `file` as one Update section, returning the new text
+/// and the rule that placed each hunk.
+fn apply_hunks(file: &str, hunks: &str) -> Result<(String, Vec<&'static str>), ToolError> {
+    let chunks = parse_patch(&format!("*** Begin Patch\n*** Update File: f.txt\n{hunks}\n*** End Patch"))?.remove(0).chunks;
+    apply_chunks(file, &chunks, "f.txt").map(|(text, _, rules)| (text, rules))
+}
+
+/// A block with a blank line more or fewer than the file still finds its
+/// place, and the file keeps its own blank lines.
+#[test]
+fn a_block_that_differs_only_in_blank_lines_applies() {
+    // A blank line dropped from the block.
+    let (out, rules) = apply_hunks("def f():\n    a = 1\n\n    return a\n", "@@\n def f():\n     a = 1\n-    return a\n+    return a + 1").unwrap();
+    assert_eq!(out, "def f():\n    a = 1\n\n    return a + 1\n");
+    assert_eq!(rules, ["blank_lines"]);
+    // The same in a CRLF file with no final newline.
+    let (out, _) = apply_hunks("def f():\r\n    a = 1\r\n\r\n    return a", "@@\n def f():\n     a = 1\n-    return a\n+    return a + 1").unwrap();
+    assert_eq!(out, "def f():\r\n    a = 1\r\n\r\n    return a + 1");
+    // An extra blank line in the block.
+    assert_eq!(apply_hunks("x\ny\nz\n", "@@\n x\n\n-y\n+Y\n z").unwrap().0, "x\nY\nz\n");
+    // A context-only hunk moves the cursor past its window, so the second
+    // hunk finds the `x` below it, not the one above.
+    let (out, rules) = apply_hunks("x\na\n\nb\nx\n", "@@\n a\n b\n@@\n-x\n+X").unwrap();
+    assert_eq!(out, "x\na\n\nb\nX\n");
+    assert_eq!(rules, ["blank_lines", "exact"]);
+    // An added line goes right after the line above it in the block, ahead
+    // of the file's blank lines.
+    assert_eq!(apply_hunks("c1\n\nc2\n", "@@\n c1\n+p\n c2").unwrap().0, "c1\np\n\nc2\n");
+    // A file blank line between two removed lines goes with them.
+    assert_eq!(apply_hunks("k\na\n\nb\nz\n", "@@\n k\n-a\n-b\n+B\n z").unwrap().0, "k\nB\nz\n");
+    // An exact match elsewhere still wins.
+    let (out, rules) = apply_hunks("a\n\nb\nzz\na\nb\n", "@@\n a\n-b\n+B").unwrap();
+    assert_eq!(out, "a\n\nb\nzz\na\nB\n");
+    assert_eq!(rules, ["exact"]);
+}
+
+/// Blank-line tolerance never guesses: two windows, a block with no text,
+/// or a blank line marked for removal stay refused.
+#[test]
+fn blank_line_tolerance_refuses_what_it_cannot_place() {
+    for (file, hunks) in [("a\n\nb\na\n\nb\n", "@@\n a\n-b\n+B"), ("a\nb\n", "@@\n\n+x"), ("a\n\nb\nc\n", "@@\n a\n-b\n-\n c")] {
+        let e = apply_hunks(file, hunks).unwrap_err().to_string();
+        assert!(e.starts_with("Could not find patch context"), "{hunks:?}: {e}");
+    }
+}
+
+/// A hunk whose text sits above an earlier hunk of the same file applies,
+/// and later hunks keep searching below the earlier ones.
+#[test]
+fn a_hunk_above_an_earlier_hunk_applies() {
+    let (out, rules) = apply_hunks("a\nb\nc\nd\n", "@@\n-c\n+C\n@@\n-a\n+A").unwrap();
+    assert_eq!(out, "A\nb\nC\nd\n");
+    assert_eq!(rules, ["exact", "above_cursor"]);
+    // The upper hunk removes a line, so the cursor moves up with it: the
+    // third hunk finds the `m` just below the first hunk, not the one at
+    // the top.
+    let (out, rules) = apply_hunks("m\na1\na2\nb\nm\n", "@@\n-b\n+B\n@@\n-a1\n-a2\n+A\n@@\n-m\n+M").unwrap();
+    assert_eq!(out, "m\nA\nB\nM\n");
+    assert_eq!(rules, ["exact", "above_cursor", "exact"]);
+    // The diff view's line numbers stay in patch order and count the lines
+    // the upper hunk added.
+    let chunks = parse_patch("*** Begin Patch\n*** Update File: f.txt\n@@\n-c\n+C\n@@\n-a\n+A1\n+A2\n*** End Patch").unwrap().remove(0).chunks;
+    let (out, hunks, _) = apply_chunks("a\nb\nc\n", &chunks, "f.txt").unwrap();
+    assert_eq!(out, "A1\nA2\nb\nC\n");
+    assert_eq!(hunks, [json!({"old_start": 3, "new_start": 4}), json!({"old_start": 1, "new_start": 1})]);
+}
+
+/// Searching above the cursor never guesses: it refuses a range an earlier
+/// hunk wrote, two matches, a match that needs blank-line tolerance, and an
+/// anchored hunk.
+#[test]
+fn a_hunk_above_the_cursor_is_refused_when_unsure() {
+    for (file, hunks) in [
+        ("a\nb\nc\nd\n", "@@\n b\n-c\n+c2\n@@\n-a\n-b\n+X"),
+        ("a\nx\na\nb\n", "@@\n-b\n+B\n@@\n-a\n+A"),
+        ("a\n\nb\nc\n", "@@\n-c\n+C\n@@\n a\n-b\n+B"),
+        ("a\nc\nk\n", "@@\n-c\n+C\n@@ k\n-a\n+A"),
+    ] {
+        let e = apply_hunks(file, hunks).unwrap_err().to_string();
+        assert!(e.starts_with("Could not find patch context"), "{hunks:?}: {e}");
+    }
+}
+
+/// A miss shows the file's current lines where the block most likely
+/// belongs, so the model can copy them instead of reading the file again.
+#[test]
+fn a_miss_shows_the_current_lines_near_the_block() {
+    let e = apply_hunks("fn a() {\n    one();\n    two();\n}\n", "@@\n fn a() {\n-    uno();\n+    x();").unwrap_err().to_string();
+    assert!(e.contains("\nCurrent lines of f.txt from line 1:\n  | fn a() {\n  |     one();\n  |     two();\n  | }\n"), "{e}");
+    // Of two places, the one that shares more lines with the block.
+    let e = apply_hunks("fn a() {\n  x\n}\nfn a() {\n  y\n}\n", "@@\n fn a() {\n-  y\n+  w\n }\n extra").unwrap_err().to_string();
+    assert!(e.contains("Current lines of f.txt from line 4:\n  | fn a() {\n  |   y\n  | }\n"), "{e}");
+    // At most 8 lines.
+    let long: String = (1..=12).map(|i| format!("l{i}\n")).collect();
+    let e = apply_hunks(&long, "@@\n l3\n-gone\n+x").unwrap_err().to_string();
+    assert!(e.contains("from line 3:\n  | l3\n") && e.contains("  | l10\n") && !e.contains("  | l11"), "{e}");
+    // Nothing like the block in the file: no window.
+    let e = apply_hunks("a\nb\n", "@@\n-zzz\n+y").unwrap_err().to_string();
+    assert!(!e.contains("Current lines"), "{e}");
+    // A long line is cut as the read tool cuts it.
+    let wide = format!("k\n{}\n", "x".repeat(5_000));
+    let e = apply_hunks(&wide, "@@\n k\n-gone\n+y").unwrap_err().to_string();
+    assert!(e.contains("… (line truncated to 2000 chars)") && e.len() < 3_000, "{}", e.len());
+}

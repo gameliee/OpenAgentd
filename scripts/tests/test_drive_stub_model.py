@@ -178,6 +178,12 @@ def test_the_memory_note_merged_into_a_prompt_is_not_echoed(protocol: str) -> No
 
 
 @pytest.mark.parametrize("protocol", PROTOCOLS)
+def test_the_attribution_note_merged_into_a_prompt_is_not_echoed(protocol: str) -> None:
+    prompt = "<attribution>\ngit commit: `--trailer 'Co-authored-by: X'`\n</attribution>\n\nHello there"
+    assert stub.plan(protocol, user_turn(protocol, prompt)) == ("text", f"Stub reply ({protocol}): Hello there")
+
+
+@pytest.mark.parametrize("protocol", PROTOCOLS)
 def test_the_memory_directive_becomes_a_memory_call_with_its_arguments(protocol: str) -> None:
     prompt = 'drive:memory {"page": "user.md", "text": "- Shell: fish"}'
     body = user_turn(protocol, prompt)
@@ -279,6 +285,16 @@ def test_text_streams_in_pieces_and_ends_the_way_the_protocol_ends(server: str, 
 def test_a_tool_call_carries_the_command_as_json_arguments(server: str, protocol: str) -> None:
     events = stream_events(post(server + PATHS[protocol], user_turn(protocol, "drive:shell echo hi")))
     assert tool_call(protocol, events) == ("shell", {"command": "echo hi"})
+
+
+@pytest.mark.parametrize("protocol", PROTOCOLS)
+def test_the_cut_directive_stops_that_many_answers_halfway(server: str, protocol: str) -> None:
+    prompt = f"drive:cut 2 and then the rest of a longer answer over {protocol}"
+    path = {"chat": "/v1/chat/completions", "responses": "/v1/responses", "messages": "/v1/messages"}[protocol]
+    whole = f"Stub reply ({protocol}): {prompt}"
+    texts = [streamed_text(protocol, stream_events(post(server + path, user_turn(protocol, prompt)))) for _ in range(3)]
+    assert [text == whole for text in texts] == [False, False, True]
+    assert all(text and whole.startswith(text) for text in texts)
 
 
 @pytest.mark.parametrize("protocol", PROTOCOLS)

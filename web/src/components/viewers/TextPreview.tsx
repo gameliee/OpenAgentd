@@ -1,7 +1,8 @@
 /**
  * A text file in the dock: line-numbered, syntax-highlighted source with
- * line selection and line comments, or rendered markdown. A long file draws
- * only the lines near view (``LineWindow``).
+ * line selection and line comments, or rendered: markdown as prose, delimited
+ * text as a table (``DelimitedTable``). A long file draws only the lines near
+ * view (``LineWindow``).
  */
 import { useCallback, useEffect, useMemo, useRef, useState, memo } from 'react'
 import { FileText, Plus } from 'lucide-react'
@@ -20,11 +21,14 @@ import { parseFrontmatter } from '../file-viewer/frontmatter'
 import { FrontmatterTable } from '../file-viewer/FrontmatterTable'
 import { LoadError } from '@/components/ui/load-error'
 import { DeletedFilePreview } from './DeletedFilePreview'
-import { extOf, MAX_TEXT_PREVIEW_BYTES } from './file-kind'
-import type { MarkdownView } from './file-kind'
+import { DelimitedTable } from './DelimitedTable'
+import { extOf, isTableFile, MAX_TEXT_PREVIEW_BYTES } from './file-kind'
+import type { FileView } from './file-kind'
 import { LineWindow } from './LineWindow'
 import type { LineWindowHandle } from './LineWindow'
 import { findShortcut, ViewerFind } from './ViewerFind'
+import { handleViewerScrollKey } from './viewerScrollKeys'
+import { useVimFindTarget } from '@/lib/keyboard/vim-find-target'
 import { shownText } from './file-text-state'
 import { useFileText } from './useFileText'
 import type { WorkspaceFileInfo } from '@/api/types'
@@ -69,7 +73,7 @@ const EXT_TO_LANG: Record<string, string> = {
   // grammar registry.
   dockerfile: 'dockerfile', mk: 'makefile', diff: 'diff', patch: 'diff',
   // Data files
-  csv: 'csv', tsv: 'csv', log: 'plaintext', txt: 'plaintext',
+  csv: 'csv', tsv: 'csv', psv: 'csv', log: 'plaintext', txt: 'plaintext',
   gitignore: 'plaintext',
 }
 
@@ -184,19 +188,20 @@ export function TextPreview({
   workspace,
   file,
   onAddComment,
-  markdownView = 'source',
+  view = 'source',
   findRequest = 0,
 }: {
   workspace: string
   file: WorkspaceFileInfo
   onAddComment?: (path: string, startLine: number, endLine: number) => void
-  /** ``rendered`` shows markdown as prose; the source view keeps line tools. */
-  markdownView?: MarkdownView
+  /** ``rendered`` shows prose or a table; the source view keeps line tools. */
+  view?: FileView
   /** Bumped to open Find in file (a toolbar button). */
   findRequest?: number
 }) {
   const tooLarge = file.size > MAX_TEXT_PREVIEW_BYTES
-  const rendered = markdownView === 'rendered'
+  const table = view === 'rendered' && isTableFile(file)
+  const rendered = view === 'rendered'
   const deleted = file.deleted === true
   // The file's text: loading, shown, or failed (``useFileText``). ``mtime``
   // and ``size`` come from the workspace listing, which reloads when a file
@@ -274,7 +279,7 @@ export function TextPreview({
   // highlight synchronously; large ones show plain lines at once and swap in
   // the highlighted ones from a worker (see ``highlight-async.ts``). Both have
   // the same line count, so selections and reveals are unaffected. Nothing is
-  // highlighted while markdown shows rendered.
+  // highlighted while the file shows rendered.
   // Must be above early returns to satisfy Rules of Hooks.
   const ext = extOf(file.name)
   const lang = EXT_TO_LANG[ext]
@@ -298,14 +303,16 @@ export function TextPreview({
   const highlightedLines = asyncLines && asyncLines.content === source ? asyncLines.lines : syncLines
   // Find searches the plain text of every line, drawn or not.
   const findTexts = useMemo(() => (source === null ? [] : source.split('\n')), [source])
-
   const resolveMediaSrc = useMemo(() => workspaceMediaResolver(workspace, file.path), [workspace, file.path])
   // Leading YAML frontmatter renders as a key/value table above the body,
   // not as markdown (a stray rule and heading). The Source view keeps it.
-  const markdown = useMemo(() => (rendered && content !== null ? parseFrontmatter(content) : null), [rendered, content])
+  const markdown = useMemo(() => (rendered && !table && content !== null ? parseFrontmatter(content) : null), [rendered, table, content])
+  // A bar renders in the table and source views; register `/` only when one can open.
+  const findable = !deleted && !tooLarge && content !== null && markdown === null
+  useVimFindTarget('viewer', 'dock', () => setFindOpen(true), findable)
 
   // A clicked ``path:line`` or ``path:start-end`` selects those lines and
-  // centres them, once loaded. A rendered markdown file leaves the request
+  // centres them, once loaded. A rendered file leaves the request
   // for its source view (the file tab switches to it).
   const revealRequest = useFileRevealStore((s) => (s.request?.path === file.path ? s.request : null))
   useEffect(() => {
@@ -343,6 +350,9 @@ export function TextPreview({
     )
   }
   if (content === null) return null
+  if (table) {
+    return <DelimitedTable name={file.name} ext={ext} content={content} scrollKey={`file:${workspace}:${file.path}:rendered`} findOpen={findOpen} onFindOpenChange={setFindOpen} />
+  }
   if (markdown !== null) {
     return (
       <div
@@ -350,6 +360,7 @@ export function TextPreview({
         className="h-full min-h-0 overflow-x-hidden overflow-y-auto overscroll-contain touch-pan-y px-4 py-3"
         data-scroll-capture="true"
         tabIndex={-1}
+        onKeyDown={handleViewerScrollKey}
       >
         {/* `oa-reading` (index.css): the Plan tab's column, max-w-3xl and an
             88ch measure in a maximized dock, so prose never spans the dock. */}
@@ -411,10 +422,8 @@ export function TextPreview({
           texts={findTexts}
           root={findRoot}
           onReveal={(row) => windowRef.current?.reveal(row)}
-          onClose={() => {
-            setFindOpen(false)
-            sourceScrollEl.current?.focus()
-          }}
+          onClose={() => setFindOpen(false)}
+          returnFocus={() => sourceScrollEl.current?.focus()}
           className="absolute right-3 top-2"
         />
       )}
@@ -424,6 +433,7 @@ export function TextPreview({
         data-scroll-capture="true"
         data-select-container
         tabIndex={-1}
+        onKeyDown={handleViewerScrollKey}
         onMouseDown={handleMouseDown}
         onMouseOver={handleMouseOver}
       >

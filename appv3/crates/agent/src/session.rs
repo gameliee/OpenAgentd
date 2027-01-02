@@ -6,6 +6,7 @@ mod key;
 mod origin;
 pub(crate) mod provider;
 mod questions;
+mod stopping;
 mod turn;
 
 use questions::Suspension;
@@ -125,6 +126,8 @@ pub struct AgentSession {
     /// leads to (a background command's report) are unattended too. The
     /// next message clears or sets it.
     one_shot_run: AtomicBool,
+    /// `agentd run`'s time limit and final check, set on the lead's session.
+    one_shot_limits: Mutex<Option<Arc<crate::agent::limits::OneShotLimits>>>,
     /// What the running turn will pause on when it ends, from its run
     /// metadata.
     /// Cleared when a turn starts; moved into the status when it pauses.
@@ -173,11 +176,26 @@ pub struct AgentSession {
     request_frame: crate::side_question::FrameSlot,
     /// The goal turn running now, if any (see [`crate::goal`]).
     goal_turn: Mutex<Option<crate::goal::GoalTurn>>,
+    /// The turn whose `turn.completed` hook has not fired yet. The close
+    /// and the stop that may stand in for it take it, so exactly one of
+    /// them tells the plugins.
+    pending_turn: Mutex<Option<PendingTurn>>,
     /// Held across each read-modify-write of the session's goal row: a
     /// turn's accounting, Stop, the API and `update_goal` all write it.
     /// It also guards the goal state that is not stored.
     goal_lock: tokio::sync::Mutex<crate::goal::GoalLocal>,
     me: Weak<AgentSession>,
+}
+
+/// A turn's plugin completion, waiting for the close (or the stop that
+/// stands in for it) to take it.
+#[derive(Debug, Clone)]
+pub(crate) struct PendingTurn {
+    pub(crate) session_id: String,
+    pub(crate) run_id: String,
+    /// The newest assistant row before this turn; its answer is the newest
+    /// one after it.
+    pub(crate) answer_after: Option<i64>,
 }
 
 /// Turn metadata key: the `seq` of the newest assistant row when the turn
@@ -213,16 +231,6 @@ pub async fn agent_only_since(pool: &DbPool, session_id: &str, after_seq: i64) -
     authors.workspace_agent || db::get_session(pool, session_id).await.ok().flatten().is_some_and(|s| s.sent_from_session_id.is_some())
 }
 
-/// A stopped turn that has not ended this long after Stop is force-ended:
-/// its remaining work (a hook or checkpoint that never returns) is dropped
-/// so the session cannot stay busy forever.
-const STOP_GRACE: Duration = Duration::from_secs(10);
-
-/// How long a Stop waits for a running summary before the grace period
-/// starts anyway: a summary that never answers must not keep the session
-/// busy forever.
-pub const COMPACTION_STOP_CAP: Duration = Duration::from_secs(300);
-
 impl AgentSession {
     pub fn new(
         agent: Agent,
@@ -249,6 +257,7 @@ impl AgentSession {
             turn_generation: tokio::sync::watch::channel(0).0,
             config_dirty: AtomicBool::new(false),
             one_shot_run: AtomicBool::new(false),
+            one_shot_limits: Mutex::new(None),
             turn_suspension: Mutex::new(Suspension::None),
             question_gate: tokio::sync::Mutex::new(()),
             question_track: Mutex::new(Default::default()),
@@ -258,13 +267,14 @@ impl AgentSession {
             idle_compaction_delay: Mutex::new(IDLE_COMPACTION_DELAY),
             question_timer: Mutex::new(None),
             question_reply_window: Mutex::new(crate::question_expiry::reply_window()),
-            stop_grace: Mutex::new(STOP_GRACE),
+            stop_grace: Mutex::new(stopping::STOP_GRACE),
             stop_settle: Mutex::new(crate::service::STOP_SETTLE_TIMEOUT),
             stop_announcer: Mutex::new(None),
             compaction: Arc::default(),
             test_hooks: Mutex::new(vec![]),
             request_frame: Default::default(),
             goal_turn: Mutex::new(None),
+            pending_turn: Mutex::new(None),
             goal_lock: tokio::sync::Mutex::new(Default::default()),
             me: me.clone(),
         })
@@ -302,6 +312,11 @@ impl AgentSession {
         &self.goal_lock
     }
 
+    /// Gives this session's turns `agentd run`'s time limit and final check.
+    pub fn set_one_shot_limits(&self, limits: Option<Arc<crate::agent::limits::OneShotLimits>>) {
+        *self.one_shot_limits.lock().unwrap() = limits;
+    }
+
     pub fn name(&self) -> String {
         self.agent().name.clone()
     }
@@ -316,6 +331,17 @@ impl AgentSession {
     }
     pub fn state(&self) -> String {
         self.status().as_str().to_string()
+    }
+
+    /// The running turn's plugin completion, while it is still owed.
+    pub(crate) fn pending_turn_run_id(&self, session_id: &str) -> Option<String> {
+        self.pending_turn.lock().unwrap().as_ref().filter(|p| p.session_id == session_id).map(|p| p.run_id.clone())
+    }
+
+    /// Take the completion of `(session_id, run_id)`: the close and the
+    /// stop race for it, and only one wins.
+    pub(crate) fn take_turn_completion(&self, session_id: &str, run_id: &str) -> Option<PendingTurn> {
+        self.pending_turn.lock().unwrap().take_if(|p| p.session_id == session_id && p.run_id == run_id)
     }
 
     fn status(&self) -> SessionStatus {
@@ -466,12 +492,6 @@ impl AgentSession {
         *self.turn_task.lock().unwrap() = Some(h);
     }
 
-    /// Override [`STOP_GRACE`] (tests only).
-    #[doc(hidden)]
-    pub fn set_stop_grace(&self, grace: Duration) {
-        *self.stop_grace.lock().unwrap() = grace;
-    }
-
     /// Override [`crate::service::STOP_SETTLE_TIMEOUT`] (tests only).
     #[doc(hidden)]
     pub fn set_stop_settle(&self, settle: Duration) {
@@ -501,63 +521,9 @@ impl AgentSession {
         self.test_hooks.lock().unwrap().push(hook);
     }
 
-    /// Resolves [`STOP_GRACE`] after a hard stop. A summary is not stoppable:
-    /// the grace period starts once it is saved (at most
-    /// [`COMPACTION_STOP_CAP`] later), except at shutdown, which a restart
-    /// does not continue a compaction after anyway.
-    async fn force_stop_due(&self) {
-        self.hard_cancel.wait().await;
-        loop {
-            if !self.stopped_for_shutdown() {
-                self.wait_for_compaction().await;
-            }
-            let grace = *self.stop_grace.lock().unwrap();
-            tokio::time::sleep(grace).await;
-            // A summary that began during the grace period gets its turn too.
-            if self.stopped_for_shutdown() || !self.compaction.is_active() {
-                return;
-            }
-        }
-    }
-
-    /// Wait, up to [`COMPACTION_STOP_CAP`], for a running summary to be saved.
-    pub(crate) async fn wait_for_compaction(&self) {
-        if self.compaction.is_active() && tokio::time::timeout(COMPACTION_STOP_CAP, self.compaction.wait_idle()).await.is_err() {
-            tracing::warn!("compaction_stop_cap_reached session_id={}", self.session_id());
-        }
-    }
-
     // ── lifecycle ──
     pub async fn start(&self) {
         tracing::info!("agent_session_started agent={} session_id={}", self.name(), self.session_id());
-    }
-
-    /// Unload the session: stop its turn and timers.
-    pub async fn stop(&self) {
-        self.stop_with(StopCause::User).await
-    }
-
-    /// The server shuts down: stop as [`Self::stop`], passing the shutdown
-    /// token, so a turn cut off here (the lead's and its members') is
-    /// continued by the next start.
-    pub async fn stop_for_shutdown(&self) {
-        self.stop_with(StopCause::Shutdown).await
-    }
-
-    async fn stop_with(&self, cause: StopCause) {
-        self.cancel_idle_timer();
-        self.try_transition(Transition::RequestStop(cause));
-        // The turn force-ends itself after the grace period; abort is the
-        // last resort for one stuck where no await is reached.
-        let limit = *self.stop_grace.lock().unwrap() + Duration::from_secs(5);
-        if !self.wait_for_stop(limit).await {
-            tracing::warn!("agent_turn_aborted session_id={}", self.session_id());
-            if let Some(h) = self.turn_task.lock().unwrap().take() {
-                h.abort();
-            }
-        }
-        self.transition(Transition::GoOffline);
-        tracing::info!("agent_session_stopped session_id={}", self.session_id());
     }
 
     /// `agent_status` with the status the machine is in now: the wire never
@@ -781,6 +747,9 @@ impl AgentSession {
 
     async fn handle_stop_with(&self, keep_goal: bool, cause: StopCause) -> bool {
         let sid = self.session_id();
+        // Stop can land while a paused turn still owns the session until it
+        // releases the wait; that pause has no close of its own.
+        let was_paused = self.is_awaiting_question_answer();
         // Ownership, not the status, says a turn is alive: Stop reads idle
         // while the task drains, and a second Stop must still reach it.
         if !self.is_busy() {
@@ -815,6 +784,10 @@ impl AgentSession {
             self.pause_goal_on_stop(&sid).await;
         }
         self.dismiss_pending_question("dismissed", None).await;
+        // A turn paused on a question had no close: this Stop ends it.
+        if was_paused || !self.owns_turn() {
+            self.finish_paused_turn(crate::plugins::TurnCompletedStatus::Stopped).await;
+        }
         if moved {
             self.emit_status(None);
         }
@@ -923,6 +896,9 @@ impl AgentSession {
         let ids: Vec<String> = visible.iter().map(|r| db::codec::api_uuid(&r.id)).collect();
         let data: Vec<Value> =
             visible.iter().map(|r| json!({"id": db::codec::api_uuid(&r.id), "content": r.content.clone().unwrap_or_default(), "extra": r.extra_json()})).collect();
+        // Running from here, not from when the task starts: its sender stops
+        // waiting for it once this returns.
+        store().init_turn(session_id, true);
         self.spawn_turn(TurnOptions {
             queued_activation_event: Some(json!({"type": "queued_turn_start", "agent": self.name(), "message_ids": ids, "messages": data})),
             ..TurnOptions::of(origin)

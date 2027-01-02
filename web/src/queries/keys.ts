@@ -37,6 +37,8 @@ export const queryKeys = {
       infinite: () => ['session', 'sessions', 'infinite'] as const,
       /** Running or waiting sessions across every workspace (one page). */
       active: () => ['session', 'sessions', 'active'] as const,
+      /** The newest chats across every workspace, without agent sessions (one page). */
+      chats: () => ['session', 'sessions', 'chats'] as const,
       search: (query: string) => ['session', 'sessions', 'search', query] as const,
       /**
        * One workspace's list. The sort joins the key only when it is not the
@@ -58,6 +60,8 @@ export const queryKeys = {
       pinned: () => ['session', 'sessions', 'pinned'] as const,
       /** The agents one session started with `team`, oldest first (one page). */
       agents: (leadId: string) => ['session', 'sessions', 'agents', leadId] as const,
+      /** One automation's runs in one workspace, newest first. */
+      runs: (workspace: string, name: string) => ['session', 'sessions', 'runs', workspace, name] as const,
       /** Whether any chat exists at all (one row): the new chat's starters. */
       /** One workspace's sessions for the palette's Switch Workspace/Session…, pinned included. */
       palette: (workspace: string) => ['session', 'sessions', 'palette', workspace] as const,
@@ -169,6 +173,8 @@ export const queryKeys = {
     webSearch: () => ['settings', 'web-search'] as const,
     permissions: () => ['settings', 'permissions'] as const,
     providers: () => ['settings', 'providers'] as const,
+    /** The hosted model's models for one account (`hosted_account`), asked of its endpoint. */
+    hostedModels: (account: string) => ['settings', 'hosted-models', account] as const,
     providerModels: (providerId: string) => ['settings', 'providers', providerId, 'models'] as const,
     /**
      * Without `credentialId`: the credential in use (and, as a prefix, every

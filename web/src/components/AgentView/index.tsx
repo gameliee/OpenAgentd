@@ -18,7 +18,7 @@
 
 import { useState, useRef, useEffect, useLayoutEffect, useCallback, useMemo } from 'react'
 import { flushSync } from 'react-dom'
-import { Seal } from '@/components/brand/Logo'
+import { Mark } from '@/components/brand/Logo'
 
 import { Loader2 } from 'lucide-react'
 import { TimelineScrubber } from './TimelineScrubber'
@@ -31,7 +31,7 @@ import { liveBlockTail } from '@/utils/blocks'
 import { useUIStore } from '@/stores/useUIStore'
 import { latestMCPAppResourceBlockIdsFromParts, latestMCPAppResources, mcpAppResourceUri } from '@/utils/mcp-app-artifacts'
 import { useAgentStore } from '@/stores/useAgentStore'
-import { useDisplayPrefsStore } from '@/stores/useDisplayPrefsStore'
+import { useChatColumn, useDisplayPrefsStore } from '@/stores/useDisplayPrefsStore'
 import { useTranscriptFollowStore } from '@/stores/useTranscriptFollowStore'
 import { usePromptStepKeys } from './usePromptStepKeys'
 import type { ContentBlock } from '@/api/types'
@@ -39,7 +39,7 @@ import type { OpenSessionHandler } from './UserBubble'
 import { sentFrom } from '@/utils/workspace-messages'
 import { isLeadMessage } from '@/utils/lead-messages'
 import { ErrorCard } from './ErrorCard'
-import { endingProviderError, isBlankContentBlock, isProviderErrorBlock, latestActiveRetryBlockId } from './provider-status'
+import { endingProviderError, endsOnRunningTool, isBlankContentBlock, isProviderErrorBlock, latestActiveRetryBlockId } from './provider-status'
 import { TranscriptSkeleton } from './TranscriptSkeleton'
 import { PendingDots } from './PendingDots'
 import { QuotaWaitNotice, useQuotaWait } from './QuotaWaitNotice'
@@ -147,7 +147,12 @@ interface AgentViewProps {
   lastError?: string | null
   /** The stopping error and its Retry / Switch model stand in the composer's place, not here. */
   errorsInComposer?: boolean
-  /** Optional slot rendered in place of the default Seal empty state. */
+  /**
+   * The stopping error the composer shows now (`useComposerErrorId`): left
+   * out of the transcript until "Reply in chat" gives the box back.
+   */
+  composerErrorId?: string
+  /** Optional slot rendered in place of the default mark empty state. */
   emptyState?: React.ReactNode
   /** Open a mentioned workspace file in the file viewer. */
   onMentionFileOpen?: (path: string) => void
@@ -177,7 +182,7 @@ export function AgentView({
   isWorking,
   isTurnOpen = isWorking,
   isAwaitingRestart = false,
-  isError, lastError, errorsInComposer = false,
+  isError, lastError, errorsInComposer = false, composerErrorId,
   emptyState,
   onMentionFileOpen,
   onOpenSession,
@@ -241,6 +246,7 @@ export function AgentView({
   // `[...blocks, ...liveTail]` copy is never needed here — nothing reads full
   // merged content, only counts and the last block).
   const liveTail = useMemo(() => liveBlockTail(blocks, currentBlocks), [blocks, currentBlocks])
+  const column = useChatColumn()
   const readerTranscript = useDisplayPrefsStore((s) => s.transcriptStyle === 'reader')
   const totalLen = blocks.length + liveTail.length
   // Reader mode folds a subagent's report into the turn it arrived in.
@@ -264,7 +270,7 @@ export function AgentView({
   // A failed turn offers its way forward on the failure itself: the card for
   // a failure the transcript does not show, else the error the turn ended on.
   const trailingBlocks = lastTurnItem?.kind === 'assistant' ? lastTurnItem.blocks : []
-  const showsLastError = Boolean(isError && lastError) && !errorsInComposer && !trailingBlocks.some(
+  const showsLastError = Boolean(isError && lastError) && composerErrorId === undefined && !trailingBlocks.some(
     (b) => isProviderErrorBlock(b) && (b.extra?.message === lastError || b.content === lastError),
   )
   const endingErrorId = isTurnOpen || showsLastError ? undefined : endingProviderError(trailingBlocks)?.id
@@ -344,7 +350,7 @@ export function AgentView({
   // One renderer for every turn, so a finished turn's memo holds while the
   // live one streams. Inline in the turns' ``.map`` it was a new closure per
   // turn per render, which the React Compiler cannot cache either.
-  const renderTurnBlock = useCallback<AssistantTurnProps['renderBlock']>(({ block, isStreaming }) => (
+  const renderTurnBlock = useCallback<AssistantTurnProps['renderBlock']>(({ block, isStreaming }) => block.id === composerErrorId ? null : (
     <div
       data-block-id={block.id}
     >
@@ -362,7 +368,7 @@ export function AgentView({
         activeRetryBlockId={activeRetryBlockId}
       />
     </div>
-  ), [activeQuotaWaitBlockId, activeRetryBlockId, endingErrorId, errorRetry, errorSwitchModel, latestMCPAppBlockIds, leadSessionId, onMentionFileOpen, onOpenSession, sessionId])
+  ), [activeQuotaWaitBlockId, activeRetryBlockId, composerErrorId, endingErrorId, errorRetry, errorSwitchModel, latestMCPAppBlockIds, leadSessionId, onMentionFileOpen, onOpenSession, sessionId])
 
   // The sessions this one still waits for, at the live end of the transcript,
   // while the turn runs and after it closes. One slot after every turn, so
@@ -411,6 +417,7 @@ export function AgentView({
     sessionId,
     isUserMessage,
     isEmpty,
+    columnWidth: column,
     onLoadOlderTop: handleLoadOlderTopTrigger,
     topInset: runwayPx,
     onScrollRest,
@@ -834,7 +841,7 @@ export function AgentView({
         ref={contentRef}
         inert={hold !== null}
         data-session-hold={hold?.kind}
-        className={`mx-auto max-w-3xl px-3 py-5 transition-opacity duration-(--motion-fast) ease-(--ease-in-out) sm:px-4 sm:py-6${hold?.kind === 'outgoing' ? ' opacity-70' : ''}`}
+        className={`mx-auto ${column} px-3 py-5 transition-opacity duration-(--motion-fast) ease-(--ease-in-out) sm:px-4 sm:py-6${hold?.kind === 'outgoing' ? ' opacity-70' : ''}`}
       >
         {isEmpty && isLoadingHistory && <TranscriptSkeleton />}
         {/* Touch: room above the first turn for earlier ones to land in
@@ -845,11 +852,11 @@ export function AgentView({
         {isEmpty && historyKnown && (
            emptyState ?? (
              // Same weight as every other blank state (see `EmptyState`); the
-             // Seal rides in the chip instead of as a 4xl hero.
+             // The mark rides in the chip instead of as a 4xl hero.
              <EmptyState
                fill={false}
                className="py-16 select-none"
-               icon={<Seal size={16} className="text-(--color-text)" />}
+               icon={<Mark size={16} className="text-(--color-text)" />}
                title="Ask anything"
              />
            )
@@ -921,7 +928,7 @@ export function AgentView({
 
             {/* Me show dots when:
              *   1. pending - user just sent, agent hasn't woken yet (no agent_status event yet), OR
-             *   2. working with no visible agent content yet (user bubbles don't count), OR
+             *   2. working, no visible agent content yet (not user bubbles), no saved call running, OR
              *   3. restarting after an answered question - no new user block, and
              *      currentBlocks still holds the turn being resumed, so neither
              *      of the above can see it.
@@ -931,7 +938,7 @@ export function AgentView({
              */}
             {((!isTurnOpen && !isError && currentBlocks.some(isTypedPromptBlock)) ||
               isAwaitingRestart ||
-              (isWorking && !answerHoldsReport && currentBlocks.every((b) => b.type === 'user' || isBlankContentBlock(b)))) && (
+              (isWorking && !answerHoldsReport && !endsOnRunningTool(blocks) && currentBlocks.every((b) => b.type === 'user' || isBlankContentBlock(b)))) && (
               <PendingDots />
             )}
 

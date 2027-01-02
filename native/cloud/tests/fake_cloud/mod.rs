@@ -39,6 +39,8 @@ pub struct DeviceCodeRow {
     pub device_id: String,
     pub status: CodeStatus,
     pub redeemed: bool,
+    /// A sign-in handed back to the app: (pass, account).
+    pub pass: Option<(String, String)>,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -86,6 +88,14 @@ pub struct Inner {
     pub pending_cap: Option<usize>,
     /// Relay tokens issued so far.
     pub relay_tokens_issued: usize,
+    /// Model tokens issued so far, in order.
+    pub model_tokens: Vec<String>,
+    /// The life of the model tokens issued, in seconds (`None`: 900).
+    pub model_token_life: Option<u64>,
+    /// The cloud issues no model tokens (`403 hosted_model_off`).
+    pub hosted_model_off: bool,
+    /// Every header value of every signed request, in order.
+    pub signed_headers: Vec<String>,
     /// The body of each relay token request, in order.
     pub relay_token_bodies: Vec<Value>,
     /// The server's own time for a relay token (the real one writes to the
@@ -149,6 +159,7 @@ impl Fake {
             .route("/v1/devices/{id}/name", axum::routing::put(device_name))
             .route("/v1/relay/token", post(relay_token))
             .route("/v1/relay/usage", get(relay_usage))
+            .route("/v1/model/token", post(model_token))
             .route("/v1/mailbox/{to}", post(mailbox_send))
             .route("/v1/mailbox", get(mailbox_get))
             .route("/v1/push/register", post(push_register))
@@ -176,6 +187,16 @@ impl Fake {
         let mut s = self.0.lock().unwrap();
         let row = s.codes.values_mut().find(|r| r.user_code == user_code).expect("a code");
         row.status = CodeStatus::Approved(account.to_string());
+    }
+
+    /// The person signed in to `account` on the page opened with `back`:
+    /// the pass the browser brings to the app.
+    pub fn hand_back(&self, user_code: &str, account: &str) -> String {
+        let pass = rand_id(32);
+        let mut s = self.0.lock().unwrap();
+        let row = s.codes.values_mut().find(|r| r.user_code == user_code).expect("a code");
+        row.pass = Some((pass.clone(), account.to_string()));
+        pass
     }
 
     pub fn set_code(&self, user_code: &str, status: CodeStatus) {
@@ -239,7 +260,10 @@ async fn device_code(State(f): State<Fake>, Form(form): Form<HashMap<String, Str
     let code = user_code();
     let device_code = format!("{code}.{}", rand_id(24));
     let id = device_id(&auth);
-    f.0.lock().unwrap().codes.insert(device_code.clone(), DeviceCodeRow { user_code: code.clone(), device_id: id.clone(), status: CodeStatus::Pending, redeemed: false });
+    f.0.lock()
+        .unwrap()
+        .codes
+        .insert(device_code.clone(), DeviceCodeRow { user_code: code.clone(), device_id: id.clone(), status: CodeStatus::Pending, redeemed: false, pass: None });
     Json(json!({
         "device_code": device_code, "user_code": code, "device_id": id,
         // A malicious-looking URL: clients must ignore it.
@@ -251,7 +275,7 @@ async fn device_code(State(f): State<Fake>, Form(form): Form<HashMap<String, Str
 }
 
 async fn device_token(State(f): State<Fake>, Form(form): Form<HashMap<String, String>>) -> Response {
-    let pending = |s: &Inner| form.get("device_code").and_then(|c| s.codes.get(c)).is_some_and(|r| r.status == CodeStatus::Pending);
+    let pending = |s: &Inner| form.get("device_code").and_then(|c| s.codes.get(c)).is_some_and(|r| r.status == CodeStatus::Pending && r.pass.is_none());
     let hold = {
         let s = f.0.lock().unwrap();
         s.pending_hold.filter(|_| s.token_failures.is_empty() && pending(&s))
@@ -270,9 +294,16 @@ async fn device_token(State(f): State<Fake>, Form(form): Form<HashMap<String, St
         }
         return r;
     }
-    let Some(row) = form.get("device_code").and_then(|c| s.codes.get(c)).cloned() else {
+    let Some(mut row) = form.get("device_code").and_then(|c| s.codes.get(c)).cloned() else {
         return err(400, "invalid_grant");
     };
+    // The right pass is the approval, once.
+    if let (CodeStatus::Pending, Some((pass, account))) = (&row.status, row.pass.clone()) {
+        if form.get("pass") == Some(&pass) {
+            row.status = CodeStatus::Approved(account);
+            s.codes.insert(form["device_code"].clone(), row.clone());
+        }
+    }
     match row.status {
         CodeStatus::Pending => err(400, "authorization_pending"),
         CodeStatus::Denied => err(400, "access_denied"),
@@ -476,6 +507,10 @@ async fn pending_create(State(f): State<Fake>, headers: HeaderMap, Json(body): J
     }
     a.pending.insert(id.clone(), obj);
     a.devices.insert(device, (body["auth_pub"].as_str().unwrap().to_string(), false, false));
+    // Like the cloud: each connected signer hears that a device waits.
+    for (_, out) in f.1.lock().unwrap().presence.iter().filter(|(host, _)| a.devices.get(*host).is_some_and(|d| d.2)) {
+        let _ = out.send(axum::extract::ws::Message::Text(json!({ "type": "pending" }).to_string().into()));
+    }
     (StatusCode::CREATED, Json(json!({ "account_id": account, "enrollment_id": id, "expires_at": 0 }))).into_response()
 }
 
@@ -513,6 +548,7 @@ fn next_nonce(s: &mut Inner, account: &str, device: &str) -> HeaderMap {
 /// The signature and nonce checks alone: (account, device, auth_pub b64).
 fn signature(s: &mut Inner, method: &Method, uri: &Uri, headers: &HeaderMap, body: &[u8]) -> Result<(String, String, String), Response> {
     s.signed_requests += 1;
+    s.signed_headers.extend(headers.values().map(|v| String::from_utf8_lossy(v.as_bytes()).into_owned()));
     let h = |n: &str| headers.get(n).and_then(|v| v.to_str().ok()).map(str::to_string).ok_or_else(|| err(401, "unauthorized"));
     let (account, device, auth, nonce, sig) = (h("x-agentd-account")?, h("x-agentd-device")?, h("x-agentd-auth-pub")?, h("x-agentd-nonce")?, h("x-agentd-signature")?);
     let auth_pub: [u8; 32] = from_b64_array(&auth).map_err(|_| err(401, "unauthorized"))?;
@@ -813,6 +849,20 @@ async fn relay_token(State(f): State<Fake>, method: Method, uri: Uri, headers: H
     s.relay_tokens_issued += 1;
     s.relay_token_bodies.push(serde_json::from_slice(&body).unwrap_or(Value::Null));
     (h, Json(json!({ "token": token, "expires_in": 900, "roster_version": v }))).into_response()
+}
+
+async fn model_token(State(f): State<Fake>, method: Method, uri: Uri, headers: HeaderMap, body: axum::body::Bytes) -> Response {
+    let mut s = f.0.lock().unwrap();
+    let (_, _, _, h) = signed_or_return!(s, method, uri, headers, &body, false);
+    if serde_json::from_slice::<Value>(&body).ok() != Some(json!({})) {
+        return err(400, "invalid_request");
+    }
+    if s.hosted_model_off {
+        return (StatusCode::FORBIDDEN, h, Json(json!({ "error": "hosted_model_off" }))).into_response();
+    }
+    let token = format!("oadm1.{}.{}", rand_id(24), rand_id(24));
+    s.model_tokens.push(token.clone());
+    (h, Json(json!({ "token": token, "expires_in": s.model_token_life.unwrap_or(900) }))).into_response()
 }
 
 async fn mailbox_send(State(f): State<Fake>, method: Method, uri: Uri, headers: HeaderMap, Path(to): Path<String>, body: axum::body::Bytes) -> Response {

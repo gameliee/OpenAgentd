@@ -47,6 +47,12 @@ describe('modelReadiness', () => {
     expect(hidden.status).toBe('needs-provider')
   })
 
+  it('takes the hosted model as ready once signed in, with no other step', () => {
+    const free = (overrides: Partial<ProviderInfo>) => [provider('agentd', { kind: 'account', is_configured: true, ...overrides })]
+    expect(modelReadiness(free({ is_configured: false }), 'agentd:any-id').status).toBe('needs-provider')
+    expect(modelReadiness(free({}), 'agentd:any-id').status).toBe('ready')
+  })
+
   it('is ready when the model provider is connected, including a running local daemon', () => {
     expect(modelReadiness([provider('anthropic', { is_configured: true })], 'anthropic:x')).toEqual({ status: 'ready', model: 'anthropic:x' })
     const local = provider('local', { kind: 'local', is_configured: true })
@@ -73,6 +79,10 @@ describe('detectedProviders', () => {
       'openai:env',
       'local:local',
     ])
+  })
+
+  it('leaves the hosted model to its own offer', () => {
+    expect(detectedProviders([provider('agentd', { kind: 'account', is_configured: true })])).toEqual([])
   })
 
   it('finds nothing on a fresh install', () => {

@@ -7,12 +7,17 @@ folder's `themes/*.json`. The pick is kept on this device.
 
 ## Sub-features
 
-- Light theme and Dark theme pickers: Paper (built in), then each theme
-  that has a set for that mode, named "<name> · <plugin>" or "· You".
+- Light theme and Dark theme pickers: a list with a search field, Paper
+  (built in) first, then each theme that has a set for that mode, named
+  "<name> · <plugin>" or "· You". Typing filters by name or source; arrows
+  and Enter or a click choose.
 - The colours change at once, and only for the mode in use.
-- Gradient wash: shown when the picked theme has one; off until turned on;
-  a still gradient behind the app (nothing moves).
-- A reload keeps the theme from the first frame (`public/theme-init.js`).
+- Gradient wash: applies with a picked theme that has one, with no switch;
+  a still gradient behind the app, unless the theme's wash says
+  `"drift": true`: then it moves slowly (one 20s cycle), every panel in
+  step, and stays still under Reduce motion.
+- A reload keeps the theme and its wash from the first frame
+  (`public/theme-init.js`).
 - After a plugin update its new colours apply; a removed theme falls back to
   Paper.
 - Turning a theme's plugin off falls back to Paper for the mode it was

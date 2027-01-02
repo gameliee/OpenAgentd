@@ -45,7 +45,6 @@ import { queryKeys } from '@/queries/keys'
 import { listSessions } from '@/api/client'
 import { workspaceLabel } from '@/utils/workspace'
 import { startNewSession } from '@/lib/new-session'
-import { softHapticFeedback } from '@/lib/haptics'
 import { useSidebarViewStore } from '@/stores/useSidebarViewStore'
 import { useUIStore } from '@/stores/useUIStore'
 import { APP_EVENTS, dispatchAppEvent } from '@/lib/app-events'
@@ -224,7 +223,6 @@ export function Sidebar({
   const {
     workspaceTree,
     workspaceByPath,
-    workspaceGroups,
     chatWorkspace,
     isChatPath,
     worktreeSourceByDirectory,
@@ -246,7 +244,7 @@ export function Sidebar({
     setError,
     onOpen: (path) => { void openFolderDraft(path) },
   })
-  const { searchOpen, setSearchOpen, searchFocusKey, searchButtonRef, openSessionSearch, closeSessionSearch } = useSessionSearchOpen(searchSessionsKey)
+  const { searchOpen, setSearchOpen, searchFocusKey, searchButtonRef, openSessionSearch, closeSessionSearch } = useSessionSearchOpen(searchSessionsKey, isPage)
   // Workspace action menus act on the repository (``path``); "New session"
   // starts in the checkout its list shows (``sessionPath``).
   const [desktopWorkspaceActions, setDesktopWorkspaceActions] = useState<{ path: string; sessionPath: string; x: number; y: number } | null>(null)
@@ -306,9 +304,8 @@ export function Sidebar({
   // The Sessions screen covers the chat it was popped from, so the chat's
   // own handler (which leaves an empty draft or session as it is) would
   // change nothing on screen: always push a fresh draft. The draft is built
-  // before the push, so the slide shows it at once.
+  // before the push, so the slide shows it at once (the push gives the haptic).
   const pushPageDraft = (path: string) => {
-    softHapticFeedback()
     startNewSession({ navigate, workspace: path })
     requestAnimationFrame(() => window.dispatchEvent(new CustomEvent('focus-chat-input')))
   }
@@ -491,10 +488,14 @@ export function Sidebar({
   }
   // ``aria-keyshortcuts`` for ⌘N, on the New session button and its menu entry.
   const newSessionKeys = useShortcutHint()('newSession').aria
+  // The phone's Sessions screen is a page of a stack, not a sidebar beside the
+  // chat: no row is "current" there, so none keeps the selected fill.
+  const listCurrent = isPage ? undefined : currentSessionId
   // Status grouping lists the waiting sessions itself. It leads the list.
   const needsYouSection = groupBy !== 'status' && !settling && (
     <NeedsYouSection
-      currentSessionId={currentSessionId}
+      page={isPage}
+      currentSessionId={listCurrent}
       workspaceName={workspaceDisplayName}
       onSessionSelect={handleSessionSelect}
     />
@@ -569,6 +570,7 @@ export function Sidebar({
 
       {/* The floating panel on the desktop stage; elsewhere a plain column. */}
       <div
+        data-pane="sidebar"
         data-sidebar-panel="" data-stage-slide={stageSlide} data-stage-panel={isMobile ? undefined : ''}
         className={cn('flex min-h-0 flex-1 flex-col', !isMobile && stagePanelClass, !isMobile && drawer && 'shadow-(--shadow-depth)', pinRows && 'shrink-0 self-end')}
         style={pinRows ? { width: sidebarResize.width - STAGE_GAP } : undefined}
@@ -623,7 +625,6 @@ export function Sidebar({
       {searchOpen && !isPage && (
         <SidebarSectionHeader
           groupBy={groupBy}
-          workspaceGroups={workspaceGroups}
           searchOpen={searchOpen}
           searchButtonRef={searchButtonRef}
           onToggleSearch={closeSessionSearch}
@@ -635,7 +636,7 @@ export function Sidebar({
 
       {searchOpen ? (
         <SessionSearch
-          currentSessionId={currentSessionId}
+          currentSessionId={listCurrent}
           focusKey={searchFocusKey}
           workspaceName={workspaceDisplayName}
           onSessionSelect={(session, workspacePath, event) => {
@@ -655,13 +656,14 @@ export function Sidebar({
       {needsYouSection}
       {isPage && groupBy !== 'status' && !settling && (
         <RunningSection
-          currentSessionId={currentSessionId}
+          page
+          currentSessionId={listCurrent}
           workspaceName={workspaceDisplayName}
           onSessionSelect={handleSessionSelect}
         />
       )}
       {!settling && <PinnedSection
-        currentSessionId={currentSessionId}
+        currentSessionId={listCurrent}
         workspaceName={workspaceDisplayName}
         editingSessionId={editingSessionId}
         showDetails={showDetails}
@@ -671,7 +673,6 @@ export function Sidebar({
 
       <SidebarSectionHeader
         groupBy={groupBy}
-        workspaceGroups={workspaceGroups}
         searchOpen={searchOpen}
         searchButtonRef={searchButtonRef}
         onToggleSearch={openSessionSearch}
@@ -687,7 +688,7 @@ export function Sidebar({
       /* Every session in one list, grouped by status. */
       <div className="flex flex-1 flex-col pb-2">
         <FlatSessionGroups
-          currentSessionId={currentSessionId}
+          currentSessionId={listCurrent}
           workspaceName={workspaceDisplayName}
           draftWorkspace={draftWorkspace}
           editingSessionId={editingSessionId}
@@ -722,7 +723,7 @@ export function Sidebar({
         noChats={noChats}
         settling={settling}
         mobileLongPressActions={mobileLongPressActions}
-        currentSessionId={currentSessionId}
+        currentSessionId={listCurrent}
         showDetails={showDetails}
         draftWorkspace={draftWorkspace}
         editingSessionId={editingSessionId}

@@ -8,7 +8,6 @@ use async_trait::async_trait;
 use regex::bytes::Regex as BRegex;
 use serde_json::Value;
 use std::collections::VecDeque;
-use std::ffi::OsStr;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -369,7 +368,11 @@ async fn kill_group(pid: u32, sig: nix::sys::signal::Signal) {
 
 #[cfg(not(unix))]
 async fn kill_group(pid: u32, _sig: ()) {
-    let _ = appv3_core::proctree::hide_window(&mut tokio::process::Command::new("taskkill")).args(["/PID", &pid.to_string(), "/T", "/F"]).status().await;
+    let _ = appv3_core::proctree::hide_window(&mut tokio::process::Command::new("taskkill"))
+        .args(["/PID", &pid.to_string(), "/T", "/F"])
+        .stdin(std::process::Stdio::null())
+        .status()
+        .await;
 }
 
 /// End the process group of `child`: SIGTERM, then SIGKILL after
@@ -448,14 +451,10 @@ async fn snapshot_argv(shell_bin: &str, command: &str) -> Option<Vec<String>> {
     }
     let kind = snap::Kind::of(&shell_name_of(shell_bin))?;
     // The plain argv's rc-sourcing prelude, so the snapshot sees what that shell sees.
-    let prefix = build_argv(shell_bin, "").get(2)?.strip_suffix("eval \"$1\"")?.to_string();
+    let prefix = build_argv(shell_bin, "").get(2)?.strip_suffix(shell_env::RUN_COMMAND)?.to_string();
     let blocked = appv3_core::env::child_env_blocklist();
-    let mut env: std::collections::HashMap<String, String> =
+    let env: std::collections::HashMap<String, String> =
         std::env::vars_os().filter_map(|(k, v)| Some((k.into_string().ok()?, v.into_string().ok()?))).filter(|(k, _)| !blocked.contains(k)).collect();
-    // The rc sees the PATH commands get, so a PATH it exports keeps the addition.
-    if let Some(p) = shell_env::command_path().and_then(OsStr::to_str) {
-        env.insert("PATH".into(), p.into());
-    }
     let dir = appv3_core::settings().cache_dir.join("shell-snapshots");
     let path = snapshot_cache().get(kind, shell_bin, &prefix, &env, LEAK_KEYS, &dir).await?;
     Some(snap::argv(kind, &path, command))
@@ -500,7 +499,10 @@ impl Drop for GroupGuard {
         }
         #[cfg(not(unix))]
         {
-            let _ = appv3_core::proctree::hide_window_std(&mut std::process::Command::new("taskkill")).args(["/PID", &self.pid.to_string(), "/T", "/F"]).status();
+            let _ = appv3_core::proctree::hide_window_std(&mut std::process::Command::new("taskkill"))
+                .args(["/PID", &self.pid.to_string(), "/T", "/F"])
+                .stdin(std::process::Stdio::null())
+                .status();
         }
     }
 }
@@ -567,14 +569,15 @@ impl Tool for ShellTool {
         if command.trim().is_empty() {
             return Ok(ToolOutput::text("[Succeeded]\n\n"));
         }
-        let argv = match snapshot_argv(&shell_bin, &command).await {
+        let mut argv = match snapshot_argv(&shell_bin, &command).await {
             Some(a) => a,
             None => build_argv(&shell_bin, &command),
         };
+        let path = shell_env::use_own_cli(&mut argv);
         let mut cmd = tokio::process::Command::new(&shell_bin);
         appv3_core::proctree::hide_window(&mut cmd).args(&argv).current_dir(&cwd).stdin(std::process::Stdio::null());
-        shell_env::scrubbed_env(&mut cmd);
-        if let Some(p) = shell_env::command_path() {
+        shell_env::scrubbed_env(&mut cmd, ctx.session_id.as_deref());
+        if let Some(p) = path {
             cmd.env("PATH", p);
         }
         #[cfg(unix)]

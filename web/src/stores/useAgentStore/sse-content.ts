@@ -5,6 +5,7 @@
  */
 import {
   appendStreamedInto,
+  dropStreamedInto,
   initToolInto,
   addToolInto,
   appendToolOutputInto,
@@ -136,6 +137,14 @@ export function applySSEDeltaBatch(set: StoreSet, events: BufferedSSEDelta[]) {
   })
 }
 
+/** A reply was cut midway and is asked for again: what the cut attempt sent goes. */
+export function onReplyReset(set: StoreSet, d: Record<string, unknown>) {
+  set((draft) => {
+    const stream = draft.agentStreams[d.agent as string]
+    if (stream) dropStreamedInto(stream.currentBlocks, d.text_chars as number, d.thinking_chars as number, d.tool_call_ids as string[])
+  })
+}
+
 export function onToolCall(set: StoreSet, d: Record<string, unknown>) {
   set((draft) => {
     endAttachReplay(draft)
@@ -179,7 +188,12 @@ export function onToolStart(set: StoreSet, d: Record<string, unknown>) {
     )
     // Confirmed card already carries its args (persisted with the
     // assistant row) — don't let addTool's fallback spawn a duplicate.
-    if (!hasLive && findConfirmedTool(draft, agent, toolCallId)) return
+    if (!hasLive && findConfirmedTool(draft, agent, toolCallId)) {
+      // Its clock starts here, as a live card's does.
+      const card = draft.agentStreams[agent].blocks.find((b) => b.type === 'tool' && b.toolCallId === toolCallId)
+      if (card && !card.toolDone) card.startedAt ??= Date.now()
+      return
+    }
     addToolInto(
       draft.agentStreams[agent].currentBlocks,
       d.name as string,
@@ -198,7 +212,11 @@ export function onToolEnd(set: StoreSet, get: StoreGet, d: Record<string, unknow
   const result = typeof d.result === 'string' ? d.result : undefined
   // Most tools' output stays on the server; the card fetches it on open.
   const arrival: ToolResultArrival = metadata?.result_omitted === true
-    ? { omittedBytes: typeof metadata.result_bytes === 'number' ? metadata.result_bytes : 0, scriptRun: scriptRunOf(metadata.script_run) }
+    ? {
+        omittedBytes: typeof metadata.result_bytes === 'number' ? metadata.result_bytes : 0,
+        scriptRun: scriptRunOf(metadata.script_run),
+        exitCode: typeof metadata.exit_code === 'number' ? metadata.exit_code : undefined,
+      }
     : result
   const serverDurationMs = typeof d.duration_ms === 'number'
     ? d.duration_ms

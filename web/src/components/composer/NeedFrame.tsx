@@ -3,7 +3,8 @@
  * a plan to approve, or an error that stopped the run takes the composer's
  * place, in the composer's shape. One line says what it needs, the choices
  * follow, and the keys are shown. Plan's amber marks a plan, Error's red a
- * stopped run; a question keeps the composer's own edge.
+ * stopped run; a question keeps the composer's own edge on a wide screen and
+ * is orange on a phone, where needs-you is orange (design/phone.md).
  *
  * ⌘↵ says the plain yes (``onYes``: answer, approve, retry) and ⌘⇧↵ the
  * stronger one (``onKeepGoing``: approve and keep going). They are bound
@@ -17,7 +18,7 @@ import { cn } from '@/lib/utils'
 export type NeedTone = 'ask' | 'plan' | 'error'
 
 const EDGE: Record<NeedTone, string> = {
-  ask: 'border-(--color-border)',
+  ask: 'border-(--color-border) phone:border-(--accent-orange-text)',
   plan: 'border-(--accent-orange-text)',
   error: 'border-(--color-error)',
 }
@@ -39,15 +40,18 @@ export function NeedFrame({ tone, caption, label, title, children, hint, actions
   bleed?: boolean
   className?: string
 }) {
-  useShortcut({ key: 'Enter', mod: true }, () => onYes?.(), { enabled: Boolean(onYes) })
-  useShortcut({ key: 'Enter', mod: true, shift: true }, () => onKeepGoing?.(), { enabled: Boolean(onKeepGoing) })
+  // A held key repeats keydowns; the binding counts one hold as one press.
+  useShortcut({ key: 'Enter', mod: true }, () => onYes?.(), { enabled: Boolean(onYes), ignoreRepeat: true })
+  useShortcut({ key: 'Enter', mod: true, shift: true }, () => onKeepGoing?.(), { enabled: Boolean(onKeepGoing), ignoreRepeat: true })
   return (
     <div
       role="group"
+      // Takes the message box's focus as the frame replaces it (``Composer``).
+      tabIndex={-1}
       aria-label={label ?? (typeof caption === 'string' ? caption : undefined)}
       data-composer-need={tone}
       className={cn(
-        'flex flex-col gap-2.5 rounded-(--radius-composer) border bg-(--bg-input) pt-3.5 dark:bg-(--bg-card)',
+        'flex flex-col gap-2.5 rounded-(--radius-composer) border bg-(--bg-input) pt-3.5 outline-none dark:bg-(--bg-card)',
         bleed ? 'px-0' : 'px-3 pb-2.5',
         EDGE[tone],
         className,

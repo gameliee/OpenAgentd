@@ -67,7 +67,6 @@ oauth-done = 5
 [web.allowed]
 "api -> hooks" = 2
 "api -> lib" = 3
-"components -> tray" = 1
 "hooks -> components" = 2
 "hooks -> oauth-done" = 1
 "lib -> components" = 1
@@ -86,5 +85,5 @@ oauth-done = 5
 # Folders with more than 60 source files fail `check_folder_width.py`
 # (over 40 warns). These were already wider; the number may only go down.
 [folders]
-"web/src/lib" = 103
-"web/src/components" = 65
+"web/src/lib" = 100
+"web/src/components" = 64

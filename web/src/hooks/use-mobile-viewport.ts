@@ -8,20 +8,23 @@ import { dismissKeyboard } from '@/lib/soft-keyboard'
 export { dismissKeyboard }
 
 /** Vertical travel (px) that turns a touch into a scroll (no longer a tap). */
-const DRAG_DISMISS_PX = 12
+const TAP_SLOP_PX = 12
 /** ms the iOS keyboard takes to rise; the shell rides up with it (index.css, data-vp-rise). */
 const KEYBOARD_RISE_MS = 280
 /** ms after a dismiss during which the retracting keyboard's frames are held off. */
 const DISMISS_SETTLE_MS = 900
+/** Visible height (px) under which an open keyboard leaves too little room
+ *  for the chat's header and the whole composer (a phone held sideways). */
+const SHORT_WITH_KEYBOARD_PX = 300
 const EDITABLE = 'input, textarea, select, [contenteditable="true"]'
 const INTERACTIVE = `${EDITABLE}, button, a[href], label, summary, [role="button"], [role="radio"], [role="checkbox"], [role="option"], [role="menuitem"], [role="tab"]`
 
 /**
- * Dismiss the soft keyboard from a scrolling surface with a tap on its plain
- * content while the keyboard is up. A drag only scrolls: the reader keeps
- * the keyboard to read the chat while typing (user request), and a swipe
- * down on the composer still puts it away. Touches that start in a text field keep the keyboard (an inline answer
- * box inside the transcript), and taps on controls are left to the control.
+ * Dismiss the soft keyboard from a scrolling surface while the keyboard is
+ * up, on a tap on its plain content (design/phone.md). A scroll either way
+ * keeps it, so the reader can read back through the history and type.
+ * Touches that start in a text field keep the keyboard (an inline answer box
+ * inside the transcript), and taps on controls are left to the control.
  */
 export function useDismissKeyboardOnTouch(ref: RefObject<HTMLElement | null>) {
   useEffect(() => {
@@ -44,7 +47,7 @@ export function useDismissKeyboardOnTouch(ref: RefObject<HTMLElement | null>) {
     const onMove = (event: TouchEvent) => {
       if (startY === null || moved) return
       const y = event.touches[0]?.clientY
-      if (y === undefined || Math.abs(y - startY) < DRAG_DISMISS_PX) return
+      if (y === undefined || Math.abs(y - startY) < TAP_SLOP_PX) return
       moved = true
     }
     const onEnd = (event: TouchEvent) => {
@@ -145,7 +148,12 @@ export function useMobileViewportGuards() {
     //              scroll content (AgentView) just gets a shorter scrollport —
     //              no expensive content reflow.
     //   --app-vt → visual viewport offsetTop, for the rare scrolled/zoomed case.
-    const baselineLayoutHeight = window.innerHeight
+    // The shell's height with no keyboard. A keyboard never changes the
+    // width, so a new width (a rotation, a split screen) is a new screen:
+    // measure again, and drop a dismiss in progress, which measured the old
+    // one. Otherwise it only grows: the keyboard only ever takes height.
+    let baselineLayoutHeight = window.innerHeight
+    let baselineWidth = window.innerWidth
     let riseTimer: ReturnType<typeof setTimeout> | null = null
     // When the keyboard last went away (focus left a field with it up).
     let dismissedAt = -Infinity
@@ -156,6 +164,14 @@ export function useMobileViewportGuards() {
       if (vv && vv.scale > 1.01) return
       const height = vv ? vv.height : window.innerHeight
       const top = vv ? vv.offsetTop : 0
+      if (window.innerWidth !== baselineWidth) {
+        baselineWidth = window.innerWidth
+        baselineLayoutHeight = Math.max(window.innerHeight, height + top)
+        dismissedAt = -Infinity
+        root.removeAttribute('data-vp-anim')
+      } else {
+        baselineLayoutHeight = Math.max(baselineLayoutHeight, height + top)
+      }
       // Mid-dismiss (``data-vp-anim``): the shell is already gliding to full
       // height. The keyboard's retract frames report shorter heights and a
       // passing offsetTop; following them would yank the eased shell back
@@ -199,6 +215,9 @@ export function useMobileViewportGuards() {
           root.removeAttribute('data-keyboard-open')
         }
       }
+      // Sideways with the keyboard up (~122px) the composer's control row fell
+      // under the keyboard; the chat's header steps aside while it lasts (index.css).
+      root.toggleAttribute('data-vp-short', nextOpen && height < SHORT_WITH_KEYBOARD_PX)
 
       if (nextOpen) {
         const active = document.activeElement
@@ -215,6 +234,7 @@ export function useMobileViewportGuards() {
       vv.addEventListener('scroll', applyViewport)
     }
     window.addEventListener('orientationchange', applyViewport)
+    window.addEventListener('resize', applyViewport)
 
     // ── Zoom / rubber-band guards (unchanged behaviour) ─────────────────────
     const preventGestureZoom = (event: Event) => {
@@ -258,13 +278,30 @@ export function useMobileViewportGuards() {
     // The keyboard also leaves when focus does by itself: a tap elsewhere, a
     // swipe that scrolls. Take the same eased path as ``dismissKeyboard``
     // instead of chasing the retract frame by frame.
+    // A tap blurs the field just before its click: collapsing then moves a
+    // sheet riding the keyboard out from under the finger and the click lands
+    // on the page behind it. So a blur from a tap collapses one task later.
+    let pointerDown = false
+    let lastPointerUp = -Infinity
+    const handlePointerDown = () => { pointerDown = true }
+    const handlePointerUp = () => { pointerDown = false; lastPointerUp = performance.now() }
+    document.addEventListener('pointerdown', handlePointerDown, true)
+    document.addEventListener('pointerup', handlePointerUp, true)
+    document.addEventListener('pointercancel', handlePointerUp, true)
     const handleFocusOut = (e: FocusEvent) => {
       if (!root.hasAttribute('data-keyboard-open')) return
       const next = e.relatedTarget
       if (next instanceof HTMLElement && next.matches('input, textarea, [contenteditable="true"]')) return
+      if (pointerDown || performance.now() - lastPointerUp < 300) window.setTimeout(collapse, 0)
+      else collapse()
+    }
+    const collapse = () => {
+      if (!root.hasAttribute('data-keyboard-open')) return
+      if (document.activeElement instanceof HTMLElement && document.activeElement.matches('input, textarea, [contenteditable="true"]')) return
       dismissedAt = performance.now()
       root.setAttribute('data-vp-anim', '')
       root.removeAttribute('data-keyboard-open')
+      root.removeAttribute('data-vp-short')
       root.style.setProperty('--app-vh', `${Math.round(baselineLayoutHeight)}px`)
       root.style.setProperty('--app-vt', '0px')
       window.setTimeout(() => {
@@ -288,8 +325,12 @@ export function useMobileViewportGuards() {
     return () => {
       document.removeEventListener('focusin', handleFocusIn)
       document.removeEventListener('focusout', handleFocusOut)
+      document.removeEventListener('pointerdown', handlePointerDown, true)
+      document.removeEventListener('pointerup', handlePointerUp, true)
+      document.removeEventListener('pointercancel', handlePointerUp, true)
       root.removeAttribute('data-mobile-shell')
       root.removeAttribute('data-keyboard-open')
+      root.removeAttribute('data-vp-short')
       if (riseTimer) clearTimeout(riseTimer)
       root.removeAttribute('data-vp-rise')
       root.removeAttribute('data-vp-anim')
@@ -300,6 +341,7 @@ export function useMobileViewportGuards() {
         vv.removeEventListener('scroll', applyViewport)
       }
       window.removeEventListener('orientationchange', applyViewport)
+      window.removeEventListener('resize', applyViewport)
       window.removeEventListener('scroll', preventWindowScroll)
       document.removeEventListener('gesturestart', preventGestureZoom)
       document.removeEventListener('gesturechange', preventGestureZoom)

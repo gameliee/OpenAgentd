@@ -12,6 +12,7 @@ mod paths;
 mod qr;
 mod server_process;
 mod ui;
+mod update_notice;
 
 use cli::{Command, ServerCmd, TransferCmd};
 use std::process::ExitCode;
@@ -32,7 +33,7 @@ fn dispatch(command: Command) -> anyhow::Result<ExitCode> {
         Command::Models(a) => cmd::models::models(&a),
         Command::Auth(a) => cmd::auth::auth(&a),
         Command::Credentials(c) => cmd::auth::credentials(&c),
-        Command::Doctor => cmd::doctor::doctor(),
+        Command::Doctor { json } => cmd::doctor::doctor(json),
         Command::Config(c) => cmd::config::config(&c),
         Command::Mcp(m) => cmd::mcp::mcp(&m),
         Command::Schedule(s) => cmd::schedule::schedule_cmd(&s),

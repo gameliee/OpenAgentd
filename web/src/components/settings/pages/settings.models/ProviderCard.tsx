@@ -3,6 +3,7 @@ import { useMemo, useReducer, useRef, useState } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 
 import type { ProviderInfo, ProvidersListBody } from '@/api/client'
+import { ChevronRight } from 'lucide-react'
 import { Button, buttonVariants } from '@/components/ui/button'
 import { ConfirmDialog } from '@/components/ui/confirm-dialog'
 import { Field } from '@/components/ui/field'
@@ -16,72 +17,43 @@ import { DisclosureButton } from '@/components/ui/link-row'
 import { queryKeys, useAddProviderCredentialMutation, useDisconnectOauthProviderMutation, useDisconnectProviderMutation, useProviderModelsMutation, useSaveProviderMutation, useSaveProviderModelSettingsMutation, useSaveProviderVisibleModelsMutation } from '@/queries'
 import { openExternalUrl } from '@/lib/open-external'
 import { useToastStore } from '@/stores/useToastStore'
-import { DAEMON_BASE_URL, providerKindLabel, supportsCredentialUsage, supportsMultipleCredentials, supportsUsage } from './providerUtils'
+import { DAEMON_BASE_URL, isConnectedProvider, kindSubline, supportsCredentialUsage, supportsMultipleCredentials, supportsUsage } from './providerUtils'
 import { ProviderUsageBlock } from './ProfileUsage'
+import { HostedAccountPanel } from './HostedAccountPanel'
+import { hostedScopeOf, modelsKeyOf, recheckHostedAccess, recordHostedCheck, type CheckResult } from './hostedCheck'
 import { ModelsPanel } from './ModelsPanel'
 import { OAuthLoginDialog } from './OAuthLoginDialog'
 import { CredentialList, ProviderSignInRow } from './CredentialList'
 import { plural } from '@/lib/plural'
+import { listedCheckFailure } from './check-failure'
 import { NOT_CHECKED, providerCheckStep, verifiedCloudOf, verifiedKeyOf } from './provider-check-state'
 import { providerSaveMachine, SAVE_IDLE, savePhase, type ProviderSaveEvent } from './provider-save-state'
+import { BaseUrlField, SaveFailure } from './ProviderFormParts'
 
-/** Kind as a person reads it in the row's subline. */
-function kindSubline(kind: ProviderInfo['kind']): string {
-  if (kind === 'oauth') return 'Sign-in'
-  if (kind === 'local') return 'Self-hosted server'
-  return providerKindLabel(kind)
-}
-
-/** What a check of the credentials found; Test and the form's one button both ask for one. */
-type CheckResult = { ok: true; count: number } | { ok: false; title: string; message: string }
-
-/** A failed check, inline under the form: why, with Retry and Save anyway. */
-function SaveFailure({ message, onRetry, onSaveAnyway, busy }: { message: string; onRetry: () => void; onSaveAnyway: () => void; busy: boolean }) {
-  return (
-    <div role="alert" className="flex flex-wrap items-center gap-x-3 gap-y-1.5 rounded-control bg-(--color-error-subtle) px-3 py-2">
-      <p className="min-w-0 flex-1 basis-48 text-xs text-(--color-error)">{message}</p>
-      <div className="flex shrink-0 items-center gap-1">
-        <Button type="button" size="sm" variant="secondary" onClick={onRetry} disabled={busy}>Retry</Button>
-        <Button type="button" size="sm" variant="quiet" onClick={onSaveAnyway} disabled={busy}>Save anyway</Button>
-      </div>
-    </div>
-  )
-}
-
-/** A local or self-hosted server's address: one field wherever a provider takes one. */
-function BaseUrlField({ id, value, onChange, placeholder, required = false, invalid = false }: {
-  id: string
-  value: string
-  onChange: (value: string) => void
-  placeholder?: string
-  required?: boolean
-  invalid?: boolean
-}) {
-  return (
-    <Field label="Base URL" htmlFor={id}>
-      <Input
-        id={id}
-        type="url"
-        value={value}
-        onChange={(e) => onChange(e.target.value)}
-        placeholder={placeholder}
-        autoComplete="off"
-        className="h-9 font-mono text-xs"
-        spellCheck={false}
-        required={required}
-        aria-invalid={invalid || undefined}
-      />
-    </Field>
-  )
-}
+/** The header of a phone's link row or page heading; ROW_PRESS is ``ui/link-row``'s wash. */
+const HEADER = 'flex w-full min-w-0 min-h-14 items-center gap-2 px-3 py-2.5 text-left md:px-4'
+const ROW_PRESS = 'transition-colors duration-(--motion-instant) pointer-fine:hover:bg-(--color-fill-hover) active:bg-(--bg-key)'
 
 /**
  * One provider as a row in the Providers list: name, what it is, and its
- * state; opening it shows keys, usage and models. `defaultExpanded` is for a
- * standalone render; the list opens rows on demand.
+ * state; opening it shows keys, usage and models. The list owns which rows
+ * are open (`expanded`, `onExpandedChange`); `defaultExpanded` is for a
+ * standalone render. `modelMatches` is the page filter when it finds models
+ * here: the subline counts them and opening the row filters its models.
+ * A phone: `onOpen` makes the row a link to the provider's page, and `page`
+ * is that page, its name pinned while the form scrolls under it.
  */
-export function ProviderCard({ provider, defaultExpanded = true }: { provider: ProviderInfo; defaultExpanded?: boolean }) {
-  const [expanded, setExpanded] = useState(defaultExpanded)
+export function ProviderCard({ provider, defaultExpanded = true, expanded: expandedProp, onExpandedChange, modelMatches, onOpen, page = false }: {
+  provider: ProviderInfo
+  defaultExpanded?: boolean
+  expanded?: boolean
+  onExpandedChange?: (open: boolean) => void
+  modelMatches?: { query: string; count: number }
+  onOpen?: () => void
+  page?: boolean
+}) {
+  const [expandedState, setExpandedState] = useState(defaultExpanded)
+  const expanded = page || (!onOpen && (expandedProp ?? expandedState))
   const [apiKey, setApiKey] = useState('')
   const [keyLabel, setKeyLabel] = useState('')
   const daemonVar = DAEMON_BASE_URL[provider.id]?.var
@@ -112,6 +84,16 @@ export function ProviderCard({ provider, defaultExpanded = true }: { provider: P
   const [oauthTarget, setOauthTarget] = useState<{ credentialId?: string; label?: string } | null>(null)
   const [modelsExpanded, setModelsExpanded] = useState(false)
   const [modelSearch, setModelSearch] = useState('')
+  const toggleExpanded = () => {
+    const open = !expanded
+    // Found by a model: open on those models.
+    if (open && modelMatches && modelMatches.count > 0) {
+      setModelSearch(modelMatches.query)
+      setModelsExpanded(true)
+    }
+    setExpandedState(open)
+    onExpandedChange?.(open)
+  }
   const modelsMutation = useProviderModelsMutation()
   const saveMutation = useSaveProviderMutation()
   const addCredentialMutation = useAddProviderCredentialMutation()
@@ -181,10 +163,12 @@ export function ProviderCard({ provider, defaultExpanded = true }: { provider: P
     return { [daemon.var]: trimmedBaseUrl }
   }, [daemon, trimmedBaseUrl])
 
-  // Reads what an explicit check put in the cache (here and in eagerModels);
-  // it never fetches on its own.
+  // Reads what an explicit check put in the cache (here and in eagerModels), never
+  // fetching; the hosted model's are the signed-in account's, under its scope.
+  const hostedScope = hostedScopeOf(provider)
+  const justListed = hostedScope === null ? modelsMutation.data : undefined
   const autoModelsQ = useQuery({
-    queryKey: queryKeys.settings.providerModels(provider.id),
+    queryKey: modelsKeyOf(provider, hostedScope),
     queryFn: async () => ({
       provider: provider.id,
       models: provider.cached_models,
@@ -196,21 +180,20 @@ export function ProviderCard({ provider, defaultExpanded = true }: { provider: P
   })
   const models = useMemo<string[]>(() => {
     // Models listed by an explicit refresh in this session are known-good.
-    const justListed = modelsMutation.data?.models
-    if (justListed) return justListed
+    if (justListed?.models) return justListed.models
     // Without a live connection there is nothing to show: a cached list from a
     // provider whose credentials stopped working would offer unusable models.
     if (!provider.is_configured) return []
     return autoModelsQ.data?.models ?? provider.cached_models ?? []
-  }, [autoModelsQ.data?.models, modelsMutation.data?.models, provider.cached_models, provider.is_configured])
+  }, [autoModelsQ.data?.models, justListed?.models, provider.cached_models, provider.is_configured])
 
   const modelCosts = useMemo(() => {
     return {
       ...(provider.model_costs ?? {}),
       ...(autoModelsQ.data?.model_costs ?? {}),
-      ...(modelsMutation.data?.model_costs ?? {}),
+      ...(justListed?.model_costs ?? {}),
     }
-  }, [autoModelsQ.data?.model_costs, modelsMutation.data?.model_costs, provider.model_costs])
+  }, [autoModelsQ.data?.model_costs, justListed?.model_costs, provider.model_costs])
 
   /** Asks the provider for its models with the typed (or stored) credentials. */
   const runCheck = async (extraOverride?: Record<string, string>): Promise<CheckResult> => {
@@ -220,8 +203,10 @@ export function ProviderCard({ provider, defaultExpanded = true }: { provider: P
         providerId: provider.id,
         apiKey: trimmedKey,
         extra,
+        credentialId: hostedScope || undefined,
       })
-      queryClient.setQueryData(queryKeys.settings.providerModels(provider.id), listed)
+      if (hostedScope !== null) return recordHostedCheck(queryClient, provider, hostedScope, listed)
+      queryClient.setQueryData(modelsKeyOf(provider, hostedScope), listed)
       // Mirror the daemon's own cache write, which only happens when the
       // request carried no candidate credentials (see `list_provider_models`).
       // Without this the card keeps rendering `cached_models` from the last
@@ -250,14 +235,7 @@ export function ProviderCard({ provider, defaultExpanded = true }: { provider: P
         return { ok: true, count: listed.models.length }
       }
       sendCheck({ type: 'unreachable' })
-      // The provider's own reason when it could be asked and refused (a bad
-      // key, a wrong address); the generic message only when it never answered.
-      const reason = listed.reason?.trim()
-      return {
-        ok: false,
-        title: 'Unreachable',
-        message: reason ? `${provider.label}: ${reason}` : `${provider.label} did not answer. Check the key or the address.`,
-      }
+      return listedCheckFailure(listed, provider.label)
     } catch (err) {
       sendCheck({ type: 'unreachable' })
       return { ok: false, title: "Couldn't test", message: err instanceof Error ? err.message : String(err) }
@@ -379,7 +357,7 @@ export function ProviderCard({ provider, defaultExpanded = true }: { provider: P
   }
 
   const listing = modelsMutation.isPending || autoModelsQ.isFetching
-  const isConnected = provider.is_configured || (provider.kind === 'oauth' && provider.is_saved)
+  const isConnected = provider.kind === 'account' ? isConnectedProvider(provider) : provider.is_configured || (provider.kind === 'oauth' && provider.is_saved)
   const isConfiguredButUnreachable =
     hasReachabilityFailure || (provider.kind !== 'oauth' && (provider.is_reachable === false || (provider.is_saved && !provider.is_configured)))
 
@@ -395,52 +373,76 @@ export function ProviderCard({ provider, defaultExpanded = true }: { provider: P
     kindSubline(provider.kind),
     credentialCount > 0 ? plural(credentialCount, provider.kind === 'oauth' ? 'account' : 'key') : null,
     provider.env_pinned ? 'from environment' : null,
-    modelCount > 0 ? plural(modelCount, 'model') : null,
+    modelMatches && modelMatches.count > 0
+      ? `${plural(modelMatches.count, 'model')} ${modelMatches.count === 1 ? 'matches' : 'match'}`
+      : modelCount > 0 ? plural(modelCount, 'model') : null,
   ].filter(Boolean).join(' · ')
   // One not set up says what to do (Connect), not what it is not; the
   // whole row is the button, so "Connect" is its label's last word, drawn
-  // as a button, not a control inside one.
+  // as a button, not a control inside one. A hidden one has no chip: its
+  // group ("Hidden from pickers") says so.
+  const yours = provider.is_configured || provider.is_saved
   const status: { label: string; tone: ChipTone; dot: boolean } | null = isConfiguredButUnreachable
     ? { label: 'Unreachable', tone: 'warning', dot: true }
-    : provider.is_disconnected
-      ? { label: 'Hidden from pickers', tone: 'neutral', dot: false }
-      : isConnected
-        ? { label: 'Connected', tone: 'success', dot: true }
-        : null
+    : isConnected && !provider.is_disconnected
+      ? { label: 'Connected', tone: 'success', dot: true }
+      : null
   const bodyId = `provider-${provider.id}-details`
+  // A grid: the chip sits under the subline on phones, beside the text from md.
+  const heading = (
+    <span className="grid min-w-0 flex-1 grid-cols-1 items-center gap-x-3 gap-y-1 md:grid-cols-[minmax(0,1fr)_auto]">
+      <span className="min-w-0">
+        {/* One row-title size across Settings: the label and hint steps a link row uses. */}
+        <span className={cn('block truncate', TEXT.label)}>{provider.label}</span>
+        <span data-provider-subline="" className="block text-meta text-(--color-text-muted) md:truncate">{subline}</span>
+      </span>
+      <span className="justify-self-start">
+        {status ? (
+          <Chip tone={status.tone} dot={status.dot}>{status.label}</Chip>
+        ) : expanded || yours ? null : (
+          // Open, the form below has the real Connect; one is enough.
+          <span data-provider-connect="" className={buttonVariants({ variant: 'secondary', size: 'xs', className: 'pointer-events-none' })}>Connect</span>
+        )}
+      </span>
+    </span>
+  )
 
   return (
     <div className="group" data-provider={provider.id}>
-      <DisclosureButton
-        open={expanded}
-        controls={bodyId}
-        onClick={() => setExpanded((v) => !v)}
-        // A grid inside, so the chip can sit under the subline on phones (giving
-        // the subline the full width) and beside the text from md.
-        className="min-h-14 items-center px-3 py-2.5 md:px-4"
-      >
-        <span className="grid min-w-0 flex-1 grid-cols-1 items-center gap-x-3 gap-y-1 md:grid-cols-[minmax(0,1fr)_auto]">
-          <span className="min-w-0">
-            {/* One row-title size across Settings: the label and hint steps a link row uses. */}
-            <span className={cn('block truncate', TEXT.label)}>{provider.label}</span>
-            <span data-provider-subline="" className="block text-meta text-(--color-text-muted) md:truncate">{subline}</span>
-          </span>
-          <span className="justify-self-start">
-            {status ? (
-              <Chip tone={status.tone} dot={status.dot}>{status.label}</Chip>
-            ) : expanded ? null : (
-              // Open, the form below has the real Connect; one is enough.
-              <span data-provider-connect="" className={buttonVariants({ variant: 'secondary', size: 'xs', className: 'pointer-events-none' })}>Connect</span>
-            )}
-          </span>
-        </span>
-      </DisclosureButton>
+      {onOpen ? (
+        <button type="button" data-focus-ring="inset" onClick={onOpen} className={cn(HEADER, ROW_PRESS)}>
+          {heading}
+          <ChevronRight size={14} aria-hidden="true" className="shrink-0 text-(--color-text-muted)" />
+        </button>
+      ) : page ? (
+        <div data-provider-heading="" className={cn(HEADER, 'sticky top-0 z-10 rounded-t-surface border-b border-(--color-border-subtle) bg-(--bg-card)')}>
+          {heading}
+        </div>
+      ) : (
+        <DisclosureButton open={expanded} controls={bodyId} onClick={toggleExpanded} className="min-h-14 items-center px-3 py-2.5 md:px-4">
+          {heading}
+        </DisclosureButton>
+      )}
 
       <Collapsible open={expanded} id={bodyId}>
-      <div className="space-y-4 border-t border-(--color-border-subtle) px-3 py-4 md:px-4">
+      <div className={cn('space-y-4 px-3 py-4 md:px-4', !page && 'border-t border-(--color-border-subtle)')}>
 
       <div className="flex flex-wrap items-start gap-x-3 gap-y-2">
-        <p className="min-w-0 flex-1 basis-60 text-xs text-(--color-text-muted) leading-relaxed">{provider.description}</p>
+        <p className="min-w-0 flex-1 basis-60 text-xs text-(--color-text-muted) leading-relaxed">
+          {provider.description}
+          {provider.docs_url && (
+            <>
+              {' '}
+              <button
+                type="button"
+                className="inline text-(--color-text) underline underline-offset-2 hover:text-(--color-accent)"
+                onClick={() => void openExternalUrl(provider.docs_url)}
+              >
+                Docs<span aria-hidden="true"> ↗</span><span className="sr-only"> for {provider.label}</span>
+              </button>
+            </>
+          )}
+        </p>
         <div className="flex shrink-0 items-center gap-1">
           {canTestStored && (
             <Button type="button" size="sm" variant="quiet" onClick={handleListModels} pending={listing}>
@@ -456,16 +458,6 @@ export function ProviderCard({ provider, defaultExpanded = true }: { provider: P
               pending={disconnectMutation.isPending}
             >
               {provider.is_disconnected ? 'Show in pickers' : 'Hide from pickers'}
-            </Button>
-          )}
-          {provider.docs_url && (
-            <Button
-              type="button"
-              size="sm"
-              variant="quiet"
-              onClick={() => void openExternalUrl(provider.docs_url)}
-            >
-              Docs
             </Button>
           )}
         </div>
@@ -622,7 +614,7 @@ export function ProviderCard({ provider, defaultExpanded = true }: { provider: P
       {/* API-key, local and cloud providers keep one provider-wide usage block; it mounts only while the details are open. */}
       {provider.kind !== 'oauth' && usageAvailable && (
         <div className="space-y-2 pt-1">
-          <ProviderUsageBlock providerId={provider.id} label={provider.label} />
+          <ProviderUsageBlock providerId={provider.id} label={provider.label} credentialId={hostedScope ?? undefined} onRefresh={hostedScope === null ? undefined : () => recheckHostedAccess(queryClient, provider)} />
         </div>
       )}
 
@@ -752,8 +744,11 @@ export function ProviderCard({ provider, defaultExpanded = true }: { provider: P
         </div>
       )}
 
+      {/* ── The hosted model: the OpenAgentd account's, no key ───────── */}
+      {provider.kind === 'account' && <HostedAccountPanel provider={provider} />}
+
       {/* ── Detected providers (local without base URL) ─────────────── */}
-      {provider.kind !== 'api_key' && provider.kind !== 'oauth' && provider.kind !== 'cloud_creds' && !daemon && (
+      {provider.kind !== 'api_key' && provider.kind !== 'oauth' && provider.kind !== 'cloud_creds' && provider.kind !== 'account' && !daemon && (
         <p className="text-meta leading-relaxed text-(--color-text-muted)">
           Detected from local environment or system credentials.
         </p>

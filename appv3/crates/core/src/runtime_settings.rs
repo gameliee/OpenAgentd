@@ -165,6 +165,10 @@ pub struct ProviderUiSettings {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub last_listed_at: Option<i64>,
     pub is_disconnected: bool,
+    /// Written by 4.4.0, when the hosted model asked before it was used; it
+    /// no longer asks. Kept so those settings files load and save unchanged.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub hosted_notice_accepted: bool,
     /// The user's choices for one model of this provider, by model id.
     /// Kept when the model list is forgotten: they outlive a lost login.
     #[serde(skip_serializing_if = "IndexMap::is_empty")]
@@ -189,7 +193,12 @@ impl ModelUiSettings {
 
 impl ProviderUiSettings {
     fn worth_keeping(&self) -> bool {
-        self.is_disconnected || !self.visible_models.is_empty() || !self.cached_models.is_empty() || self.last_listed_at.is_some() || !self.model_settings.is_empty()
+        self.is_disconnected
+            || self.hosted_notice_accepted
+            || !self.visible_models.is_empty()
+            || !self.cached_models.is_empty()
+            || self.last_listed_at.is_some()
+            || !self.model_settings.is_empty()
     }
     /// `effective_visible_models`.
     pub fn effective_visible_models(&self) -> Vec<String> {
@@ -260,9 +269,8 @@ pub struct RuntimeSettings {
     /// `appv3_api::plugin_updates`). Written only when off.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub plugin_auto_update: Option<bool>,
-    /// `false` leaves the OpenAgentd co-author line out of the commits the
-    /// agent writes (`appv3_agent::hooks::basic::SystemPromptHook`). Written
-    /// only when off.
+    /// `false` disables commit trailers and their reminder in new sessions.
+    /// Existing sessions keep their setting. The PR footer is independent.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub commit_co_author: Option<bool>,
     /// What this computer is called in the apps' lists; its host name when
@@ -283,7 +291,7 @@ pub struct RuntimeSettings {
 /// `web_search` in `settings.yaml` (Settings → Web search): the sources the
 /// `web` tool's search tries, top to bottom, moving on when one fails.
 ///
-/// Source ids are `free`, `exa`, `firecrawl`, or a model provider id
+/// Source ids are `free`, `exa`, `firecrawl`, `treg`, or a model provider id
 /// (`codex`, `anthropic`, a plugin's id, …) whose built-in search runs on
 /// the model in `models`. Ids stay strings so a hand-edited or newer value
 /// never fails the whole file; the tool skips ids it does not know.
@@ -506,7 +514,7 @@ pub fn clear_provider_cached_models(provider_id: &str) -> Result<()> {
         ui.cached_models.clear();
         ui.last_listed_at = None;
         if ui.visible_models.is_empty() {
-            *ui = ProviderUiSettings { model_settings: std::mem::take(&mut ui.model_settings), ..Default::default() };
+            *ui = ProviderUiSettings { model_settings: std::mem::take(&mut ui.model_settings), hosted_notice_accepted: ui.hosted_notice_accepted, ..Default::default() };
         }
     })
 }
@@ -520,7 +528,7 @@ pub fn forget_provider_models(provider_id: &str) -> Result<()> {
         ui.visible_models.clear();
         ui.last_listed_at = None;
         if !ui.is_disconnected {
-            *ui = ProviderUiSettings { model_settings: std::mem::take(&mut ui.model_settings), ..Default::default() };
+            *ui = ProviderUiSettings { model_settings: std::mem::take(&mut ui.model_settings), hosted_notice_accepted: ui.hosted_notice_accepted, ..Default::default() };
         }
     })
 }
@@ -632,6 +640,19 @@ mod tests {
             text,
             "schema_version: 1\ntitle_generation:\n  enabled: true\nsummarization: {}\nproviders:\n  openai:\n    visible_models:\n    - gpt-6-luna\n    cached_models: []\n    is_disconnected: false\nlsp: {}\n"
         );
+    }
+
+    #[test]
+    fn the_hosted_notice_is_kept_only_when_accepted_and_is_read_back() {
+        let mut cfg = RuntimeSettings::default();
+        cfg.providers.insert("agentd".into(), ProviderUiSettings { hosted_notice_accepted: true, ..Default::default() });
+        let text = to_pyyaml(&cfg).unwrap();
+        assert!(text.contains("hosted_notice_accepted: true"), "{text}");
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("settings.yaml");
+        std::fs::write(&p, text).unwrap();
+        assert!(load_runtime_settings_from(&p).unwrap().providers["agentd"].hosted_notice_accepted);
+        assert!(!to_pyyaml(&RuntimeSettings::default()).unwrap().contains("hosted_notice_accepted"));
     }
 
     #[test]

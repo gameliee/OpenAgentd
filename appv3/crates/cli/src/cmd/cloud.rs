@@ -153,7 +153,7 @@ fn join(roles: CloudRoles) -> Result<ExitCode> {
     }
     println!();
     println!("  Join your account to reach this computer from your devices. {}", dim("(optional; local use needs no account)"));
-    println!("  On another computer in your account: OpenAgentd → Settings → Remote control → Add a device → Can't scan? Use a link.");
+    println!("  On another computer in your account: OpenAgentd → Settings → Account devices → Add a device → Can't scan? Use a link.");
     println!();
     let link = zeroize::Zeroizing::new(crate::ui::read_secret("  Invitation link (hidden): ")?);
     if openagentd_cloud::invite::parse_link(&link).is_err() {
@@ -242,8 +242,8 @@ fn login_with(roles: CloudRoles) -> Result<ExitCode> {
     let mut pick = Some(pick);
     let outcome = until_ctrl_c(
         &rt,
-        engine::sign_in(Endpoints::current(), http(), roles, person.then_some(number), |event| match event {
-            engine::Event::Code { code: c, add_link } => {
+        engine::sign_in(Endpoints::current(), http(), roles, person.then_some(number), false, |event| match event {
+            engine::Event::Code { code: c, add_link, .. } => {
                 if let Some(link) = add_link {
                     match crate::qr::render(link, crate::ui::color()) {
                         Ok(qr) => {
@@ -379,7 +379,7 @@ fn recover(roles: CloudRoles) -> Result<ExitCode> {
     let rt = runtime()?;
     let outcome = until_ctrl_c(
         &rt,
-        engine::recover(Endpoints::current(), http(), roles, &code, |event| {
+        engine::recover(Endpoints::current(), http(), roles, &code, false, |event| {
             if let engine::Event::Code { code: c, .. } = event {
                 println!();
                 show_code(c);

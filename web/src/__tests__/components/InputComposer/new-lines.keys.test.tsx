@@ -12,7 +12,7 @@ afterEach(cleanup)
 
 function setup(value: string) {
   const sent: string[] = []
-  render(<InputComposer onSubmit={(content) => sent.push(content)} />)
+  render(<InputComposer onSubmit={(content) => { sent.push(content) }} />)
   const box = screen.getByLabelText('Message input') as HTMLTextAreaElement
   fireEvent.change(box, { target: { value } })
   box.setSelectionRange(value.length, value.length)
@@ -25,6 +25,14 @@ describe('Enter beside lists and code blocks', () => {
     fireEvent.keyDown(box, { key: 'Enter', shiftKey: true })
     expect(box.value).toBe('Steps:\n1. bump\n2. verify\n3. ')
     expect(sent).toEqual([])
+  })
+
+  it('⇧↵ in the middle of a list leaves the caret in the new item for the very next key', () => {
+    const { box } = setup('- one\n- two')
+    box.setSelectionRange(5, 5)
+    fireEvent.keyDown(box, { key: 'Enter', shiftKey: true })
+    expect(box.value).toBe('- one\n- \n- two')
+    expect([box.selectionStart, box.selectionEnd]).toEqual([8, 8])
   })
 
   it('Enter inside an open code block sends, like anywhere else', () => {

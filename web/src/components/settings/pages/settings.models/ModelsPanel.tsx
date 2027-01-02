@@ -1,6 +1,6 @@
 import { useMemo, useRef, useState } from 'react'
 import fuzzysort from 'fuzzysort'
-import { ChevronDown, Copy, Loader2 } from 'lucide-react'
+import { ChevronDown, Loader2 } from 'lucide-react'
 import { SegmentedControl } from '@/components/ui/segmented-control'
 import { Collapsible } from '@/components/ui/collapsible'
 import type { ModelCostInfo, ProviderModelSettings } from '@/api/client'
@@ -21,8 +21,7 @@ import {
   MODEL_LONG_PRESS_MS,
   formatModelPriceBadge,
   formatModelPriceTooltip,
-  formatTokenPrice,
-} from './providerUtils'
+  formatTokenPrice } from './providerUtils'
 
 export { formatModelPriceBadge, formatModelPriceTooltip, formatTokenPrice }
 
@@ -38,6 +37,9 @@ type IndexedModel = {
  * ~95 ms to expand); the scroller shows about ten at a time.
  */
 const MODEL_ROWS_SHOWN = 50
+
+/** A short list is read at a glance; a filter shows from this many models up. */
+const MODEL_FILTER_FROM = 11
 
 export function ModelsPanel({
   providerId,
@@ -152,12 +154,10 @@ export function ModelsPanel({
           'focus-visible:-outline-offset-2',
         )}
       >
-        <span className="min-w-0 flex-1 space-y-0.5">
-          <span className="block truncate text-xs text-(--color-text)">
-            Models <span className="font-normal text-(--color-text-muted) tabular-nums">· {indexed.length} available</span>
-          </span>
-          <span className="block truncate text-xs md:text-meta text-(--color-text-muted) tabular-nums">
-            {allVisible ? 'All shown in pickers' : `${visibleCount} shown in pickers`}
+        <span className="min-w-0 flex-1 truncate text-xs text-(--color-text)">
+          Models{' '}
+          <span className="font-normal text-(--color-text-muted) tabular-nums">
+            · {indexed.length} available · {allVisible ? 'all shown in pickers' : `${visibleCount} shown in pickers`}
             {search ? ` · ${visible.length} match` : ''}
           </span>
         </span>
@@ -171,11 +171,13 @@ export function ModelsPanel({
       {/* Expanded body */}
       <Collapsible open={expanded}>
         <div className="space-y-2 px-3 pt-1.5 pb-3 md:px-4">
-          <SearchBar
-            value={search}
-            onChange={(e) => onSearchChange(e.target.value)}
-            placeholder="Filter models…"
-          />
+          {(indexed.length >= MODEL_FILTER_FROM || search !== '') && (
+            <SearchBar
+              value={search}
+              onChange={(e) => onSearchChange(e.target.value)}
+              placeholder="Filter models…"
+            />
+          )}
 
           {/* Phones stack the help text under the control, so it reads as a
               sentence rather than a narrow column beside it. */}
@@ -323,7 +325,7 @@ function ModelRow({
         <Tooltip className="min-w-0 max-w-full md:flex-1">
           <TooltipTrigger
             className="min-w-0 max-w-full md:flex-1"
-            render={<span className="block min-w-0 break-all font-mono text-xs md:flex-1 md:truncate md:text-meta text-(--color-text)">{qualifiedId}</span>}
+            render={<span className="block min-w-0 break-all text-xs md:flex-1 md:truncate md:text-meta text-(--color-text)">{qualifiedId}</span>}
           />
           <TooltipContent>{qualifiedId}</TooltipContent>
         </Tooltip>
@@ -337,7 +339,7 @@ function ModelRow({
               render={
                 <span
                   className={cn(
-                    'inline-flex items-center rounded-xs px-1.5 py-0.5 font-mono text-meta tabular-nums select-none',
+                    'inline-flex items-center rounded-xs px-1.5 py-0.5 text-meta tabular-nums select-none',
                     priceBadge.isFree
                       ? 'bg-(--color-success-subtle) text-(--accent-green-text)'
                       : 'bg-(--bg-key) text-(--color-text-muted)',
@@ -397,7 +399,7 @@ function ModelRow({
           open={actionsPoint !== null}
           onClose={() => setActionsPoint(null)}
           title={qualifiedId}
-          items={[{ id: 'copy', label: 'Copy model ID', icon: Copy, run: () => void onCopy(qualifiedId) }]}
+          items={[{ id: 'copy', label: 'Copy model ID', run: () => void onCopy(qualifiedId) }]}
         />
       ) : actionsPoint && (
         <ContextMenu at={actionsPoint} label={`Actions for ${qualifiedId}`} onDismiss={() => setActionsPoint(null)}>

@@ -20,6 +20,9 @@ What a newcomer sees after connecting a model, and how to see it again.
   session: the question, now with the preset in force marked and a change
   saved, then the tips.
 - On a touch screen the tips name no keys and point at the + menu.
+- With no model connected a new session's Send is blocked with the reason
+  "Connect a model above to send this." and the text stays; connecting the
+  detected model unblocks it and the same text sends, no reload.
 
 ## How to get to it (user POV)
 
@@ -27,6 +30,7 @@ What a newcomer sees after connecting a model, and how to see it again.
 - **Any width:** Settings → About → Getting started → Show again.
 - **Desktop:** ⌘K, "Getting started"; in the desktop app, Help → Getting
   Started.
+- **Blocked Send:** new session with no default model (`ctx.setDefaultModel(null)`), type, press Send.
 
 ## Driving it with Playwright
 
@@ -37,4 +41,6 @@ What a newcomer sees after connecting a model, and how to see it again.
 
 ## Gotchas
 
-- None yet.
+- A new session keeps the model of the chat it was started from, so it can
+  have one with no default model set. A desktop `/` can restore the last chat,
+  so the journey first seeds one that ran on the default and has none.

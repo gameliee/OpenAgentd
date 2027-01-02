@@ -12,11 +12,13 @@ import type { UserKeybinding } from '@/api/client'
 import { getPlatform } from '@/hooks/use-platform'
 import { isPrimaryModifierOS } from '@/lib/keyboard-shortcut'
 import { queryKeys } from '@/queries/keys'
+import { useDisplayPrefsStore } from '@/stores/useDisplayPrefsStore'
 import { renderWithQuery, testQueryClient } from '../../../helpers/settings/query'
 
 const { KeyboardSettingsPage } = await import('@/components/settings/pages/settings.keyboard')
 
 const REAL_FETCH = globalThis.fetch
+const REAL_MATCH_MEDIA = window.matchMedia
 let held: UserKeybinding[] = []
 let puts: UserKeybinding[][] = []
 let failGet = false
@@ -44,6 +46,8 @@ beforeEach(() => {
 afterEach(() => {
   cleanup()
   globalThis.fetch = REAL_FETCH
+  window.matchMedia = REAL_MATCH_MEDIA
+  useDisplayPrefsStore.setState({ vimMode: false, vimLeader: ' ' })
 })
 
 function renderPage() {
@@ -94,5 +98,78 @@ describe('KeyboardSettingsPage', () => {
     renderPage()
     expect(await screen.findByText("Couldn't load these settings.")).toBeInTheDocument()
     expect(screen.queryByRole('button', { name: /^Change the shortcut for / })).toBeNull()
+  })
+
+  it('offers the Vim mode switch on this device, only with a fine pointer', async () => {
+    window.matchMedia = ((query: string) => ({ matches: query === '(pointer: fine)', media: query, addEventListener() {}, removeEventListener() {} })) as unknown as typeof window.matchMedia
+    renderPage()
+    const toggle = await screen.findByRole('switch', { name: 'Vim keybindings' })
+    expect(screen.getByText('Use Vim keybindings')).toBeInTheDocument()
+    // The label says what the switch does, so only the per-device scope gets a line.
+    expect(screen.getByText('Use Vim keybindings').nextElementSibling?.textContent).toBe('Stored on this device.')
+    expect(toggle).toHaveAttribute('aria-checked', 'false')
+    fireEvent.click(toggle)
+    expect(useDisplayPrefsStore.getState().vimMode).toBe(true)
+    expect(JSON.parse(localStorage.getItem('oa.display.v1') ?? '{}').state.vimMode).toBe(true)
+  })
+
+  it('offers the leader key beside the Vim switch and records one key with the recorder', async () => {
+    window.matchMedia = ((query: string) => ({ matches: query === '(pointer: fine)', media: query, addEventListener() {}, removeEventListener() {} })) as unknown as typeof window.matchMedia
+    renderPage()
+    const leader = () => screen.queryByRole('button', { name: /leader key/i })
+    expect(leader()).toBeNull()
+    const toggle = await screen.findByRole('switch', { name: 'Vim keybindings' })
+    fireEvent.click(toggle)
+    expect(screen.getByText('Leader key')).toBeInTheDocument()
+    expect(screen.getByText('Space')).toBeInTheDocument()
+    const button = screen.getByRole('button', { name: 'Change the leader key' })
+    fireEvent.click(button)
+    expect(document.activeElement).toBe(button)
+    expect(screen.getByRole('status')).toHaveTextContent('Press the new key for the leader, or Escape to cancel.')
+    // A key the mode already uses is refused and the recorder keeps listening.
+    fireEvent.keyDown(button, { key: 'j', code: 'KeyJ' })
+    expect(useDisplayPrefsStore.getState().vimLeader).toBe(' ')
+    expect(screen.getByRole('status')).toHaveTextContent('already used')
+    fireEvent.keyDown(button, { key: ',', code: 'Comma' })
+    expect(useDisplayPrefsStore.getState().vimLeader).toBe(',')
+    expect(JSON.parse(localStorage.getItem('oa.display.v1') ?? '{}').state.vimLeader).toBe(',')
+    expect(screen.getByRole('status')).toHaveTextContent('Leader key: ,')
+    expect(button).toHaveTextContent('Change')
+    // Escape cancels a recording without changing the leader.
+    fireEvent.click(button)
+    fireEvent.keyDown(button, { key: 'Escape', code: 'Escape' })
+    expect(useDisplayPrefsStore.getState().vimLeader).toBe(',')
+    expect(button).toHaveTextContent('Change')
+  })
+
+  it('shows no Vim mode switch on a touch screen', async () => {
+    window.matchMedia = ((query: string) => ({ matches: false, media: query, addEventListener() {}, removeEventListener() {} })) as unknown as typeof window.matchMedia
+    renderPage()
+    await screen.findAllByRole('button', { name: /^Change the shortcut for / })
+    expect(screen.queryByRole('switch', { name: 'Vim keybindings' })).toBeNull()
+    expect(screen.queryByRole('button', { name: /leader key/i })).toBeNull()
+  })
+
+  it('shows no Vim mode switch in a phone layout even with a fine pointer', async () => {
+    window.matchMedia = ((query: string) => ({ matches: query === '(pointer: fine)' || query.includes('max-width'), media: query, addEventListener() {}, removeEventListener() {} })) as unknown as typeof window.matchMedia
+    renderPage()
+    await screen.findAllByRole('button', { name: /^Change the shortcut for / })
+    expect(screen.queryByRole('switch', { name: 'Vim keybindings' })).toBeNull()
+  })
+
+  it('shows no Vim mode switch in the mobile app even with a fine pointer', async () => {
+    window.matchMedia = ((query: string) => ({ matches: query === '(pointer: fine)', media: query, addEventListener() {}, removeEventListener() {} })) as unknown as typeof window.matchMedia
+    const win = window as unknown as { __TAURI_INTERNALS__?: unknown }
+    const platform = Object.getOwnPropertyDescriptor(window.navigator, 'platform')
+    win.__TAURI_INTERNALS__ = {}
+    Object.defineProperty(window.navigator, 'platform', { configurable: true, value: 'iPhone' })
+    try {
+      renderPage()
+      await screen.findAllByRole('button', { name: /^Change the shortcut for / })
+      expect(screen.queryByRole('switch', { name: 'Vim keybindings' })).toBeNull()
+    } finally {
+      if (platform) Object.defineProperty(window.navigator, 'platform', platform)
+      delete win.__TAURI_INTERNALS__
+    }
   })
 })

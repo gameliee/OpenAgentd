@@ -15,8 +15,11 @@
  *
  * On every OS, Ctrl+Tab and Ctrl+Shift+Tab step through the dock tabs, as
  * in editors: a shell has no use for them. So does Control+Alt with an
- * arrow, which sends the tab to a side. Control with the backquote key
- * stays with the shell: the app has no terminal key.
+ * arrow, which sends the tab to a side. Control with the backquote key stays
+ * with the shell: the app has no terminal key. While Vim mode is on, Ctrl+H,
+ * J, K and L (as in LazyVim) and F6 / Shift+F6 also skip the shell and move
+ * focus between the window's areas; otherwise terminal programs keep them.
+ * With text selected, ⌘L on macOS and Ctrl+L elsewhere add it to the chat.
  *
  * The terminal also owns a few chords of its own (``terminalShortcut``): find
  * (⌘F, or Ctrl+Shift+F elsewhere, so plain Ctrl+F still reaches the shell),
@@ -26,11 +29,15 @@
  * ⌘C / ⌘V are the browser's copy and paste events, which xterm handles.
  */
 import type { OS } from '@/hooks/use-platform'
-import { formatChord } from '@/lib/keyboard/chord'
+import { formatChord, letterOf } from '@/lib/keyboard/chord'
+import { bareKeyGate } from '@/lib/keyboard/dispatcher'
 import { isPrimaryModifierOS } from '@/lib/keyboard-shortcut'
 
 /** Ctrl chords that skip the shell on Windows/Linux. */
 const APP_KEYS_OVER_SHELL = new Set(['k', 'p', '1', '2', '3', '4', '5', '6', '7', '8', '9'])
+
+/** Vim mode's window moves, with Control (``VIM_WINDOW_KEYS``). */
+const WINDOW_KEYS = new Set(['h', 'j', 'k', 'l'])
 
 const ARROWS = new Set(['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown'])
 
@@ -74,6 +81,8 @@ export function routeTerminalKey(event: KeyboardEvent, os: OS, hasSelection = fa
   if (event.type !== 'keydown') return true
   if (terminalShortcut(event, os, hasSelection)) return false
   if (event.key === 'Tab' && event.ctrlKey && !event.metaKey && !event.altKey) return false
+  if (bareKeyGate && WINDOW_KEYS.has(letterOf(event) ?? '') && event.ctrlKey && !event.metaKey && !event.altKey && !event.shiftKey) return false
+  if (event.key === 'F6' && bareKeyGate && !event.ctrlKey && !event.metaKey && !event.altKey) return false
   if (ARROWS.has(event.key) && event.ctrlKey && event.altKey && !event.metaKey && !event.shiftKey) return false
   if (isPrimaryModifierOS(os)) return true
   if (!event.ctrlKey || event.metaKey || event.altKey || event.shiftKey) return true

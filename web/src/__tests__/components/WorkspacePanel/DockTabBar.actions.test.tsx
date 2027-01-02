@@ -91,6 +91,15 @@ describe('tab strip actions', () => {
     expect(onToggleMaximized).toHaveBeenCalledTimes(1)
   })
 
+  it('marks a tab step by Left or Right as a strip key, while a click is not', () => {
+    const onActivate = mock(() => {})
+    renderStrip({ onActivate })
+    fireEvent.keyDown(screen.getByRole('button', { name: 'a' }), { key: 'ArrowRight' })
+    expect(onActivate.mock.calls).toEqual([['b', { fromStripKey: true }]])
+    fireEvent.click(screen.getByRole('button', { name: 'b' }))
+    expect(onActivate.mock.calls).toEqual([['b', { fromStripKey: true }], ['b']])
+  })
+
   it('puts a Restore label on Maximize once maximized, its key named for assistive tech', () => {
     renderStrip({ maximized: true })
     const restore = screen.getByRole('button', { name: 'Restore canvas' })
@@ -287,6 +296,24 @@ describe('the "All tabs" list', () => {
       expect(list.textContent).toBe('+9')
       expect(list.getAttribute('aria-description')).toBe('9 out of sight')
       expect(list.getAttribute('data-slot')).toBe('button')
+    } finally {
+      HTMLElement.prototype.getBoundingClientRect = rect
+    }
+  })
+
+  it('scrolls the active tab, its × included, fully into view', () => {
+    // Tabs 100px wide in a 100px strip; t3 is active, from x=200 to 300.
+    const rect = HTMLElement.prototype.getBoundingClientRect
+    HTMLElement.prototype.getBoundingClientRect = function (this: HTMLElement) {
+      const id = this.getAttribute('data-dock-tab')
+      const index = id ? Number(id.slice(1)) - 1 : 0
+      const left = id ? index * 100 - (this.closest('[data-dock-tab-scroller]') as HTMLElement).scrollLeft : 0
+      return { left, right: left + 100, top: 0, bottom: 28, width: 100, height: 28, x: left, y: 0, toJSON: () => ({}) } as DOMRect
+    }
+    try {
+      const { container } = renderStrip({ tabs: ten, activeTabId: 't3' })
+      const scroller = container.querySelector<HTMLElement>('[data-dock-tab-scroller]')!
+      expect(scroller.scrollLeft).toBe(200)
     } finally {
       HTMLElement.prototype.getBoundingClientRect = rect
     }

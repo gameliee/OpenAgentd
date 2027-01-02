@@ -10,7 +10,7 @@ import { useLayoutEffect, useMemo, useRef } from 'react'
 
 import { FileRefContext, type FileRefOpener } from '@/components/FileRefLink'
 import { CommandOutput } from '@/components/ToolCall/CommandOutput'
-import { ShellCommand } from '@/components/ToolCall/ShellCommand'
+import { HighlightedCode } from '@/components/ToolCall/HighlightedCode'
 import { useElapsedClock } from '@/components/ToolCall/useElapsedClock'
 import { Button } from '@/components/ui/button'
 import { Chip, type ChipTone } from '@/components/ui/chip'
@@ -24,6 +24,7 @@ import { collapseCarriageReturns } from '@/utils/command-output-text'
 import { workspaceRelativePath } from '@/utils/file-refs'
 import { LoadError } from '@/components/ui/load-error'
 import { DockLinesSkeleton } from './DockSkeleton'
+import { handleViewerScrollKey } from '../viewers/viewerScrollKeys'
 import { useCommandOutput, type CommandInfo } from './useCommandOutput'
 
 /** Within this many pixels of the end, the view keeps following new output. */
@@ -112,11 +113,14 @@ export function CommandTabView({ sessionId, number, title, workspace, active }: 
           const el = e.currentTarget
           followRef.current = el.scrollHeight - el.scrollTop - el.clientHeight <= FOLLOW_SLACK
         }}
+        tabIndex={-1}
+        data-scroll-view=""
+        onKeyDown={handleViewerScrollKey}
         className="h-full scroll-y px-3 py-2.5 font-mono text-xs leading-relaxed whitespace-pre-wrap break-words text-(--color-text-2) selectable-text"
       >
         <span data-command-line="" className="block text-(--color-text)">
           <span className="select-none text-(--color-text-muted)">$ </span>
-          <ShellCommand command={info.command} />
+          <HighlightedCode code={info.command} language="shell" />
         </span>
         {out.earlierHidden && <span className="block pb-1 font-sans text-(--color-text-muted)">Earlier output not shown.</span>}
         {out.logGone ? (

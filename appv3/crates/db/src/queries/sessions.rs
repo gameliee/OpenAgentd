@@ -1,3 +1,4 @@
+use super::messages::PROMPT;
 use crate::codec::{api_dt_from, db_id, dt_db, new_id, now_db, parse_dt, parse_uuid, uuid_db};
 use crate::models::ChatSession;
 use crate::pool::DbPool;
@@ -88,6 +89,43 @@ pub struct SessionListFilter<'a> {
     /// Leave out the sessions an agent started with `team`, as the agents' own
     /// session lists do; the sidebar lists them like any other.
     pub top_level_only: bool,
+    /// An automation's runs (sessions with `scheduled_task_name`) show as
+    /// their newest run alone, per workspace and task: the sidebar folds the
+    /// rest under it.
+    pub fold_runs: bool,
+    /// Only the runs of the automation of this name (with `workspaces`).
+    pub scheduled_task: Option<&'a str>,
+}
+
+/// The clauses of `filter` past [`push_session_filters`], for a list in
+/// `col` order: agents left out, runs folded or one task's runs.
+fn push_list_filters(sql: &mut String, binds: &mut Vec<String>, filter: &SessionListFilter<'_>) {
+    if filter.top_level_only {
+        sql.push_str(" AND parent_session_id IS NULL");
+    }
+    if let Some(name) = filter.scheduled_task {
+        sql.push_str(" AND scheduled_task_name = ?");
+        binds.push(name.to_string());
+    }
+    if filter.fold_runs {
+        let col = filter.sort.column();
+        // The newest run among those the list keeps: a pinned run leaves the
+        // unpinned list, so it must not hide the runs that stay in it.
+        let pinned = match filter.pinned {
+            Some(true) => " AND n.pinned_at IS NOT NULL",
+            Some(false) => " AND n.pinned_at IS NULL",
+            None => "",
+        };
+        sql.push_str(&format!(
+            " AND (scheduled_task_name IS NULL OR NOT EXISTS (SELECT 1 FROM chat_sessions n WHERE n.scheduled_task_name = chat_sessions.scheduled_task_name \
+             AND n.workspace = chat_sessions.workspace{pinned} AND (n.{col}, n.id) > (chat_sessions.{col}, chat_sessions.id)))"
+        ));
+    }
+}
+
+/// The LIKE pattern (`ESCAPE '\'`) of text that contains `q` literally.
+fn contains_pattern(q: &str) -> String {
+    format!("%{}%", q.replace('\\', "\\\\").replace('%', "\\%").replace('_', "\\_"))
 }
 
 fn push_session_filters(sql: &mut String, binds: &mut Vec<String>, workspaces: &[String], title_query: Option<&str>, pinned: Option<bool>) {
@@ -97,7 +135,7 @@ fn push_session_filters(sql: &mut String, binds: &mut Vec<String>, workspaces: &
     }
     if let Some(q) = title_query.filter(|q| !q.is_empty()) {
         sql.push_str(" AND title LIKE ? ESCAPE '\\'");
-        binds.push(format!("%{}%", q.replace('\\', "\\\\").replace('%', "\\%").replace('_', "\\_")));
+        binds.push(contains_pattern(q));
     }
     match pinned {
         Some(true) => sql.push_str(" AND pinned_at IS NOT NULL"),
@@ -124,9 +162,7 @@ fn page_sql(before: Option<&str>, filter: &SessionListFilter<'_>) -> Result<(Str
     let mut sql = String::from("SELECT * FROM chat_sessions WHERE 1 = 1");
     let mut binds: Vec<String> = Vec::new();
     push_session_filters(&mut sql, &mut binds, filter.workspaces, filter.title_query, filter.pinned);
-    if filter.top_level_only {
-        sql.push_str(" AND parent_session_id IS NULL");
-    }
+    push_list_filters(&mut sql, &mut binds, filter);
     if let Some(cursor) = before.filter(|c| !c.is_empty()) {
         push_before_cursor(&mut sql, &mut binds, col, cursor)?;
     }
@@ -162,15 +198,41 @@ pub async fn list_sessions_page(pool: &DbPool, before: Option<&str>, limit: i64,
     Ok((rows, next_cursor, has_more))
 }
 
+/// A session [`search_sessions`] found.
+#[derive(Debug, sqlx::FromRow)]
+pub struct SessionMatch {
+    #[sqlx(flatten)]
+    pub session: ChatSession,
+    /// The newest message with the text; `None` when only the title has it.
+    pub message: Option<String>,
+}
+
+/// Sessions whose title or conversation (what the user and the agent wrote)
+/// contains `text`, ignoring ASCII case, most recently active first.
+/// `workspace` keeps one folder's; `except` leaves one session out. Reads
+/// messages without an index, so it is for a command, not for each keystroke.
+pub async fn search_sessions(pool: &DbPool, text: &str, workspace: Option<&str>, except: Option<&str>, limit: i64) -> Result<Vec<SessionMatch>> {
+    Ok(sqlx::query_as(
+        "SELECT * FROM (SELECT s.*, (SELECT m.content FROM session_messages m WHERE m.session_id = s.id AND m.kind = 'chat' \
+         AND m.role IN ('user', 'assistant') AND m.content LIKE ?1 ESCAPE '\\' ORDER BY m.seq DESC, m.id DESC LIMIT 1) AS message \
+         FROM chat_sessions s WHERE (?2 IS NULL OR s.workspace = ?2) AND (?3 IS NULL OR s.id <> ?3)) \
+         WHERE message IS NOT NULL OR title LIKE ?1 ESCAPE '\\' ORDER BY last_message_at DESC, id DESC LIMIT ?4",
+    )
+    .bind(contains_pattern(text))
+    .bind(workspace)
+    .bind(except.and_then(parse_uuid).map(|id| uuid_db(&id)))
+    .bind(limit)
+    .fetch_all(pool)
+    .await?)
+}
+
 /// How many sessions [`list_sessions_page`] would still return past
 /// `cursor` (a `next_cursor` it handed out) under the same `filter`.
 pub async fn count_sessions_before(pool: &DbPool, cursor: &str, filter: &SessionListFilter<'_>) -> Result<i64> {
     let mut sql = String::from("SELECT COUNT(*) FROM chat_sessions WHERE 1 = 1");
     let mut binds: Vec<String> = Vec::new();
     push_session_filters(&mut sql, &mut binds, filter.workspaces, filter.title_query, filter.pinned);
-    if filter.top_level_only {
-        sql.push_str(" AND parent_session_id IS NULL");
-    }
+    push_list_filters(&mut sql, &mut binds, filter);
     push_before_cursor(&mut sql, &mut binds, filter.sort.column(), cursor)?;
     let mut q = sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(&*sql));
     for b in &binds {
@@ -204,6 +266,23 @@ pub async fn set_session_pinned(pool: &DbPool, id: &str, pinned: bool) -> Result
         sqlx::query("UPDATE chat_sessions SET pinned_at = NULL WHERE id = ?").bind(&sid).execute(pool).await?;
     }
     get_session(pool, &sid).await
+}
+
+/// Ids of the runs of automation `name` in `workspace`: what its folded row
+/// counts, and whose states it shows.
+pub async fn task_run_ids(pool: &DbPool, workspace: &str, name: &str) -> Result<Vec<String>> {
+    Ok(sqlx::query_scalar("SELECT id FROM chat_sessions WHERE workspace = ? AND scheduled_task_name = ?").bind(workspace).bind(name).fetch_all(pool).await?)
+}
+
+/// Each folder's last session activity (its newest message, or its newest
+/// session's creation), in the stored form, which sorts as time: the sidebar folds workspaces idle
+/// for a while.
+pub async fn last_activity_by_workspace(pool: &DbPool) -> Result<std::collections::HashMap<String, String>> {
+    let rows: Vec<(String, String)> =
+        sqlx::query_as("SELECT workspace, MAX(COALESCE(last_message_at, created_at)) FROM chat_sessions WHERE workspace IS NOT NULL AND workspace != '' GROUP BY workspace")
+            .fetch_all(pool)
+            .await?;
+    Ok(rows.into_iter().collect())
 }
 
 /// Direct children of the given sessions, oldest first.
@@ -459,9 +538,61 @@ pub async fn delete_session_rows(pool: &DbPool, id: &str) -> Result<Vec<(String,
     Ok(tree)
 }
 
+/// When the person wrote what `session_id` works on: its newest prompt, or,
+/// where another agent sent that one (`extra.sent_from`), the person's
+/// prompt the sender held when it sent it (`sent_at`; a row from before that
+/// was recorded has only `created_at`). The Dashboard's clock counts from
+/// it: `last_message_at` moves with every step.
+pub async fn prompted_at(pool: &DbPool, session_id: &str) -> Result<Option<String>> {
+    let sql = format!(
+        "SELECT COALESCE(json_extract(extra, '$.sent_from.sent_at'), created_at), json_extract(extra, '$.sent_from.session_id') FROM session_messages \
+         WHERE session_id = ? AND (?2 IS NULL OR created_at <= ?2) AND {PROMPT} ORDER BY seq DESC, id DESC LIMIT 1"
+    );
+    let mut sid = db_id(session_id);
+    let mut sent_at: Option<String> = None;
+    // Bounded: two agents can write to each other.
+    for _ in 0..16 {
+        let row: Option<(String, Option<String>)> = sqlx::query_as(sqlx::AssertSqlSafe(&*sql)).bind(&sid).bind(&sent_at).fetch_optional(pool).await?;
+        match row {
+            Some((at, None)) => return Ok(Some(at)),
+            Some((at, Some(sender))) => {
+                sid = db_id(&sender);
+                sent_at = Some(at);
+            }
+            // Nothing but runtime rows: look at the session that started it.
+            None => {
+                let parent: Option<Option<String>> = sqlx::query_scalar("SELECT parent_session_id FROM chat_sessions WHERE id = ?").bind(&sid).fetch_optional(pool).await?;
+                match parent.flatten() {
+                    Some(parent) => sid = parent,
+                    None => break,
+                }
+            }
+        }
+    }
+    Ok(sent_at)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A request sent to a busy agent is queued, and gets a new `created_at`
+    /// when the agent takes it up: the person's later message to the sender
+    /// is still not what the agent works on.
+    #[tokio::test]
+    async fn a_queued_request_counts_from_the_prompt_behind_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let pool = crate::create_pool(dir.path().join("t.db")).await.unwrap();
+        let lead = create_session(&pool, NewSession::default()).await.unwrap().id;
+        let agent = create_session(&pool, NewSession { parent_session_id: Some(lead.clone()), ..Default::default() }).await.unwrap().id;
+        let first = crate::save_message(&pool, &lead, crate::NewMessage::user("Fix the bug")).await.unwrap();
+        let from = serde_json::json!({"session_id": crate::codec::api_uuid(&lead), "sent_at": crate::codec::now_db()});
+        crate::save_queued_user_message(&pool, &agent, "Map the flow", Some(serde_json::Map::from_iter([("sent_from".into(), from)]))).await.unwrap();
+        let later = crate::save_message(&pool, &lead, crate::NewMessage::user("Also the docs")).await.unwrap();
+        crate::release_queued_user_messages(&pool, &agent, None).await.unwrap();
+        assert_eq!(prompted_at(&pool, &agent).await.unwrap(), Some(first.created_at));
+        assert_eq!(prompted_at(&pool, &lead).await.unwrap(), Some(later.created_at));
+    }
 
     /// The list holds every session, so no `parent_session_id` index serves
     /// it: each order, alone and under a workspace, reads its own index in

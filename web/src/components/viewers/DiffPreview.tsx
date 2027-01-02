@@ -20,6 +20,7 @@ import type { DiffRow } from './diff-rows'
 import { LineWindow, scrollParent } from './LineWindow'
 import type { LineWindowHandle } from './LineWindow'
 import { findShortcut, ViewerFind } from './ViewerFind'
+import { useVimFindTarget } from '@/lib/keyboard/vim-find-target'
 
 /** 11px text at leading-relaxed plus the row's 4px padding. */
 const ROW_HEIGHT_PX = 22
@@ -47,6 +48,7 @@ export function DiffPreview({ diff, autoScroll = true, wrap = true, layout = 'un
   const windowRef = useRef<LineWindowHandle>(null)
   const rootRef = useRef<HTMLDivElement>(null)
   const [findOpen, setFindOpen] = useState(false)
+  useVimFindTarget('diff', 'dock', () => setFindOpen(true), findable)
   useEffect(() => {
     if (findRequest > 0) setFindOpen(true)
   }, [findRequest])
@@ -82,10 +84,8 @@ export function DiffPreview({ diff, autoScroll = true, wrap = true, layout = 'un
             texts={findTexts}
             root={findRoot}
             onReveal={(row) => windowRef.current?.reveal(row)}
-            onClose={() => {
-              setFindOpen(false)
-              scrollParent(rootRef.current)?.focus()
-            }}
+            onClose={() => setFindOpen(false)}
+            returnFocus={() => scrollParent(rootRef.current)?.focus()}
             className="absolute right-3 top-2"
           />
         </div>

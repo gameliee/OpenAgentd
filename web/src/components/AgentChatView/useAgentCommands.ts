@@ -29,6 +29,18 @@ import { useShortcutLabel } from '@/lib/keyboard/hooks'
 import { APP_EVENTS, dispatchAppEvent } from '@/lib/app-events'
 import { openNextNeedsYou } from '@/lib/desktop-commands'
 import { THEME_OPTIONS } from '@/components/theme-options'
+import { reloadWindow } from '@/lib/page/reload'
+
+/** The palette's Reload window command: desktop only, since browsers keep their own reload. */
+export function reloadWindowCommand(): Command {
+  return {
+    id: 'reload-window',
+    group: 'View',
+    label: 'Reload window',
+    description: 'Reload the app UI (the server and running turns are unaffected)',
+    action: reloadWindow,
+  }
+}
 
 /** The session's Goal tab as the palette needs it: given whenever it can open. */
 export interface UseAgentCommandsGoal {
@@ -114,6 +126,8 @@ export function useAgentCommands({
   const toggleReaderMode = useDisplayPrefsStore((s) => s.toggleTranscriptStyle)
   const textSize = useDisplayPrefsStore((s) => s.textSize)
   const setTextSize = useDisplayPrefsStore((s) => s.setTextSize)
+  const fullWidth = useDisplayPrefsStore((s) => s.chatWidth === 'full')
+  const setChatWidth = useDisplayPrefsStore((s) => s.setChatWidth)
   const { isTauri } = usePlatform()
   const shortcut = useShortcutLabel()
   const router = useRouter()
@@ -213,6 +227,17 @@ export function useAgentCommands({
       action: () => {},
     },
     { id: 'reset-layout', group: 'View', label: 'Reset layout', description: 'Sidebar and canvas sizes back to their defaults', keywords: 'restore default width panels', action: () => useLayoutStore.getState().resetLayout() },
+    // A phone's chat already fills its screen.
+    ...(isPhone
+      ? []
+      : [{
+          id: 'chat-width',
+          group: 'View' as const,
+          label: fullWidth ? 'Standard-width chat' : 'Full-width chat',
+          description: fullWidth ? 'Back to the reading width' : 'Let the chat fill its panel',
+          keywords: 'chat width full wide standard narrow column table',
+          action: () => setChatWidth(fullWidth ? 'standard' : 'full'),
+        }]),
     {
       id: 'toggle-reader-mode',
       group: 'View',
@@ -226,8 +251,7 @@ export function useAgentCommands({
     },
     // Desktop only: the native ⌘R accelerator was dropped so a stray key
     // press cannot wipe a live turn's UI state; browsers keep their own reload.
-    ...(isTauri
-      ? [{ id: 'reload-window', group: 'View', label: 'Reload window', description: 'Reload the app UI (the server and running turns are unaffected)', action: () => window.location.reload() }]
-      : []),
-  ], [shortcut, isTauri, isPhone, router, toggleRunPicker, toggleScheduler, handleWorkspaceFiles, handleOpenGit, handleOpenHistory, handleToggleDockMaximized, handleFindInSession, handleOpenPlan, hasPlan, planAwaitingReview, handleOpenPreview, handleOpenSideQuestions, goal, handleSidebarToggle, handleNewSession, handleOpenTerminal, openSettings, theme, setTheme, readerMode, toggleReaderMode, textSize, setTextSize])
+    // Vim mode's R calls the same reload behind its switch.
+    ...(isTauri ? [reloadWindowCommand()] : []),
+  ], [shortcut, isTauri, isPhone, router, toggleRunPicker, toggleScheduler, handleWorkspaceFiles, handleOpenGit, handleOpenHistory, handleToggleDockMaximized, handleFindInSession, handleOpenPlan, hasPlan, planAwaitingReview, handleOpenPreview, handleOpenSideQuestions, goal, handleSidebarToggle, handleNewSession, handleOpenTerminal, openSettings, theme, setTheme, readerMode, toggleReaderMode, textSize, setTextSize, fullWidth, setChatWidth])
 }

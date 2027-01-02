@@ -4,7 +4,9 @@
  * account hits a limit. The check is the session's choice (its lock, or the
  * account in use without one); "in use" marks the account it moved to when
  * that differs. A signed-out account offers Reconnect (Settings → Model
- * providers).
+ * providers). With one account there is nowhere to move on to, so the note
+ * spells out its limits and reset times instead: the way to read them on a
+ * phone, which has no tooltip.
  *
  * ↑/↓ move, Enter or a click picks and closes; ←/→ and Tab move to the
  * neighbouring run menu (``onStep``). In the phone sheet (``touch``) it is a
@@ -36,13 +38,24 @@ export function RunAccountMenu({ settings, onDone, onStep, touch = false }: RunM
   const checked = locked?.id ?? inUse?.id ?? null
   const movedTo = inUse && inUse.id !== checked ? inUse : null
   const signedOut = accounts.filter((account) => account.status === 'needs_reconnect')
-  const usage = provider?.supports_credential_usage === true
+  // The hosted model's one account is the signed-in OpenAgentd account: its
+  // allowance is read per account, and there is nothing to lock a session to.
+  const hosted = provider?.kind === 'account'
+  const usage = provider?.supports_credential_usage === true || hosted
   const providerId = provider?.id ?? settings.provider
   const providerLabel = provider?.label ?? settings.provider
+  const only = accounts.length === 1 ? accounts[0] : null
+  // The same query as the row's, so no second request goes out.
+  const onlyUsage = useProviderUsageQuery(providerId, usage && only !== null && (only.status === 'ready' || only.status === 'cooling_down'), only?.id)
+  const note = movedTo && locked
+    ? `Back on ${locked.label} when its limit resets.`
+    : only
+      ? (usage ? quotaSegments(onlyUsage.data)?.detail ?? null : null)
+      : touch ? null : 'Starts on the checked account and moves to the next one when it hits a limit.'
 
   const pick = (id: string) => {
     selectionHapticFeedback()
-    if (id !== locked?.id) void setRun({ credentialId: id })
+    if (!hosted && id !== locked?.id) void setRun({ credentialId: id })
     if (!touch) onDone()
   }
   const reconnect = () => {
@@ -92,7 +105,7 @@ export function RunAccountMenu({ settings, onDone, onStep, touch = false }: RunM
   return (
     <div data-run-picker="" data-run-menu="account" data-account-list="" className="flex min-w-0 flex-col" onKeyDown={onKeyDown}>
       <div aria-hidden="true" className={cn(MENU_GROUP_HEADING_CLASS, 'flex gap-2')}>
-        {touch ? <><span>Account</span><span className="ml-auto">moves on at a limit</span></> : <span>{providerLabel} accounts</span>}
+        {touch ? <><span>Account</span>{!only && <span className="ml-auto">moves on at a limit</span>}</> : <span>{providerLabel} accounts</span>}
       </div>
       <div ref={listRef} id="run-picker-accounts" role="radiogroup" aria-label={`${providerLabel} account`} className="flex flex-col">
         {accounts.map((account) => (
@@ -105,22 +118,17 @@ export function RunAccountMenu({ settings, onDone, onStep, touch = false }: RunM
             onClick={() => pick(account.id)}
             className={rowClass}
           >
-            <span className="min-w-0 flex-1 truncate text-(--color-text)">{account.label}</span>
+            {/* The name keeps at least 6 characters; the usage beside it is what gets cut. */}
+            <span className="min-w-[6ch] flex-1 truncate text-(--color-text)">{account.label}</span>
             {movedTo?.id === account.id && (
               <StatusChip status={STATUS.inUse} data-in-use="" />
             )}
-            <AccountState account={account} providerId={providerId} usage={usage} />
+            <AccountState account={account} providerId={providerId} usage={usage} keyed={!hosted && account.kind === 'api_key'} />
             <Check size={13} aria-hidden="true" className={checked === account.id ? 'opacity-100' : 'opacity-0'} />
           </button>
         ))}
       </div>
-      {(movedTo && locked) || !touch ? (
-        <p className="px-2 pt-0.5 pb-1 text-meta text-(--color-text-muted)">
-          {movedTo && locked
-            ? `Back on ${locked.label} when its limit resets.`
-            : 'Starts on the checked account and moves to the next one when it hits a limit.'}
-        </p>
-      ) : null}
+      {note ? <p className="px-2 pt-0.5 pb-1 text-meta text-(--color-text-muted)">{note}</p> : null}
       {/* Beside the radios, not inside one: a radio holds no second control. */}
       {signedOut.map((account) => (
         <Button key={account.id} type="button" size="xs" variant="quiet" className="mt-0.5 ml-1 self-start" onClick={reconnect}>
@@ -143,12 +151,16 @@ const QUOTA_TONE_CLASS = {
  * models' limits are in the tooltip. A signed-out account says Reconnect; a
  * cooling account says so until its numbers are known.
  */
-function AccountState({ account, providerId, usage }: { account: StoredCredential; providerId: string; usage: boolean }) {
+function AccountState({ account, providerId, usage, keyed }: { account: StoredCredential; providerId: string; usage: boolean; keyed: boolean }) {
   const query = useProviderUsageQuery(providerId, usage && (account.status === 'ready' || account.status === 'cooling_down'), account.id)
   if (account.status === 'needs_reconnect') return <Chip tone="error">Reconnect</Chip>
   const quota = usage ? quotaSegments(query.data) : null
   const cooling = account.status === 'cooling_down'
-  if (quota === null) return cooling ? <Chip tone="warning">Cooling down</Chip> : null
+  if (quota === null) {
+    if (cooling) return <Chip tone="warning">Cooling down</Chip>
+    // A key whose provider reports no balance: say so, rather than leave a gap.
+    return keyed ? <span data-account-usage="" title="This provider doesn't report a balance for its keys" className="font-mono text-meta text-(--color-text-muted)">No balance</span> : null
+  }
   // A cooling account whose numbers show no limit hit (a short rate limit) still says it is cooling.
   const coolingNote = cooling && !quota.segments.some((s) => s.tone === 'error')
   return (

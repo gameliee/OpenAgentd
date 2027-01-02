@@ -11,6 +11,7 @@ import { getPlatform } from '@/hooks/use-platform'
 import { chordOf, APP_SHORTCUTS } from '@/lib/app-shortcuts'
 import { _resetKeyboardForTests, registerShortcut } from '@/lib/keyboard/dispatcher'
 import { FRAME_KEYS_NS, frameKeyForwarderScript, frameKeymap, useFrameKeys } from '@/lib/keyboard/frames'
+import { vimForwardedChords } from '@/lib/keyboard/vim-key-table'
 
 afterEach(() => {
   cleanup()
@@ -40,6 +41,8 @@ function loadForwarder(escape = true, keymap = frameKeymap('linux')) {
   const settle = () => new Promise((resolve) => setTimeout(resolve, 10))
   return { press, received, settle, dispose: () => window.removeEventListener('message', onMessage) }
 }
+
+const vimForwardedKeys = vimForwardedChords()
 
 describe('frameKeymap', () => {
   it('lists the app chords with the platform modifier, plus extras', () => {
@@ -106,6 +109,22 @@ describe('frame key forwarder', () => {
     frame.document.body.dispatchEvent(onPage)
     expect(inField.defaultPrevented).toBe(false)
     expect(onPage.defaultPrevented).toBe(true)
+  })
+
+  // LazyVim maps Ctrl+h in normal mode only: a field being typed in keeps it.
+  it('leaves a window move to text fields in the page', () => {
+    const iframe = document.body.appendChild(document.createElement('iframe'))
+    const frame = iframe.contentWindow as FrameWindow
+    frame.eval(frameKeyForwarderScript(frameKeymap('linux', vimForwardedKeys)))
+    const field = frame.document.body.appendChild(frame.document.createElement('input'))
+    const ctrlH = () => new frame.KeyboardEvent('keydown', { key: 'h', ctrlKey: true, bubbles: true, cancelable: true })
+    const inField = ctrlH()
+    field.dispatchEvent(inField)
+    const onPage = ctrlH()
+    frame.document.body.dispatchEvent(onPage)
+    const cyrillic = new frame.KeyboardEvent('keydown', { key: 'р', code: 'KeyH', ctrlKey: true, bubbles: true, cancelable: true })
+    frame.document.body.dispatchEvent(cyrillic)
+    expect([inField.defaultPrevented, onPage.defaultPrevented, cyrillic.defaultPrevented]).toEqual([false, true, true])
   })
 })
 

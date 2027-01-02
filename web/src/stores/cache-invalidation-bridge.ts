@@ -96,7 +96,7 @@ export function applyCacheInvalidations(
       case 'session_running':
         // Patch in place; only fall back to a refetch when the session is not
         // in any cached page yet (nothing to patch).
-        if (!patchSessionRunning(queryClient, event.sessionId, event.running)) {
+        if (!patchSessionRunning(queryClient, event.sessionId, event.running, event.needsInput ?? false)) {
           invalidate(queryKeys.session.sessions.all())
         }
         break
@@ -131,9 +131,10 @@ function isInfiniteSessionData(value: unknown): value is InfiniteData<SessionPag
  * and TanStack refetches every loaded page **sequentially**, so flipping one
  * boolean cost N serial round trips per turn.
  *
- * ``needsInput`` defaults to ``false``: every caller other than the
- * question-asked path is reporting a turn that is running or finished, and in
- * both cases nothing is waiting on the user.
+ * ``needsInput`` defaults to ``false``: a turn that runs or finished has
+ * nothing waiting on the user, and a caller reporting one leaves it off. The
+ * two callers that report a waiting user — a question and an open tool
+ * approval — set it.
  *
  * Returns ``true`` when the session was found in a cached page, so callers can
  * fall back to invalidation for a session that is not in the list yet (e.g. one
@@ -233,15 +234,19 @@ const ALL_WORKSPACES = '__all_coding__'
 /**
  * Whether the activity-sorted list at ``queryKey`` would hold ``session`` if it
  * were refetched: its workspace's list, a checkouts list spanning it, or an
- * app-wide one. Unpinned-only lists (all but the app-wide one) skip pins.
+ * app-wide one. Unpinned-only lists (all but that and the recent chats) skip pins.
  */
 function listShouldHold(queryKey: readonly unknown[], session: SessionResponse): boolean {
   const kind = queryKey[2]
   const scope = queryKey[3]
   if (kind === 'workspace' && scope === ALL_WORKSPACES) return true
+  if (kind === 'chats') return !session.parent_session_id
   if (session.pinned_at) return false
   // Agent sessions fold under their lead's row (`top_level` lists).
   if (session.parent_session_id) return false
+  // An automation's runs fold under one row (`fold_runs` lists): a run is
+  // never lifted in beside it; the caller reads the list again instead.
+  if (session.scheduled_task_name) return false
   if (kind === 'everywhere') return true
   if (!session.workspace) return false
   if (kind === 'workspace') return scope === session.workspace

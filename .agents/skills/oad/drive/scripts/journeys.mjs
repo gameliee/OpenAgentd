@@ -22,7 +22,7 @@ const OUT_DIR = process.env.OUT_DIR
 const HERE = new URL(".", import.meta.url).pathname
 
 // Playwright is installed once, for the README screenshots.
-const { chromium, expect } = createRequire(`${ROOT}/scripts/readme-shots/`)("playwright/test")
+const { chromium, webkit, expect } = createRequire(`${ROOT}/scripts/readme-shots/`)("playwright/test")
 
 const WIDTHS = {
   phone: { viewport: { width: 402, height: 874 }, hasTouch: true, isMobile: true },
@@ -202,6 +202,19 @@ async function runJourney(browser, name, run, width, report) {
       await cdp.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] })
       await cdp.detach()
     },
+    /** Drag a finger (phone only) from one point to another, in screen px, over ``ms``. */
+    swipe: async (from, to, ms = 240) => {
+      const cdp = await page.context().newCDPSession(page)
+      const steps = 8
+      await cdp.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [from] })
+      for (let i = 1; i <= steps; i++) {
+        const point = { x: Math.round(from.x + ((to.x - from.x) * i) / steps), y: Math.round(from.y + ((to.y - from.y) * i) / steps) }
+        await cdp.send("Input.dispatchTouchEvent", { type: "touchMove", touchPoints: [point] })
+        await page.waitForTimeout(ms / steps)
+      }
+      await cdp.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] })
+      await cdp.detach()
+    },
     async step(stepName, fn) {
       n += 1
       const base = `${name}-${width}-${n}-${stepName.replace(/[^a-z0-9]+/gi, "-").toLowerCase()}`
@@ -243,7 +256,9 @@ const widths = (process.env.WIDTHS ?? "phone,desktop").split(",")
 
 mkdirSync(OUT_DIR, { recursive: true })
 // The bundled Chromium when it is installed, else the system Chrome.
-const browser = await chromium.launch().catch(() => chromium.launch({ channel: "chrome" }))
+const browser = process.env.DRIVE_BROWSER === "webkit"
+  ? await webkit.launch()
+  : await chromium.launch().catch(() => chromium.launch({ channel: "chrome" }))
 const report = []
 try {
   for (const name of names) {

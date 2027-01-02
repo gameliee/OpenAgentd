@@ -2,6 +2,7 @@ import { useRef } from 'react'
 import { Loader2, MoreHorizontal } from 'lucide-react'
 import { ActionSheet } from '@/components/ui/action-sheet'
 import { useTouchFirst } from '@/hooks/use-touch-first'
+import { useLongPress } from '@/hooks/use-long-press'
 import type { ScheduledTaskResponse } from '@/api/types'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
 import { usePauseScheduledTaskMutation, useResumeScheduledTaskMutation, useTriggerScheduledTaskMutation } from '@/queries'
@@ -12,8 +13,9 @@ import { mediumHapticFeedback } from '@/lib/haptics'
 import { cn } from '@/lib/utils'
 import { ROW_ACTION, listRowSurface } from '@/components/ui/list-row'
 import { TEXT } from '@/components/ui/panel-tokens'
-import { automationSummary, TASK_LONG_PRESS_MOVE_TOLERANCE, TASK_LONG_PRESS_MS } from './utils'
+import { automationSummary } from './utils'
 import { Switch } from '@/components/ui/switch'
+import { Chip } from '@/components/ui/chip'
 import { DeleteTaskDialog } from './DeleteTaskDialog'
 import { useTaskActions } from './useTaskActions'
 import { TaskActionsMenu, taskActionsMenuPoint } from './TaskActionsMenu'
@@ -23,11 +25,14 @@ export function TaskListItem({
   isSelected,
   onSelect,
   onDeleted,
+  showWorkspace = true,
 }: {
   task: ScheduledTaskResponse
   isSelected: boolean
   onSelect: () => void
   onDeleted: () => void
+  /** Name the workspace in the row's line; off under a heading that names it. */
+  showWorkspace?: boolean
 }) {
   const pauseMutation = usePauseScheduledTaskMutation()
   const resumeMutation = useResumeScheduledTaskMutation()
@@ -39,14 +44,12 @@ export function TaskListItem({
   const actionsPoint = actions.menuAt
   // A phone's menu is an action sheet, from ⋯ or a long press alike.
   const phoneSheet = useTouchFirst() && isMobile
-  // A finger held on the row: where it went down and the timer that opens
-  // the menu; ``null`` when no press is held.
-  const pressRef = useRef<{ start: { x: number; y: number }; timer: number } | null>(null)
-
-  const clearLongPress = () => {
-    if (pressRef.current) window.clearTimeout(pressRef.current.timer)
-    pressRef.current = null
-  }
+  // A finger held on the row opens the menu where it went down.
+  const pressPoint = useRef({ x: 0, y: 0 })
+  const longPress = useLongPress(isMobile && isTauriMobile, () => {
+    mediumHapticFeedback()
+    actions.openMenu(pressPoint.current)
+  })
 
   const triggerTask = () => triggerMutation.mutate(task.slug)
   const togglePaused = () => {
@@ -72,29 +75,15 @@ export function TaskListItem({
         event.preventDefault()
         actions.openMenu({ x: event.clientX, y: event.clientY })
       }}
+      // A hold opens the menu, and its release's click opens nothing (use-long-press.ts).
       onPointerDown={(event) => {
-        if (!isMobile || !isTauriMobile || event.pointerType === 'mouse') return
-        clearLongPress()
-        const start = { x: event.clientX, y: event.clientY }
-        pressRef.current = { start, timer: window.setTimeout(() => {
-          pressRef.current = null
-          mediumHapticFeedback()
-          actions.openMenu({ x: event.clientX, y: event.clientY })
-        }, TASK_LONG_PRESS_MS) }
+        pressPoint.current = { x: event.clientX, y: event.clientY }
+        longPress.onPointerDown(event)
       }}
-      onPointerMove={(event) => {
-        const start = pressRef.current?.start
-        if (!start) return
-        if (
-          Math.abs(event.clientX - start.x) > TASK_LONG_PRESS_MOVE_TOLERANCE ||
-          Math.abs(event.clientY - start.y) > TASK_LONG_PRESS_MOVE_TOLERANCE
-        ) {
-          clearLongPress()
-        }
-      }}
-      onPointerUp={clearLongPress}
-      onPointerCancel={clearLongPress}
-      onPointerLeave={clearLongPress}
+      onPointerMove={longPress.onPointerMove}
+      onPointerUp={longPress.onPointerUp}
+      onPointerCancel={longPress.onPointerCancel}
+      onPointerLeave={longPress.onPointerLeave}
       aria-current={isSelected || undefined}
       className={cn(
         'group relative min-h-16 w-full px-4 py-3 text-left transition-colors focus-visible:ring-inset',
@@ -103,11 +92,20 @@ export function TaskListItem({
     >
       <div className="flex items-start justify-between gap-3">
         <div className="min-w-0 flex-1">
-          {/* The name alone: the slug is the detail's (Full detail), never the row's. */}
-          <p className={cn('truncate', TEXT.label)}>{task.name}</p>
+          {/* The name, then what needs the user or is happening now: a run
+              waiting on them, or one at work. The slug is the detail's
+              (Full detail), never the row's. */}
+          <p className="flex min-w-0 items-center gap-1.5">
+            <span className={cn('truncate', TEXT.label)}>{task.name}</span>
+            {task.runs?.needs_you
+              ? <Chip tone="warning" dot className="shrink-0">Needs you</Chip>
+              : task.runs?.running || task.status === 'running'
+                ? <Chip spinner className="shrink-0">Running</Chip>
+                : null}
+          </p>
 
           {/* One line, in words (gallery page 8): when, where, how the last run went. */}
-          <p data-schedule-label="" className={cn('mt-1 truncate', TEXT.hint)}>{automationSummary(task)}</p>
+          <p data-schedule-label="" className={cn('mt-1 truncate', TEXT.hint)}>{automationSummary(task, Date.now(), { workspace: showWorkspace })}</p>
 
           {task.last_error && (
             <p className="mt-1 truncate text-meta text-(--color-error)" title={task.last_error}>
@@ -127,7 +125,8 @@ export function TaskListItem({
               checked={task.status !== 'paused'}
               onCheckedChange={togglePaused}
               disabled={pauseMutation.isPending || resumeMutation.isPending}
-              aria-label={`${task.name} on`}
+              // A name that holds in both states ("X on" was wrong once off).
+              aria-label={`Run ${task.name} on schedule`}
             />
           </span>
           <Tooltip>

@@ -11,6 +11,7 @@ import { afterEach, beforeEach, describe, expect, it, mock } from 'bun:test'
 import { cleanup, render, fireEvent, screen } from '@testing-library/react'
 import type React from 'react'
 import { AgentChatView } from '@/components/AgentChatView'
+import { useUnreadStore } from '@/stores/useUnreadStore'
 import { agentStoreModule, chatAgentState, mockChatViewModules } from '@/__tests__/helpers/chatview/chat-view-mocks'
 import { composerModule } from '@/__tests__/helpers/chatview/composer-module'
 
@@ -103,6 +104,16 @@ const pageLayer = () => document.querySelector('[data-phone-stack-page]') as HTM
 const rootLayer = () => document.querySelector('[data-phone-stack-root]') as HTMLElement
 
 describe('the phone navigation stack', () => {
+  // Opening chat B from Sessions: the route says B while the store still holds A.
+  it('leaves the chat it is switching away from unread', () => {
+    useUnreadStore.setState({ ids: ['test-session'], failed: [] })
+    render(<AgentChatView sessionId="other-session" workspace="/repo/project" phoneStack={{ atSessions: false, onBack: () => {} }} />)
+    expect(useUnreadStore.getState().ids).toEqual(['test-session'])
+    cleanup()
+    render(<AgentChatView sessionId="test-session" workspace="/repo/project" phoneStack={{ atSessions: false, onBack: () => {} }} />)
+    expect(useUnreadStore.getState().ids).toEqual([])
+  })
+
   it('shows Sessions on top with the session waiting under it', () => {
     render(<AgentChatView sessionId="test-session" workspace="/repo/project" phoneStack={{ atSessions: true, onBack: () => {} }} />)
     expect(stack()).not.toBeNull()
@@ -195,12 +206,20 @@ describe('the Servers level under Sessions', () => {
     expect(onBack).not.toHaveBeenCalled()
   })
 
-  const forwardSwipe = (el: Element) => {
-    fireEvent.touchStart(el, { touches: [{ clientX: 300, clientY: 300 }] })
-    fireEvent.touchMove(el, { touches: [{ clientX: 270, clientY: 302 }] })
+  // From the right screen edge, as the stack takes it.
+  const forwardSwipe = (el: Element, from = window.innerWidth - 5) => {
+    fireEvent.touchStart(el, { touches: [{ clientX: from, clientY: 300 }] })
+    fireEvent.touchMove(el, { touches: [{ clientX: from - 30, clientY: 302 }] })
     fireEvent.touchMove(el, { touches: [{ clientX: 10, clientY: 305 }] })
     fireEvent.touchEnd(el, { touches: [] })
   }
+
+  it('takes the swipe to Sessions only from the right edge: a drag in the middle (moving a caret) does nothing', () => {
+    serverConnected = true
+    const { onOpenSessions } = levels({ atSessions: true, atServers: true })
+    forwardSwipe(screen.getByTestId('servers'), 300)
+    expect(onOpenSessions).not.toHaveBeenCalled()
+  })
 
   it('swipes left from Servers up to Sessions while a server is connected', () => {
     serverConnected = true

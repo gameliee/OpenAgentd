@@ -223,12 +223,13 @@ export function TaskFields({
     )
   }
 
+  const now = Date.now()
   const nextTimed = timed && !fieldErrors.time
-    ? previewCron(timedCron(values), isoToWallClock(new Date().toISOString(), timezone)).next
+    ? previewCron(timedCron(values), isoToWallClock(new Date(now).toISOString(), timezone)).next
     : null
   // The scheduler counts the first interval from the save (create or edit).
   const nextInterval = values.when === 'interval' && values.every_seconds > 0
-    ? formatInTimezone(new Date(Date.now() + values.every_seconds * 1000).toISOString(), localTz)
+    ? formatInTimezone(new Date(now + values.every_seconds * 1000).toISOString(), localTz, new Date(now))
     : null
 
   const replyOptions: SegmentedOption<SessionType>[] = [
@@ -260,6 +261,7 @@ export function TaskFields({
         <div className="flex flex-wrap items-center gap-2">
           <Dropdown
             id={id('when')}
+            title="When?"
             value={values.when}
             onValueChange={(v) => set('when', v as When)}
             renderValue={(v) => WHEN_OPTIONS.find((option) => option.value === v)?.chosen}
@@ -366,6 +368,7 @@ export function TaskFields({
         <div className="w-full min-w-0 @xl:w-72">
           <Dropdown
             id={id('workspace')}
+            title="Where?"
             value={values.workspace}
             onValueChange={(v) => set('workspace', v)}
             trigger={values.workspace ? workspaceLabel(values.workspace) : 'Choose a workspace…'}

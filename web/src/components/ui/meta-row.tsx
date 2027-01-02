@@ -12,12 +12,13 @@ import type { ComponentPropsWithRef, ReactNode } from 'react'
 
 import { cn } from '@/lib/utils'
 
+/** Capped at the reading measure: in a full-width chat the meta would sit far from its label. */
 const META_ROW_GRID =
-  'grid w-full min-h-7 grid-cols-[minmax(0,1fr)_auto] items-center gap-x-3 rounded-control px-1.5 text-left text-xs pointer-coarse:min-h-9'
+  'grid w-full max-w-3xl min-h-7 grid-cols-[minmax(0,1fr)_auto] items-center gap-x-3 rounded-control px-1.5 text-left text-xs pointer-coarse:min-h-9'
 
 /** Right-aligned meta column: tabular mono numbers, muted. */
 const META_COL =
-  'flex min-w-24 items-center justify-end gap-1.5 font-mono text-meta tabular-nums whitespace-nowrap text-(--color-text-muted)'
+  'flex min-w-24 items-center justify-end gap-1.5 font-mono phone:font-sans text-meta tabular-nums whitespace-nowrap text-(--color-text-muted)'
 
 type MetaRowProps = (
   | ({ as?: 'div' } & ComponentPropsWithRef<'div'>)

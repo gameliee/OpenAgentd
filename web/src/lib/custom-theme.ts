@@ -19,25 +19,23 @@ export interface CustomThemeSet {
   id: string
   name: string
   tokens: Record<string, string>
-  /** Two to four [r, g, b] stops and a strength, when the theme has a wash. */
-  wash: { stops: [number, number, number][]; strength: number } | null
+  /** Two to four [r, g, b] stops and a strength, when the theme has a wash; `drift` moves it slowly. */
+  wash: { stops: [number, number, number][]; strength: number; drift?: boolean } | null
 }
 
 export interface CustomThemeChoice {
   light: CustomThemeSet | null
   dark: CustomThemeSet | null
-  /** The theme's gradient wash is on (off until the user turns it on). */
-  wash: boolean
 }
 
-const NONE: CustomThemeChoice = { light: null, dark: null, wash: false }
+const NONE: CustomThemeChoice = { light: null, dark: null }
 const TOKEN = /^--[a-z0-9-]{1,60}$/
 const COLOR = /^(#[0-9a-f]{3}|#[0-9a-f]{6}|#[0-9a-f]{8}|rgba?\(\s*\d{1,3}\s*,\s*\d{1,3}\s*,\s*\d{1,3}\s*(,\s*(0|1|0?\.\d+)\s*)?\))$/i
 
 export function readCustomTheme(): CustomThemeChoice {
   try {
     const raw = JSON.parse(localStorage.getItem(CUSTOM_THEME_KEY) ?? 'null') as CustomThemeChoice | null
-    return raw && typeof raw === 'object' ? { light: raw.light ?? null, dark: raw.dark ?? null, wash: raw.wash === true } : NONE
+    return raw && typeof raw === 'object' ? { light: raw.light ?? null, dark: raw.dark ?? null } : NONE
   } catch {
     return NONE
   }
@@ -66,12 +64,15 @@ export function applyCustomTheme(resolved: 'light' | 'dark', choice: CustomTheme
     root.style.setProperty(key, value.trim())
     applied.push(key)
   }
-  if (choice.wash && set?.wash) {
+  if (set?.wash) {
     root.style.setProperty('--theme-wash', washCss(set.wash))
     applied.push('--theme-wash')
     root.dataset.themeWash = ''
+    if (set.wash.drift === true) root.dataset.themeDrift = ''
+    else delete root.dataset.themeDrift
   } else {
     delete root.dataset.themeWash
+    delete root.dataset.themeDrift
   }
 }
 
@@ -92,4 +93,24 @@ export function setCustomTheme(choice: CustomThemeChoice): void {
 // so this never feeds itself.
 if (typeof document !== 'undefined' && typeof MutationObserver !== 'undefined') {
   new MutationObserver(() => applyCustomTheme(document.documentElement.classList.contains('dark') ? 'dark' : 'light')).observe(document.documentElement, { attributes: true, attributeFilter: ['class'] })
+}
+
+/** The animation a drifting wash runs on every washed surface (styles/theme-wash.css). */
+export const DRIFT_ANIMATION = 'oa-wash-drift'
+
+/**
+ * Starts every surface's drift at the same time origin, so a surface that
+ * opens mid-cycle (Settings, a phone page) is in step with the ones behind it.
+ */
+export function alignDrift(animations: readonly Animation[]): void {
+  for (const animation of animations) {
+    if ((animation as CSSAnimation).animationName === DRIFT_ANIMATION && animation.startTime !== 0) animation.startTime = 0
+  }
+}
+
+if (typeof document !== 'undefined' && typeof document.getAnimations === 'function') {
+  alignDrift(document.getAnimations())
+  document.addEventListener('animationstart', (event) => {
+    if (event.animationName === DRIFT_ANIMATION && event.target instanceof Element) alignDrift(event.target.getAnimations())
+  })
 }

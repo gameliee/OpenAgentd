@@ -72,9 +72,9 @@ describe('formatScheduleLabel', () => {
   })
 
   it('says "once at" the date and time in the task timezone', () => {
-    expect(formatScheduleLabel({ ...base, schedule_type: 'at', at_datetime: '2024-10-24T09:00:00Z', timezone: 'UTC' })).toBe('once at Oct 24, 2024, 09:00')
+    expect(formatScheduleLabel({ ...base, schedule_type: 'at', at_datetime: '2024-10-24T09:00:00Z', timezone: 'UTC' }, NOW)).toBe('once at Oct 24, 2024, 09:00')
     // The saved timezone wins over the browser's
-    expect(formatScheduleLabel({ ...base, schedule_type: 'at', at_datetime: '2024-10-24T09:00:00Z', timezone: 'Asia/Ho_Chi_Minh' })).toBe('once at Oct 24, 2024, 16:00')
+    expect(formatScheduleLabel({ ...base, schedule_type: 'at', at_datetime: '2024-10-24T09:00:00Z', timezone: 'Asia/Ho_Chi_Minh' }, NOW)).toBe('once at Oct 24, 2024, 16:00')
   })
 
   it('falls back when the schedule has nothing to show', () => {
@@ -171,6 +171,11 @@ describe('automationSummary', () => {
     expect(automationSummary({ ...task, status: 'running' }, NOW)).toBe('Every day at 02:00 · storefront · running now')
     expect(automationSummary({ ...task, next_fire_at: ahead(3 * 3_600_000) }, NOW)).toBe('Every day at 02:00 · storefront · next in 3h')
     expect(automationSummary(task, NOW)).toBe('Every day at 02:00 · storefront · not run yet')
+  })
+
+  it('says first that a run waits on the user or works, and leaves the workspace to a heading', () => {
+    expect(automationSummary({ ...task, last_run_at: ago(60_000), runs: { needs_you: true, running: true } }, NOW)).toBe('Every day at 02:00 · storefront · a run waits on you')
+    expect(automationSummary({ ...task, runs: { running: true } }, NOW, { workspace: false })).toBe('Every day at 02:00 · running now')
   })
 
   it('never shows a cron line, and leaves out a missing project', () => {

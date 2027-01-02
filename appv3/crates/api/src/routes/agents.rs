@@ -45,6 +45,10 @@ async fn warm_provider_model_cache() -> ApiResult<()> {
             }
             continue;
         }
+        // The hosted model is not asked again right after a failed read.
+        if prov::hosted(id) && !appv3_providers::hosted_model::implicit_probe_allowed() {
+            continue;
+        }
         if !pui.is_disconnected && pui.cached_models.is_empty() {
             candidates.push(entry);
         }
@@ -63,9 +67,9 @@ async fn warm_provider_model_cache() -> ApiResult<()> {
     let configured: Vec<Value> = candidates.into_iter().zip(reach).filter(|(_, ok)| *ok).map(|(e, _)| e).collect();
     let found = futures::future::join_all(configured.iter().map(|e| async move { prov::discover_provider_models(e, &prov::saved_overrides(e)).await })).await;
     for (entry, models) in configured.into_iter().zip(found) {
-        let cleaned = prov::filter_agent_model_ids(models);
+        let cleaned = prov::agent_models(s(&entry, "id"), models);
         if !cleaned.is_empty() {
-            let _ = rs::set_provider_cached_models(s(&entry, "id"), &cleaned);
+            prov::remember_models(s(&entry, "id"), &cleaned);
         }
     }
     Ok(())
@@ -188,9 +192,14 @@ async fn get_registry() -> ApiResult<Response> {
             if !prov::model_is_accessible(provider, model, configured) {
                 continue;
             }
-            if prov::is_agent_model_id(&format!("{provider}:{model}")) && (visible.is_empty() || visible.contains(model)) {
+            if (prov::catalog_is_trusted(provider) || prov::is_agent_model_id(&format!("{provider}:{model}"))) && (visible.is_empty() || visible.contains(model)) {
                 append(provider, model);
             }
+        }
+        // The hosted model has the models its endpoint returned and no others: the
+        // registry's image and video entries for it are not offered.
+        if prov::catalog_is_trusted(provider) {
+            continue;
         }
         for key in registry.keys() {
             let Some((p, m)) = key.split_once(':') else { continue };
@@ -203,7 +212,7 @@ async fn get_registry() -> ApiResult<Response> {
             }
         }
     }
-    models.sort_by(|a, b| (&a.0, &a.1).cmp(&(&b.0, &b.1)));
+    models.sort_by(|a, b| model_order(&a.0, &a.1).cmp(&model_order(&b.0, &b.1)));
     let models: Vec<Value> = models.into_iter().map(|(_, _, v)| v).collect();
     Ok(json(json!({"tools": tools, "skills": skills, "providers": providers, "models": models})))
 }
@@ -223,8 +232,23 @@ async fn get_settings() -> ApiResult<Response> {
     let a = blocking(appv3_agent::profiles::default::default_settings).await;
     Ok(json(settings_json(&a)))
 }
+/// The pickers' order: the hosted model's models first, then each provider's
+/// by name.
+fn model_order<'a>(provider: &'a str, model: &'a str) -> (bool, &'a str, &'a str) {
+    (provider != appv3_providers::hosted_model::PROVIDER_ID, provider, model)
+}
+
 #[cfg(test)]
 mod tests {
+    use super::model_order;
+
+    #[test]
+    fn the_hosted_models_come_first_then_each_provider_by_name() {
+        let mut ids = vec![("anthropic", "b"), ("agentd", "z"), ("zai", "a"), ("agentd", "a"), ("anthropic", "a")];
+        ids.sort_by(|a, b| model_order(a.0, a.1).cmp(&model_order(b.0, b.1)));
+        assert_eq!(ids, [("agentd", "a"), ("agentd", "z"), ("anthropic", "a"), ("anthropic", "b"), ("zai", "a")]);
+    }
+
     use super::*;
 
     #[test]

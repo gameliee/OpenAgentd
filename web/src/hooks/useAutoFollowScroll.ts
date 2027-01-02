@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { DURATIONS_S, prefersReducedMotion } from '@/lib/motion'
+import { scrollByLines, VIM_SCROLL_LINES } from '@/lib/keyboard/scroll-step'
 import { FOLLOWING, followMachine, followsEnd, type FollowEvent, type FollowMode } from './follow-state'
 
 const SCROLL_THRESHOLD = 40
@@ -47,13 +48,14 @@ export function shiftTranscriptView(el: HTMLElement, dy: number): void {
 }
 
 /**
- * Where each session was left scrolled up: the first block in view and its
- * offset from the viewport top. A session left at the bottom has no entry
+ * Where each session was left scrolled up: the first block in view, its
+ * offset from the viewport top and its height. A session left at the bottom has no entry
  * and keeps following. In memory only, like the rest of the view state.
  */
 interface SavedPosition {
   anchorId: string
   offset: number
+  height: number
 }
 const savedPositions = new Map<string, SavedPosition>()
 
@@ -117,6 +119,8 @@ export interface UseAutoFollowScrollOptions {
   sessionId?: string
   isUserMessage?: boolean
   isEmpty?: boolean
+  /** The column's width setting: a change reflows every block, and the reader keeps their place in the one they are in. */
+  columnWidth?: string
   /** Earlier turns are wanted: the first one is near the top. ``moving`` while a touch scroll is under way. */
   onLoadOlderTop?: (moving: boolean) => void
   /** Empty room above the first turn (the touch runway), left out of "near the top". */
@@ -126,7 +130,7 @@ export interface UseAutoFollowScrollOptions {
 }
 
 export function useAutoFollowScroll(options: UseAutoFollowScrollOptions = {}) {
-  const { totalLen, lastContent, sessionId, isUserMessage, isEmpty, onLoadOlderTop, topInset, onScrollRest } = options
+  const { totalLen, lastContent, sessionId, isUserMessage, isEmpty, columnWidth, onLoadOlderTop, topInset, onScrollRest } = options
 
   const scrollRef = useRef<HTMLDivElement>(null)
   const contentRef = useRef<HTMLDivElement>(null)
@@ -387,7 +391,8 @@ export function useAutoFollowScroll(options: UseAutoFollowScrollOptions = {}) {
         const anchor = firstBlockInView(el)
         const anchorId = anchor?.dataset.blockId
         if (!anchor || !anchorId) return
-        savedPositions.set(sid, { anchorId, offset: anchor.getBoundingClientRect().top - el.getBoundingClientRect().top })
+        const box = anchor.getBoundingClientRect()
+        savedPositions.set(sid, { anchorId, offset: box.top - el.getBoundingClientRect().top, height: box.height })
       })
     }
 
@@ -463,6 +468,24 @@ export function useAutoFollowScroll(options: UseAutoFollowScrollOptions = {}) {
       const target = e.target as HTMLElement | null
       if (target && target !== document.body && !el.contains(target)) return
       if (target && (target.isContentEditable || EDITABLE_TAGS.has(target.tagName))) return
+      // Vim mode's j/k/gg/G arrive as untrusted synthetic arrows, Home and
+      // End. Move the transcript by three text lines or to its ends only for
+      // those presses that no widget already took; native presses keep the
+      // browser's and the focused child's own answer.
+      const vimPress = !e.isTrusted && !e.defaultPrevented && !e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey
+      if (vimPress) {
+        if (e.key === 'ArrowUp' || e.key === 'ArrowDown') {
+          scrollByLines(el, (e.key === 'ArrowDown' ? 1 : -1) * VIM_SCROLL_LINES)
+          e.preventDefault()
+        } else if (e.key === 'Home') {
+          el.scrollTop = 0
+          lastScrollTopRef.current = el.scrollTop
+          e.preventDefault()
+        } else if (e.key === 'End') {
+          scrollToBottom()
+          e.preventDefault()
+        }
+      }
       if (up) detachForUserScrollUp()
       else resumeAtEnd()
     }
@@ -573,6 +596,23 @@ export function useAutoFollowScroll(options: UseAutoFollowScrollOptions = {}) {
     setChip(false)
     scrollToBottom()
   }, [sessionId, move, scrollToBottom, setChip, tryRestore])
+
+  // The browser does not hold the view when the column itself changes width.
+  // A view that follows the end is kept there by the observer below.
+  const columnWidthRef = useRef(columnWidth)
+  useLayoutEffect(() => {
+    if (columnWidthRef.current === columnWidth) return
+    columnWidthRef.current = columnWidth
+    const el = scrollRef.current
+    const saved = sessionIdRef.current ? savedPositions.get(sessionIdRef.current) : undefined
+    const anchor = el && saved && !followsEnd(followMode.current) ? findBlock(el, saved.anchorId) : null
+    if (!el || !saved || !anchor) return
+    const box = anchor.getBoundingClientRect()
+    // Part way through a block, the same share of it stays above the view.
+    const offset = saved.offset < 0 && saved.height > 0 ? saved.offset * (box.height / saved.height) : saved.offset
+    el.scrollTop += box.top - el.getBoundingClientRect().top - offset
+    lastScrollTopRef.current = el.scrollTop
+  }, [columnWidth])
 
   useLayoutEffect(() => {
     let behavior: ScrollBehavior = 'auto'

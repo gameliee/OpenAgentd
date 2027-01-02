@@ -15,7 +15,8 @@
  *   for Inspect Element.
  * - ``data-window-inactive`` is set while another app has focus, so the UI
  *   can mute keyboard focus and selections the way native windows do.
- * - ``data-input-modality`` is ``keyboard`` once Tab or F6 moves focus and
+ * - ``data-input-modality`` is ``keyboard`` once Tab, F6 or a Vim mode area
+ *   move moves focus and
  *   ``pointer`` after a pointer press (the start value): the focus ring
  *   follows keyboard navigation, never how focus moved, the way native apps
  *   draw it. WebKit draws ``:focus-visible`` for any script ``focus()`` (the
@@ -92,6 +93,11 @@ function setModality(modality: InputModality): void {
 
 function onKeyDown(event: KeyboardEvent): void {
   if (NAVIGATION_KEYS.has(event.key) && !event.metaKey && !event.ctrlKey && !event.altKey) setModality('keyboard')
+}
+
+/** For a command that moves focus between areas by a key not listed above. */
+export function markKeyboardNavigation(): void {
+  if (document.documentElement.getAttribute('data-shell') === 'desktop') setModality('keyboard')
 }
 
 function onPointerDown(): void {

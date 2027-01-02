@@ -29,6 +29,7 @@ import { useIsPhone } from '@/hooks/use-is-phone'
 import type { ChangedFileInfo } from '@/components/WorkspacePanel/diff-helpers'
 import { TurnFileList } from '@/components/AgentView/TurnFileList'
 import { TurnActionButton } from '@/components/AgentView/TurnActionButton'
+import { StoppedMark } from '@/components/AgentView/StoppedMark'
 import { WindowedList } from '@/components/AgentView/WindowedList'
 import { useAgentStore } from '@/stores/useAgentStore'
 import { openTelemetry } from '@/stores/useTelemetryStore'
@@ -68,7 +69,7 @@ function DetailRow({ label, children }: { label: ReactNode; children: ReactNode 
   return (
     <div className="flex items-baseline justify-between gap-4">
       <dt className="text-(--color-text-muted)">{label}</dt>
-      <dd className="min-w-0 truncate text-right font-mono tabular-nums">{children}</dd>
+      <dd className="min-w-0 truncate text-right font-mono phone:font-sans tabular-nums">{children}</dd>
     </div>
   )
 }
@@ -219,11 +220,11 @@ export const AssistantTurnFooter = memo(function AssistantTurnFooter({
             aria-label={`Turn details: ${summary}`}
             aria-haspopup="dialog"
             onClick={() => setDetailsOpen(true)}
-            className="relative inline-flex min-h-11 min-w-0 max-w-full items-center gap-1 whitespace-nowrap rounded-control px-1 font-mono text-meta tabular-nums text-(--color-text-muted)"
+            className="relative inline-flex min-h-11 min-w-0 max-w-full items-center gap-1 whitespace-nowrap rounded-control px-1 text-meta tabular-nums text-(--color-text-muted)"
           >
             {parts.flatMap((part, i) => (i === 0 ? [part] : [<span key={`sep-${i}`} aria-hidden className="shrink-0 opacity-60">·</span>, part]))}
           </button>
-          <BottomSheet open={detailsOpen} onClose={() => setDetailsOpen(false)} label="Turn details">
+          <BottomSheet open={detailsOpen} onClose={() => setDetailsOpen(false)} label="Turn details" title="Turn details">
             <div data-turn-details-sheet="" className="flex flex-col gap-3 px-4 pb-4">
             <dl className="flex flex-col gap-1.5">
               {timestamp && <DetailRow label="Finished">{formatFullDateTime(timestamp)}</DetailRow>}
@@ -430,6 +431,7 @@ export const AssistantTurn = memo(function AssistantTurn({
     <div className="space-y-2">
       {/* Keyed by each piece's first block, so a fold's toggle survives new steps. */}
       <WindowedList keys={pieceKeys} cacheKey={`turn-${blocks[0]?.id ?? startIndex}`} className="space-y-2" renderRow={renderPiece} />
+      {!turnIsOpen && blocks[blocks.length - 1]?.turnInterrupted && <StoppedMark resumable={isTrailingTurn} />}
       {!turnIsOpen && (
         <AssistantTurnFooter
           turnBlocks={blocks}

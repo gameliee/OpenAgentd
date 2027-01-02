@@ -296,7 +296,7 @@ export type ProviderInfo = {
   id: string
   label: string
   description: string
-  kind: 'api_key' | 'oauth' | 'local' | 'cloud_creds'
+  kind: 'api_key' | 'oauth' | 'local' | 'cloud_creds' | 'account'
   credentials: Array<{
     name: string
     label: string
@@ -343,6 +343,12 @@ export type ProviderInfo = {
    * provider is then still probed, and an OAuth one is assumed to have it.
    */
   supports_usage?: boolean
+  /**
+   * The hosted model only: a short tag of the signed-in account that names no
+   * one, or null when signed out. Whatever the client holds about the
+   * account is keyed by it, so another account is never shown it.
+   */
+  hosted_account?: string | null
 }
 
 export type StoredCredentialStatus = 'ready' | 'cooling_down' | 'needs_reconnect' | 'disabled'
@@ -387,7 +393,22 @@ export type ProviderModelsResponse = {
   model_costs?: Record<string, ModelCostInfo>
   /** The provider's own error when it could not be asked. Omitted on success. */
   reason?: string | null
+  /**
+   * What kind of failure `reason` is, when the server could tell: the key
+   * itself was refused (`key_rejected`), the provider could not be reached
+   * (`unreachable`), or something else (`other`).
+   */
+  reason_kind?: 'key_rejected' | 'unreachable' | 'other' | null
+  /** The hosted model only: why there are no models. */
+  state?: HostedModelsState
 }
+
+/**
+ * What asking the hosted model's endpoint found: ``ready`` (models listed),
+ * ``signed_out``, ``unavailable`` (this account has no access),
+ * ``unreachable`` (try again), ``malformed`` or ``empty``.
+ */
+export type HostedModelsState = 'ready' | 'signed_out' | 'unavailable' | 'unreachable' | 'malformed' | 'empty'
 
 export type ProviderUsageWindow = {
   used_percent: number
@@ -422,6 +443,10 @@ export type ProviderUsageLimit = {
   reset_credits_available?: number | null
   period_start_at?: number | null
   period_end_at?: number | null
+  /** A one-time allowance in tokens (the hosted model's); its period starts at the first request. */
+  tokens?: { total: number; used: number; left: number } | null
+  /** The allowance's length in days, for before its period starts. */
+  days?: number | null
 }
 
 export type ProviderUsageResponse = {

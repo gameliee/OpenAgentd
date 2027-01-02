@@ -33,6 +33,7 @@ export const SETTINGS_INDEX: readonly SettingEntry[] = [
   // General: Appearance and Chat
   { section: 'appearance', label: 'Theme', keywords: ['dark', 'light', 'system', 'color', 'colour', 'mode', 'appearance'] },
   { section: 'appearance', label: 'Text size', keywords: ['font', 'compact', 'default', 'large', 'bigger', 'smaller', 'zoom', 'type', 'appearance'] },
+  { section: 'chat', label: 'Chat width', keywords: ['full width', 'wide', 'column', 'table', 'layout'] },
   { section: 'chat', label: 'Detail', keywords: ['simple', 'full', 'reader', 'detailed', 'transcript', 'style', 'thinking', 'tool calls', 'chat layout', 'chat'] },
   { section: 'chat', label: 'Open the Preview tab', keywords: ['previews', 'preview', 'canvas', 'web page', 'browser', 'auto open', 'automatically', 'manually', 'on click', 'when i choose', 'chat'] },
   // General: Desktop app (the desktop app's own page)
@@ -75,8 +76,8 @@ export const SETTINGS_INDEX: readonly SettingEntry[] = [
   { section: 'workspaces', label: 'Groups', keywords: ['workspace group', 'notes for agents', 'repos', 'color', 'cross workspace', 'send message', 'agents talk'] },
   { section: 'permissions', label: 'Preset', keywords: ['developer', 'ask first', 'restricted', 'shell off', 'ask before commands'] },
   { section: 'permissions', label: 'Add rule', keywords: ['allow', 'ask', 'deny', 'approval', 'command rule', 'mcp rule'] },
-  { section: 'web_search', label: 'Search order', keywords: ['exa', 'firecrawl', 'web search', 'search source', 'fallback', 'reorder', 'drag', 'duckduckgo', 'model search', 'chatgpt search', 'codex search', 'claude search', 'gemini search', 'openrouter search'] },
-  { section: 'web_search', label: 'Search API keys', keywords: ['exa key', 'firecrawl key', 'api key', 'quota', 'rate limit'] },
+  { section: 'web_search', label: 'Search order', keywords: ['exa', 'firecrawl', 'treg', 'web search', 'search source', 'fallback', 'reorder', 'drag', 'duckduckgo', 'model search', 'chatgpt search', 'codex search', 'claude search', 'gemini search', 'openrouter search'] },
+  { section: 'web_search', label: 'Search API keys', keywords: ['exa key', 'firecrawl key', 'treg key', 'api key', 'quota', 'rate limit'] },
   { section: 'web_search', label: 'Search with your models', keywords: ['built-in search', 'openai search', 'anthropic search', 'xai search', 'vertex search'] },
   // Models
   { section: 'models', label: 'API keys', keywords: ['key', 'anthropic', 'openai', 'gemini', 'openrouter', 'save key', 'test key', 'credentials', 'provider'], anchor: 'Model providers' },

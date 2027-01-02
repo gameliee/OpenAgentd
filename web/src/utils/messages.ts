@@ -21,6 +21,8 @@ export interface OrphanToolResult {
   omittedBytes?: number
   /** With ``omittedBytes``: what a script's closed row says. */
   scriptRun?: ScriptRunSummary
+  /** With ``omittedBytes``, on a failed ``shell`` call: its exit code. */
+  exitCode?: number
   serverDurationMs?: number
   mcpApp?: Record<string, unknown>
 }
@@ -99,6 +101,7 @@ function assistantBlocks(
     cost?: { estimated_usd?: number }
     estimated_cost_usd?: number
     changed_files?: unknown
+    interrupted?: unknown
   } | null
   const responseDurationMs = typeof extra?.duration_ms === 'number' ? extra.duration_ms : undefined
   const model = typeof extra?.model === 'string' ? extra.model : undefined
@@ -168,6 +171,8 @@ function assistantBlocks(
   // The turn's changed files ride on its last block, where the footer looks.
   const changedFiles = turnChangedFilesOf(extra?.changed_files)
   if (changedFiles && blocks.length > 0) blocks[blocks.length - 1].turnChangedFiles = changedFiles
+  // A stop (the user's, a lead's, a force stop) marks the turn's last reply.
+  if (extra?.interrupted === true && blocks.length > 0) blocks[blocks.length - 1].turnInterrupted = true
 
   return blocks
 }
@@ -348,6 +353,7 @@ export function parseAgentBlocks(
           block.toolResultBytes = msg.result_bytes ?? 0
           const scriptRun = scriptRunOf(msg.script_run)
           if (scriptRun) block.toolScriptRun = scriptRun
+          if (typeof msg.exit_code === 'number') block.toolExitCode = msg.exit_code
         } else block.toolResult = msg.content || ''
         block.toolDone = true
         if (typeof extra?.duration_ms === 'number') {
@@ -369,6 +375,7 @@ export function parseAgentBlocks(
         if (msg.result_omitted) {
           orphan.omittedBytes = msg.result_bytes ?? 0
           orphan.scriptRun = scriptRunOf(msg.script_run)
+          if (typeof msg.exit_code === 'number') orphan.exitCode = msg.exit_code
         }
         if (typeof extra?.duration_ms === 'number') orphan.serverDurationMs = extra.duration_ms
         if (extra?.mcp_app) orphan.mcpApp = extra.mcp_app
@@ -414,6 +421,7 @@ export function applyOrphanToolResults(
       toolDone: true,
       ...(orphan.omittedBytes !== undefined ? { toolResultBytes: orphan.omittedBytes } : { toolResult: orphan.content }),
       ...(orphan.scriptRun ? { toolScriptRun: orphan.scriptRun } : {}),
+      ...(orphan.exitCode !== undefined ? { toolExitCode: orphan.exitCode } : {}),
       ...(orphan.serverDurationMs !== undefined
         ? { serverDurationMs: orphan.serverDurationMs, durationMs: orphan.serverDurationMs }
         : {}),

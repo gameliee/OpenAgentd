@@ -293,8 +293,8 @@ describe('Coding workspace two-layer file preview', () => {
 
     await user.click(screen.getByRole('button', { name: 'Open logo.png preview in lightbox' }))
 
-    expect(document.body.querySelector("[role='dialog']")).toBeTruthy()
-    expect(screen.getByLabelText('Close lightbox')).toBeTruthy()
+    const dialog = await screen.findByRole('dialog', { name: 'Image lightbox' })
+    expect(within(dialog).getByRole('button', { name: 'Close lightbox' })).toBeTruthy()
   })
 
   it('renders videos inline in the file tab', async () => {
@@ -508,7 +508,7 @@ describe('Markdown file preview', () => {
 
     await waitFor(() => expect(screen.getByRole('heading', { name: 'Project title' })).toBeTruthy())
     expect(screen.queryByRole('button', { name: /select line 1/i })).toBeNull()
-    const view = screen.getByRole('radiogroup', { name: 'Markdown view' })
+    const view = screen.getByRole('radiogroup', { name: 'File view' })
     expect(view).toBeTruthy()
     expect(screen.getByRole('radio', { name: 'Rendered' }).getAttribute('aria-checked')).toBe('true')
   })
@@ -567,11 +567,42 @@ describe('Markdown file preview', () => {
     expect(document.querySelector('pre')).toBeNull()
   })
 
-  it('offers no markdown view switch for other text files', async () => {
+  it('offers no view switch for other text files', async () => {
     await renderViewer(readme)
 
     await waitFor(() => expect(screen.getByRole('button', { name: /select line 1/i })).toBeTruthy())
-    expect(screen.queryByRole('radiogroup', { name: 'Markdown view' })).toBeNull()
+    expect(screen.queryByRole('radiogroup', { name: 'File view' })).toBeNull()
+  })
+})
+
+describe('Table file preview', () => {
+  const csv: WorkspaceFileInfo = { path: 'data/orders.csv', name: 'orders.csv', size: 24, mtime: 1, mime: 'text/csv' }
+
+  beforeEach(() => {
+    useFileRevealStore.setState({ request: null })
+    globalThis.fetch = mock(async () => new Response('item,price\nPen,2\n')) as unknown as typeof fetch
+  })
+
+  it('opens as a table that Find can search, and switches to its source', async () => {
+    const user = userEvent.setup()
+    await renderViewer(csv)
+    await waitFor(() => expect(screen.getByRole('table', { name: 'orders.csv' })).toBeTruthy())
+    expect(screen.getByRole('button', { name: 'Find in file' })).toBeTruthy()
+
+    await user.click(screen.getByRole('button', { name: 'Find in file' }))
+    await user.type(await screen.findByRole('searchbox', { name: 'Find in file' }), '{Escape}')
+    await user.click(screen.getByRole('radio', { name: 'Source' }))
+    await waitFor(() => expect(screen.getByRole('button', { name: /select line 1/i })).toBeTruthy())
+    expect(screen.queryByRole('table')).toBeNull()
+    // Closed is closed in both views.
+    expect(screen.queryByRole('searchbox', { name: 'Find in file' })).toBeNull()
+  })
+
+  it('shows the source when a reference names a line', async () => {
+    await renderViewer(csv)
+    await waitFor(() => expect(screen.getByRole('table')).toBeTruthy())
+    await act(async () => { useFileRevealStore.getState().reveal(csv.path, 2) })
+    await waitFor(() => expect(document.querySelector('[data-line="2"]')?.className).toContain('bg-(--bg-key)'))
   })
 })
 
@@ -731,7 +762,6 @@ describe('Copying the open file\'s path', () => {
 
 describe('An .html file tab', () => {
   const page: WorkspaceFileInfo = { path: 'site/index.html', name: 'index.html', size: 120, mtime: 1, mime: 'text/html' }
-  const ORIGIN = 'http://127.0.0.1:52011'
   let posts: Record<string, unknown>[] = []
 
   beforeEach(() => {
@@ -739,51 +769,31 @@ describe('An .html file tab', () => {
     globalThis.fetch = mock(async (input: unknown, raw?: unknown) => {
       const url = String(input)
       const init = raw as RequestInit | undefined
-      if (url.endsWith('/api/preview') && init?.method === 'POST') {
-        const body = JSON.parse(String(init.body)) as Record<string, unknown>
-        posts.push(body)
-        return new Response(JSON.stringify({ id: 'files', workspace: WORKSPACE, kind: 'file', target: WORKSPACE, port: 52011, origin: ORIGIN, path: `/${String(body.path)}`, url: `${ORIGIN}/${String(body.path)}`, console_errors: 0 }))
-      }
+      if (url.endsWith('/api/preview') && init?.method === 'POST') posts.push(JSON.parse(String(init.body)) as Record<string, unknown>)
       if (url.includes('/workspace/files/read')) return new Response('<h1>Hello</h1>\n<script>document.title = "x"</script>\n')
       return new Response(null, { status: 404 })
     }) as typeof fetch
   })
 
-  async function renderPage(canRender: boolean) {
+  async function renderPage(onOpenPreview?: (...args: unknown[]) => void) {
     const { FilePreviewSubPanel } = await import('@/components/WorkspacePanel/FilePreviewSubPanel')
-    await renderWithQueryAct(<FilePreviewSubPanel workspace={WORKSPACE} file={page} renderHtml={canRender} />)
+    await renderWithQueryAct(<FilePreviewSubPanel workspace={WORKSPACE} file={page} onOpenPreview={onOpenPreview} />)
   }
 
-  it('opens rendered, with its scripts on, through the local preview', async () => {
-    await renderPage(true)
-    expect(screen.getByRole('radio', { name: 'Rendered' }).getAttribute('aria-checked')).toBe('true')
-    const frame = await screen.findByTitle('Rendered site/index.html')
-    await waitFor(() => expect(frame.getAttribute('src')).toBe(`${ORIGIN}/site/index.html`))
-    expect(posts).toEqual([{ workspace: WORKSPACE, path: 'site/index.html' }])
-    expect(frame.getAttribute('sandbox')).toContain('allow-scripts')
-    // Never a public address: the page loads from the local listener only.
-    expect(frame.getAttribute('src')?.startsWith('http://127.0.0.1:')).toBe(true)
-  })
-
-  it('switches to Source and back, crossfading at fast', async () => {
-    const user = userEvent.setup()
-    await renderPage(true)
-    await screen.findByTitle('Rendered site/index.html')
-    expect(document.querySelector('[data-file-view="rendered"]')?.classList.contains('oa-fade-in-fast')).toBe(true)
-
-    await user.click(screen.getByRole('radio', { name: 'Source' }))
-    await waitFor(() => expect(screen.getByRole('button', { name: /select line 1/i })).toBeTruthy())
-    expect(screen.queryByTitle('Rendered site/index.html')).toBeNull()
-    expect(document.querySelector('[data-file-view="source"]')?.classList.contains('oa-fade-in-fast')).toBe(true)
-
-    await user.click(screen.getByRole('radio', { name: 'Rendered' }))
-    expect(await screen.findByTitle('Rendered site/index.html')).toBeTruthy()
-  })
-
-  it('shows only its source where no local preview can be reached', async () => {
-    await renderPage(false)
+  it('shows its source, never the page itself, with Open in Preview to see it render', async () => {
+    const onOpenPreview = mock((..._args: unknown[]) => {})
+    await renderPage(onOpenPreview)
     await waitFor(() => expect(screen.getByRole('button', { name: /select line 1/i })).toBeTruthy())
     expect(screen.queryByRole('radio', { name: 'Rendered' })).toBeNull()
+    expect(document.querySelector('iframe')).toBeNull()
     expect(posts).toHaveLength(0)
+    fireEvent.click(screen.getByRole('button', { name: 'Open in Preview' }))
+    expect(onOpenPreview).toHaveBeenCalledWith('site/index.html')
+  })
+
+  it('offers no Open in Preview where no local preview can be reached', async () => {
+    await renderPage()
+    await waitFor(() => expect(screen.getByRole('button', { name: /select line 1/i })).toBeTruthy())
+    expect(screen.queryByRole('button', { name: 'Open in Preview' })).toBeNull()
   })
 })

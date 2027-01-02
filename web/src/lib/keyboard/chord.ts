@@ -18,6 +18,8 @@ export interface KeyChord {
   code?: string
   mod?: boolean
   ctrl?: boolean
+  /** In an embedded page, its text fields keep this chord. */
+  outsideFields?: boolean
   shift?: boolean
   alt?: boolean
 }
@@ -45,6 +47,15 @@ export function matchChord(event: KeyboardEvent, chord: KeyChord, os: OS): boole
   if (!shiftFree && event.shiftKey !== Boolean(chord.shift)) return false
   if (chord.code) return event.code === chord.code
   return normalizeKey(event.key) === normalizeKey(chord.key)
+}
+
+/**
+ * The Latin letter a press types, in lower case whatever Caps Lock says; on a
+ * layout without Latin letters, the one on its physical key.
+ */
+export function letterOf(event: Pick<KeyboardEvent, 'key' | 'code'>): string | undefined {
+  if (/^[a-z]$/i.test(event.key)) return event.key.toLowerCase()
+  return /^Key([A-Z])$/.exec(event.code)?.[1]?.toLowerCase()
 }
 
 /** True while an input method is still composing (the key belongs to it). */

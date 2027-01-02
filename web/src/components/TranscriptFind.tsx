@@ -3,7 +3,8 @@
  *
  * A small bar at the top of the chat column, like an editor's find widget:
  * type to count the matches in the transcript on screen, Enter / Shift+Enter
- * (or the arrows) to step through them, Escape to close. Matches are painted
+ * (or the arrows) to step through them, Escape to close. In Vim mode Enter
+ * keeps the current match and focuses the transcript, where n and N step. Matches are painted
  * with the CSS Custom Highlight API where the engine has it, so the
  * transcript's DOM is never touched; elsewhere the current match is scrolled
  * to only. Earlier turns that are not loaded are not searched.
@@ -12,6 +13,7 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 
 import { prefersReducedMotion } from '@/lib/motion'
 import { FindBar } from '@/components/ui/find-bar'
+import { bareKeyGate } from '@/lib/keyboard/dispatcher'
 
 const MAX_MATCHES = 1000
 const HIGHLIGHT_ALL = 'oa-find'
@@ -55,6 +57,17 @@ export function findRanges(root: Element, query: string): Range[] {
 
 function transcriptRoot(): Element | null {
   return document.querySelector('#main .oa-chat-scroll')
+}
+
+/**
+ * Vim mode leaves find on the area this bar searches, where it is scrolled, so
+ * the next keys stay commands; false with the mode off.
+ */
+export function focusTranscriptInVimMode(): boolean {
+  if (!bareKeyGate) return false
+  const region = document.querySelector<HTMLElement>('#main [data-focus-region="transcript"]')
+  if (region) bareKeyGate.focusArea(region)
+  return true
 }
 
 export function TranscriptFind({ onClose }: { onClose: () => void }) {
@@ -129,6 +142,7 @@ export function TranscriptFind({ onClose }: { onClose: () => void }) {
       status={status}
       onPrevious={() => step(-1)}
       onNext={() => step(1)}
+      onConfirm={() => count > 0 && focusTranscriptInVimMode()}
       onClose={onClose}
       stepDisabled={count === 0}
       inputRef={inputRef}

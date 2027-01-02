@@ -16,6 +16,7 @@ import { Button } from '@/components/ui/button'
 import { EmptyState } from '@/components/ui/empty-state'
 import { Skeleton } from '@/components/ui/skeleton'
 import { cn } from '@/lib/utils'
+import { bareKeyGate } from '@/lib/keyboard/dispatcher'
 import { useDashboardCanvasStore, type DashboardCanvasView } from '@/stores/useDashboardCanvasStore'
 import { useDashboardActions, useDashboardNewSession } from './actions'
 import { DashboardCards } from './DashboardCards'
@@ -67,12 +68,13 @@ export function DashboardView({ lead, dragHandlers, selectable = false, chat = n
   useEffect(() => () => useDashboardCanvasStore.setState({ request: null }), [])
   // Escape closes the canvas open beside the Dashboard, from the Dashboard,
   // the canvas or nowhere in particular; a field, a shell or a menu keeps the
-  // key (they stop it).
+  // key (they stop it), and so does a canvas with an open find bar in Vim mode.
   useEffect(() => {
     if (!canvasSessionId || !onCloseCanvas) return
     const onKey = (event: globalThis.KeyboardEvent) => {
       const target = event.target as Element
       if (event.key !== 'Escape' || event.defaultPrevented || (target !== document.body && !target.closest('[data-review-dock], [data-dashboard]')) || target.closest('.xterm, input, textarea, [contenteditable="true"]')) return
+      if (bareKeyGate && target.closest('[data-review-dock]')?.querySelector('[data-find-bar]')) return
       event.preventDefault()
       onCloseCanvas()
     }

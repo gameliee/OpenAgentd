@@ -162,6 +162,29 @@ pub fn message(agent: &str, text: &str, metadata: Option<Value>) -> Envelope {
     Envelope::typed(json!({"type": "message", "agent": agent, "text": text, "metadata": meta(metadata)}))
 }
 
+/// What one attempt at a reply has sent to the live feed. Text is counted in
+/// UTF-16 units, as a web client measures a string.
+#[derive(Debug, Default, Clone, PartialEq)]
+pub struct Streamed {
+    pub text_chars: usize,
+    pub thinking_chars: usize,
+    pub tool_call_ids: Vec<String>,
+}
+
+pub fn utf16_len(text: &str) -> usize {
+    text.encode_utf16().count()
+}
+
+/// A reply was cut midway and is asked for again: `sent`, the end of what the
+/// agent streamed, no longer counts. It says how much because text before it,
+/// from an earlier reply of the turn, stays.
+pub fn reply_reset(agent: &str, sent: &Streamed) -> Envelope {
+    Envelope::typed(json!({
+        "type": "reply_reset", "agent": agent, "text_chars": sent.text_chars, "thinking_chars": sent.thinking_chars,
+        "tool_call_ids": sent.tool_call_ids, "metadata": {}
+    }))
+}
+
 /// `metadata` names the `model` / `thinking_level` that called the tool.
 pub fn tool_call(agent: &str, tool_call_id: Option<&str>, name: &str, metadata: Option<Value>) -> Envelope {
     Envelope::typed(json!({"type": "tool_call", "agent": agent, "tool_call_id": tool_call_id, "name": name, "metadata": meta(metadata)}))
@@ -178,7 +201,8 @@ pub fn tool_start(agent: &str, tool_call_id: Option<&str>, name: &str, arguments
 /// (`appv3_db::api::result_rides_inline`): `result` is null and the
 /// metadata says `result_omitted` with `result_bytes`; clients fetch it when
 /// the user opens the call. A script's metadata also says what its closed
-/// row shows (`script_run`). The live feed, its replay and history agree.
+/// row shows (`script_run`), and a failed shell command's says its exit code
+/// (`exit_code`). The live feed, its replay and history agree.
 pub fn tool_end(agent: &str, tool_call_id: Option<&str>, name: &str, result: Option<&str>, metadata: Option<Value>) -> Envelope {
     let mut metadata = meta(metadata);
     let result = match result {
@@ -187,6 +211,9 @@ pub fn tool_end(agent: &str, tool_call_id: Option<&str>, name: &str, result: Opt
             metadata["result_bytes"] = Value::from(text.len());
             if let Some(run) = appv3_db::api::script_run(name, text) {
                 metadata["script_run"] = run;
+            }
+            if let Some(code) = appv3_db::api::shell_exit_code(name, text) {
+                metadata["exit_code"] = Value::from(code);
             }
             None
         }
@@ -299,11 +326,16 @@ pub fn agent_status(agent: &str, status: &str, metadata: Option<Value>) -> Envel
     Envelope::typed(json!({"type": "agent_status", "agent": agent, "status": status, "metadata": meta(metadata)}))
 }
 
-pub fn question_asked(question_id: &str, session_id: &str, tool_call_id: &str, questions: &[Value]) -> Envelope {
-    Envelope::typed(json!({
-        "type": "question_asked", "question_id": question_id, "session_id": session_id,
-        "tool_call_id": tool_call_id, "questions": questions, "metadata": {}
-    }))
+pub fn question_asked(row: &appv3_db::PendingQuestion) -> Envelope {
+    let api_uuid = appv3_db::codec::api_uuid;
+    let mut v = json!({
+        "type": "question_asked", "question_id": api_uuid(&row.id), "session_id": api_uuid(&row.session_id),
+        "tool_call_id": row.tool_call_id, "questions": row.questions(), "metadata": {}
+    });
+    if let Some(at) = crate::question_expiry::expires_at(row) {
+        v["expires_at"] = at.into();
+    }
+    Envelope::typed(v)
 }
 
 pub fn question_answered(question_id: &str, session_id: &str, answers: &Value) -> Envelope {
@@ -367,6 +399,16 @@ mod tests {
 
     #[test]
     fn every_builder_emits_a_contract_name() {
+        let question = appv3_db::PendingQuestion {
+            id: "q".into(),
+            session_id: "s".into(),
+            tool_call_id: "c".into(),
+            payload: r#"{"questions": []}"#.into(),
+            status: "pending".into(),
+            answers: None,
+            created_at: String::new(),
+            answered_at: None,
+        };
         let builders = [
             session("s"),
             thinking("a", "t", None),
@@ -381,7 +423,8 @@ mod tests {
             provider_status("a", &ProviderStatus::default()),
             agent_not_configured("a", "m"),
             agent_status("a", "idle", None),
-            question_asked("q", "s", "c", &[]),
+            reply_reset("a", &Streamed::default()),
+            question_asked(&question),
             question_answered("q", "s", &json!({})),
             question_dismissed("q", "s", "dismissed"),
             summarization_start("a", false),
@@ -425,6 +468,13 @@ mod tests {
         let ran = tool_end("a", Some("c1"), "script", Some(script), None);
         assert_eq!(ran.data["result"], Value::Null);
         assert_eq!(ran.data["metadata"], json!({"result_omitted": true, "result_bytes": script.len(), "script_run": {"calls": 2}}));
+        // A failed shell command's output stays behind too, but its row says
+        // the exit code; a successful one carries none and keeps its time.
+        let failed = tool_end("a", Some("c1"), "shell", Some("[Failed — exit code 3]\n\nboom"), None);
+        assert_eq!(failed.data["result"], Value::Null);
+        assert_eq!(failed.data["metadata"], json!({"result_omitted": true, "result_bytes": "[Failed — exit code 3]\n\nboom".len(), "exit_code": 3}));
+        let ok = tool_end("a", Some("c1"), "shell", Some("[Succeeded]\n\nall green"), None);
+        assert_eq!(ok.data["metadata"], json!({"result_omitted": true, "result_bytes": "[Succeeded]\n\nall green".len()}));
         let empty = tool_end("a", Some("c1"), "read", None, None);
         assert_eq!(empty.data["metadata"], json!({}), "nothing to leave out");
     }

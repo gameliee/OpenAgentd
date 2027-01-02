@@ -31,10 +31,10 @@
  * On touch a tap on a row's name uses it.
  */
 import { Fragment, useEffect, useImperativeHandle, useReducer, useRef, useState, type ReactNode, type Ref } from 'react'
-import { ChevronRight, Info, Pencil, Plus, QrCode, Trash2 } from 'lucide-react'
+import { ChevronRight, Plus, QrCode } from 'lucide-react'
 import { cancelQrScan, canScanQr, scanQrCode } from '@/lib/qr-scan'
 import { QrScanOverlay } from '@/components/phone/QrScanOverlay'
-import { parseConnectLink } from '@/lib/connect-link'
+import { parseConnectLink } from '@/lib/links/connect-link'
 import { pickReachableUrl } from '@/hooks/useConnectLink'
 
 import { Button } from '@/components/ui/button'
@@ -43,6 +43,7 @@ import { ComputerDetailsDialog } from '@/components/computers/ComputerDetails'
 import { ServerUpdateOnRow } from '@/components/settings/ServerUpdate'
 import { Callout } from '@/components/ui/callout'
 import { ConfirmDialog } from '@/components/ui/confirm-dialog'
+import { useIsPhone } from '@/hooks/use-is-phone'
 import { ICON_SIZE_INLINE, ROW_PAD, TEXT } from '@/components/ui/panel-tokens'
 import { ComputerGroup, ServerRowsSkeleton } from '@/components/computers/ComputersList'
 import type { AccountRowParts } from '@/components/DesktopAccountRows'
@@ -62,8 +63,7 @@ import {
   normalizeServerBaseUrl,
   refreshBackendQueries,
   reloadForBackendSwitch,
-  validateServerUrl,
-} from '@/lib/backend-switch'
+  validateServerUrl } from '@/lib/backend-switch'
 import {
   BUILT_IN_NAME_KEY,
   getAppBackendStatus,
@@ -75,12 +75,12 @@ import {
   stopBundledAppBackend,
   type SavedAppServer,
   type AppBackendStatus,
-  type ServerWatchState,
-} from '@/lib/app-backend'
+  type ServerWatchState } from '@/lib/app-backend'
 import { useAppStatusWithNames } from '@/lib/account-computers'
-import { ServerForm } from '@/components/servers/ServerForm'
+import { ServerForm, ServerFormSheet } from '@/components/servers/ServerForm'
 import { ServerRow, healthWord, type Health } from '@/components/servers/ServerRow'
 import { FORM_CLOSED, NO_VALUES, formTargetOf, serverFormStep, type ServerFormTarget } from '@/components/servers/server-form-state'
+import { unlistedConnectedUrl, watchNote } from '@/components/servers/panel-rows'
 import {
   PANEL_LOADING,
   isPanelLoaded,
@@ -91,43 +91,15 @@ import {
   panelStatus,
   serverPanelMachine,
   type PanelOp,
-  type ServerPanelEvent,
-} from '@/components/servers/server-panel-state'
+  type ServerPanelEvent } from '@/components/servers/server-panel-state'
 
 // The phone's account rows draw with it.
 export { ServerRow }
 
-const DEFAULT_SERVERS: SavedAppServer[] = [{ base_url: 'http://127.0.0.1:4082', name: 'Local server' }]
+const NO_SERVERS: SavedAppServer[] = [] // A browser saves none; an empty Local servers group is not drawn.
 
 /** How often the background connection states refresh while the panel is open. */
 const WATCH_POLL_MS = 3000
-
-/**
- * The server the app is connected to when it is not in the saved list
- * (normalized), else null. An account bridge is not one: its computer has a
- * row of its own, from the account.
- */
-function unlistedConnectedUrl(status: AppBackendStatus | null, servers: SavedAppServer[]): string | null {
-  if (!status || !(status.mode === 'external' || status.external)) return null
-  if (status.account_device) return null
-  const url = normalizeServerBaseUrl(status.base_url)
-  return servers.some((server) => normalizeServerBaseUrl(server.base_url) === url) ? null : url
-}
-
-/**
- * The line under a computer added by address while the desktop watches it in
- * the background; `null` when it is not watched (the row then says whether
- * it answers, like any other).
- */
-function watchNote(state: ServerWatchState | undefined): { text: string; tone: 'ok' | 'warn' | 'error' | 'muted' } | null {
-  switch (state) {
-    case 'connected': return { text: 'Watching', tone: 'ok' }
-    case 'connecting': return { text: 'Connecting…', tone: 'muted' }
-    case 'reconnecting': return { text: "Reconnecting · can't reach it", tone: 'warn' }
-    case 'key_rejected': return { text: 'Access key rejected · change it in Details', tone: 'error' }
-    default: return null
-  }
-}
 
 /** Server details from a scanned `openagentd://connect` link. */
 export interface AppBackendPrefill {
@@ -219,6 +191,7 @@ export function AppBackendPanel({ active, prefill = null, accountRows = null, ad
   const form = formTargetOf(formState)
   const { baseUrl, serverName, accessKey } = formState.kind === 'open' ? formState.values : NO_VALUES
   const original = formState.kind === 'open' ? formState.original : null
+  const keyReadFailed = formState.kind === 'open' ? formState.keyReadFailed : false
   const testedBaseUrl = formState.kind === 'open' ? formState.tested : null
   const formError = formState.kind === 'open' ? formState.error : null
   const scanned = formState.kind === 'open' && formState.scanned
@@ -226,6 +199,7 @@ export function AppBackendPanel({ active, prefill = null, accountRows = null, ad
   const closeFormNow = () => sendForm({ type: 'close' })
   // Touch: a tap on a row's name uses it too; ⋯ (or a long press) holds the rest.
   const touch = useTouchFirst()
+  const phone = useIsPhone() // adds a computer in a form sheet (ServerFormSheet)
   // Details of this computer, of a connected one that is not in the list, or
   // of one added by address (its normalized address); it stays on its
   // computer while the dialog closes.
@@ -270,7 +244,7 @@ export function AppBackendPanel({ active, prefill = null, accountRows = null, ad
       // A scanned link opens the add form, filled in and tested; otherwise no form is open.
       if (prefill) fillForm({ kind: 'add' }, prefill.baseUrl, hostnameOf(prefill.baseUrl), prefill.accessKey, { scanned: true })
       else sendForm({ type: 'close' })
-      const servers = next?.servers ?? DEFAULT_SERVERS
+      const servers = next?.servers ?? NO_SERVERS
       // The connected server is checked too, saved or not.
       const unlisted = unlistedConnectedUrl(next, servers)
       const toCheck = [...servers.map((server) => normalizeServerBaseUrl(server.base_url)), ...(unlisted ? [unlisted] : [])]
@@ -291,7 +265,7 @@ export function AppBackendPanel({ active, prefill = null, accountRows = null, ad
       const startedAt = panelRev(serverPanel.current)
       const next = landList(await getAppBackendStatus(), startedAt)
       setListError(null)
-      const servers = next?.servers ?? DEFAULT_SERVERS
+      const servers = next?.servers ?? NO_SERVERS
       const unlisted = unlistedConnectedUrl(next, servers)
       const toCheck = [...servers.map((server) => normalizeServerBaseUrl(server.base_url)), ...(unlisted ? [unlisted] : [])]
       setServerHealth(Object.fromEntries(toCheck.map((url) => [url, 'checking'])))
@@ -328,6 +302,10 @@ export function AppBackendPanel({ active, prefill = null, accountRows = null, ad
     fillForm({ kind: 'edit', baseUrl: normalized, label, inUse }, normalized, server.name ?? '', '', { original: { baseUrl: normalized, accessKey: '' } })
     void getStoredAccessKey(normalized).then((storedKey) => {
       sendForm({ type: 'keyLoaded', baseUrl: normalized, accessKey: storedKey ?? '' })
+    }).catch(() => {
+      // A store that refuses the read is not "no key": the form says so, and
+      // saving the empty field keeps the stored key instead of replacing it.
+      sendForm({ type: 'keyReadFailed', baseUrl: normalized })
     })
   }
 
@@ -414,7 +392,14 @@ export function AppBackendPanel({ active, prefill = null, accountRows = null, ad
         setFormError(connectionFailureMessage(target))
         return false
       }
-      const keyForTest = rawAccessKey.trim() || await getStoredAccessKey(target) || ''
+      let storedKey: string | undefined
+      try {
+        storedKey = await getStoredAccessKey(target)
+      } catch {
+        setFormError("Couldn't read the saved access key. Type it to test and save.")
+        return false
+      }
+      const keyForTest = rawAccessKey.trim() || storedKey || ''
       const authorized = await checkServerAuth(target, keyForTest)
       if (!authorized) {
         setFormError('The access key is wrong or missing.')
@@ -542,7 +527,7 @@ export function AppBackendPanel({ active, prefill = null, accountRows = null, ad
     })) ?? null
   }
 
-  const servers = loaded ? status?.servers ?? DEFAULT_SERVERS : []
+  const servers = loaded ? status?.servers ?? NO_SERVERS : []
   // Browser builds have no shell status and a relative `/api` base: show the page origin.
   const currentUrl = status?.base_url || apiBaseUrl().replace(/\/api$/, '') || window.location.origin
   const onExternal = status?.mode === 'external' || Boolean(status?.external)
@@ -569,8 +554,9 @@ export function AppBackendPanel({ active, prefill = null, accountRows = null, ad
   const tested = testedBaseUrl !== null && testedBaseUrl === normalizeServerBaseUrl(baseUrl)
   const editTarget = form?.kind === 'edit' ? form : null
 
-  const serverForm = (target: ServerFormTarget) => (
+  const serverForm = (target: ServerFormTarget, sheet = false) => (
     <ServerForm
+      sheet={sheet}
       mode={target.kind}
       label={target.kind === 'edit' ? target.label : null}
       baseUrl={baseUrl}
@@ -580,6 +566,7 @@ export function AppBackendPanel({ active, prefill = null, accountRows = null, ad
       onAccessKeyChange={(value) => sendForm({ type: 'input', field: 'accessKey', value })}
       onServerNameChange={(value) => sendForm({ type: 'input', field: 'serverName', value })}
       error={formError}
+      keyReadFailed={keyReadFailed}
       tested={tested}
       pending={pending}
       onSave={() => void (target.kind === 'add' ? saveAndConnect() : saveEdit())}
@@ -641,7 +628,7 @@ export function AppBackendPanel({ active, prefill = null, accountRows = null, ad
         inUse
         current
         onOpen={touch ? onOpenInUse : undefined}
-        more={onOpenInUse && status ? [{ id: 'details', label: 'Details', icon: Info, afterClose: true, run: () => showDetails('unlisted') }] : undefined}
+        more={onOpenInUse && status ? [{ id: 'details', label: 'Details', afterClose: true, run: () => showDetails('unlisted') }] : undefined}
       >
         {inUseAction(status ? unlistedTitle : 'This server', status ? () => showDetails('unlisted') : null)}
       </ServerRow>
@@ -676,9 +663,9 @@ export function AppBackendPanel({ active, prefill = null, accountRows = null, ad
           current={active}
           onOpen={touch && !pending ? (active ? onOpenInUse : () => { void switchToServer(normalizedServerUrl, server.name ?? '') }) : undefined}
           more={[
-            ...(active && !onOpenInUse ? [] : [{ id: 'details', label: 'Details', icon: Info, afterClose: true, run: details }]),
-            { id: 'edit', label: 'Edit', icon: Pencil, disabled: pending, afterClose: true, run: () => (editing ? closeForm() : openEdit(server, active)) },
-            { id: 'remove', label: 'Remove…', icon: Trash2, danger: true, separatorBefore: true, disabled: pending, run: () => setConfirm({ kind: 'remove', baseUrl: server.base_url, label }) },
+            ...(active && !onOpenInUse ? [] : [{ id: 'details', label: 'Details', afterClose: true, run: details }]),
+            { id: 'edit', label: 'Edit', disabled: pending, afterClose: true, run: () => (editing ? closeForm() : openEdit(server, active)) },
+            { id: 'remove', label: 'Remove…', danger: true, separatorBefore: true, disabled: pending, run: () => setConfirm({ kind: 'remove', baseUrl: server.base_url, label }) },
           ]}
         >
           {active ? inUseAction(label, details) : (
@@ -707,7 +694,7 @@ export function AppBackendPanel({ active, prefill = null, accountRows = null, ad
 
   // Until the list lands only Scan QR code shows, held: a form opened now
   // would be dropped by the first read.
-  const addRow = form?.kind === 'add' ? serverForm(form) : addPlacement === 'host' ? null : (
+  const addRow = form?.kind === 'add' ? (phone ? null : serverForm(form)) : addPlacement === 'host' ? null : (
     <div key="add" className={cn(ROW_PAD, 'flex flex-wrap items-center gap-1')}>
       {loaded ? (
         <Button ref={addButtonRef} type="button" variant="quiet" size="sm" onClick={openAdd} disabled={pending}>
@@ -741,10 +728,12 @@ export function AppBackendPanel({ active, prefill = null, accountRows = null, ad
       {!loaded ? null : connectedRows.length > 0 ? (
         <ComputerGroup id="connected" title="Connected to" current>{connectedRows}</ComputerGroup>
       ) : accountParts ? accountParts('in_use') : null}
-      <ComputerGroup id="local" title="Local servers" note="This computer and ones added by address">
-        {loaded ? localRows : <ServerRowsSkeleton />}
-        {loaded || canScanQr() ? addRow : null}
-      </ComputerGroup>
+      {(!loaded || localRows.length > 0 || addRow) && (
+        <ComputerGroup id="local" title="Local servers" note="This computer and ones added by address">
+          {loaded ? localRows : <ServerRowsSkeleton />}
+          {loaded || canScanQr() ? addRow : null}
+        </ComputerGroup>
+      )}
       {!loaded ? null : accountParts ? accountParts('others') : accountNode}
       {listError ? (
         <Callout tone="error" role="alert">{listError}</Callout>
@@ -823,7 +812,7 @@ export function AppBackendPanel({ active, prefill = null, accountRows = null, ad
           else if (confirm?.kind === 'remove') await removeServer(confirm.baseUrl)
         }}
       />
-
+      <ServerFormSheet onClose={closeForm}>{phone && form?.kind === 'add' ? serverForm(form, true) : null}</ServerFormSheet>
     </div>
   )
 }

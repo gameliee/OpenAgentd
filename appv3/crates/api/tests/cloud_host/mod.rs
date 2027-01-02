@@ -74,7 +74,6 @@ pub async fn start() -> Server {
     std::env::set_var("OPENAGENTD_CLOUD_API", &base);
     std::env::set_var("OPENAGENTD_CLOUD_ACCOUNT", ACCOUNT_PAGES);
     let pool = appv3_db::create_pool(&appv3_core::settings().database_path).await.unwrap();
-    appv3_db::migrations::run_migrations(&pool).await.unwrap();
     let app = create_app(AppState { pool }, Policy::from_env());
     appv3_api::cloud::install(app.clone(), 8000);
     Server { temp, fake, base, app }
@@ -169,7 +168,7 @@ pub async fn phone_with_account(fake: &Fake, base: &str) -> (Member, String) {
     let c = cloud(base, Roles::CLIENT);
     let code = c.device_code().await.unwrap();
     fake.approve(&code.user_code, &account);
-    let session = flows::wait_for_session(&c, &code).await.unwrap();
+    let session = flows::wait_for_session(&c, &code, None).await.unwrap();
     let mut m = Member::new(c, None);
     flows::genesis(&mut m, &session, GenesisDraft::new()).await.unwrap();
     (m, account)

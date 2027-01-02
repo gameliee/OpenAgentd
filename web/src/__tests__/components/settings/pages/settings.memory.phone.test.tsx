@@ -72,11 +72,16 @@ mock.module('@/api/client', () => ({
 describe('MemorySettingsPage on a phone', () => {
   afterEach(cleanup)
 
-  it('opens a page full screen with Save in the bar and a formatting bar', async () => {
-    render(<MemorySettingsPage />)
+  it('opens a page inside the Settings sheet with Save in the bar and a formatting bar', async () => {
+    // The editor is a page of the Settings sheet, so it opens in Settings' root.
+    render(<div data-settings-modal=""><MemorySettingsPage /></div>)
     fireEvent.click(screen.getAllByText('topics/db.md')[0])
-    const editor = document.querySelector<HTMLElement>('[data-memory-editor="phone"]')!
-    expect(editor).not.toBeNull()
+    const editor = await waitFor(() => {
+      const found = document.querySelector<HTMLElement>('[data-memory-editor="phone"]')
+      if (!found) throw new Error('no editor yet')
+      return found
+    })
+    expect(editor.closest('[data-settings-modal]')).not.toBeNull()
     const area = editor.querySelector('textarea')!
     await waitFor(() => expect(area.value).toContain('Initial text'))
     fireEvent.change(area, { target: { value: 'hello' } })
@@ -85,5 +90,16 @@ describe('MemorySettingsPage on a phone', () => {
     expect(area.value).toBe('**hello**')
     fireEvent.click(within(editor).getByRole('button', { name: 'Save' }))
     await waitFor(() => expect(mockSaveMutate).toHaveBeenCalled())
+  })
+
+  // The same list as every other Settings page: a titled card of rows that
+  // ends with its last row, not a desktop pane stretched to the bottom.
+  it('lists the pages as rows in a card that fits them, with New page beside the title', () => {
+    render(<MemorySettingsPage />)
+    expect(document.querySelector('[data-memory-pane]')).toBeNull()
+    const section = screen.getByRole('heading', { name: 'Pages' }).closest('section')!
+    expect(within(section).getByRole('button', { name: 'New page' })).toBeTruthy()
+    const row = within(section).getByRole('button', { name: /^topics\/db\.md/ })
+    expect(row.className).toContain('min-h-(--phone-control)')
   })
 })

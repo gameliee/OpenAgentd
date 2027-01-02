@@ -164,6 +164,32 @@ describe("AgentView — error card actions", () => {
     expect(onSwitchModel).toHaveBeenCalledTimes(1)
   })
 
+  it("leaves the error a turn ended with to the composer while it shows it, and shows it again after Reply in chat", () => {
+    const blocks: ContentBlock[] = [
+      { id: "m1", type: "user", content: "first prompt" },
+      providerError("e1", "An earlier failure"),
+      ...ENDED_IN_ERROR.slice(2),
+    ]
+    const endingId = ENDED_IN_ERROR[ENDED_IN_ERROR.length - 1].id
+    const view = (composerErrorId?: string) => <AgentView blocks={blocks} currentBlocks={[]} isWorking={false} isError lastError="Rate limit exceeded" errorsInComposer composerErrorId={composerErrorId} onRetry={() => {}} />
+    const { rerender } = render(view(endingId))
+    expect(screen.queryByText("Rate limit exceeded")).toBeNull()
+    expect(screen.getByText("An earlier failure")).toBeTruthy()
+    rerender(view(undefined))
+    expect(screen.getByText("Rate limit exceeded")).toBeTruthy()
+    expect(screen.queryByRole("button", { name: "Retry" })).toBeNull()
+  })
+
+  it("shows a failure with no error block once Reply in chat gives the box back", () => {
+    const blocks: ContentBlock[] = [{ id: "m1", type: "user", content: "prompt" }]
+    const view = (composerErrorId?: string) => <AgentView blocks={blocks} currentBlocks={[]} isWorking={false} isError lastError="Connection reset" errorsInComposer composerErrorId={composerErrorId} onRetry={() => {}} />
+    const { rerender } = render(view("last:s1:Connection reset"))
+    expect(screen.queryByText("Connection reset")).toBeNull()
+    rerender(view(undefined))
+    expect(screen.getByText("Connection reset")).toBeTruthy()
+    expect(screen.queryByRole("button", { name: "Retry" })).toBeNull()
+  })
+
   it("leaves an error the agent recovered from without actions", () => {
     const blocks: ContentBlock[] = [
       { id: "m1", type: "user", content: "prompt" },
@@ -275,6 +301,11 @@ describe("AgentView — provider retry notice", () => {
     expect(screen.getByRole("status").textContent).toBe("Retrying openai:gpt · attempt 3/5 · in 4.2 s503 HTTPStatusError")
   })
 
+  it("says in words that a reply was cut off", () => {
+    render(<AgentView blocks={[]} currentBlocks={[retrying({ max_attempts: 3, attempt: 1, error_type: "StreamCut" })]} isWorking />)
+    expect(screen.getByRole("status").textContent).toBe("Retrying openai:gpt · attempt 1/3 · in 4.2 sReply cut off")
+  })
+
   const notice = () => document.querySelector("[data-provider-retry]")
   const prompt: ContentBlock = { id: "u1", type: "user", content: "prompt" }
 
@@ -285,6 +316,11 @@ describe("AgentView — provider retry notice", () => {
     it("says it in a sentence, with no model ID and no error code", () => {
       render(<AgentView blocks={[prompt]} currentBlocks={[retrying({ max_attempts: 5, delay_seconds: 8, attempt: 2, error_type: "rate_limit", status_code: 429 })]} isWorking />)
       expect(notice()?.textContent).toBe("The model is busy. Trying again in 8 seconds (2 of 5).")
+    })
+
+    it("does not call the model busy when its reply was cut off", () => {
+      render(<AgentView blocks={[prompt]} currentBlocks={[retrying({ max_attempts: 3, attempt: 1, delay_seconds: 4, error_type: "StreamCut" })]} isWorking />)
+      expect(notice()?.textContent).toBe("The reply was cut off. Trying again in 4 seconds (1 of 3).")
     })
 
     it("leaves the count out while waiting for the network, which has no budget", () => {

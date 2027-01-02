@@ -73,13 +73,14 @@
  * the actions and Done on the right, as an iOS sheet reads.
  */
 
-import { type HTMLAttributes, type ReactNode } from 'react'
-import { m, AnimatePresence, useDragControls, type PanInfo } from 'framer-motion'
+import { useEffect, useMemo, useRef, type HTMLAttributes, type ReactNode } from 'react'
+import { m, AnimatePresence } from 'framer-motion'
 import { ArrowLeft, ChevronLeft, X } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { CloseButton } from '@/components/ui/close-button'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
 import { SHEET_CLOSE_DISTANCE, SHEET_CLOSE_VELOCITY } from '@/components/ui/_sheet'
+import { useHandlePull, usePullToClose, type SheetDrag } from '@/components/ui/_sheet-pull'
 import { useIsPhone } from '@/hooks/use-is-phone'
 import { useIsMobile } from '@/hooks/use-mobile'
 import { usePlatform } from '@/hooks/use-platform'
@@ -87,6 +88,8 @@ import { useModalFocus } from '@/hooks/useModalFocus'
 import { useReducedMotion } from '@/hooks/useReducedMotion'
 import { APP_SHORTCUTS, chordOf, type AppShortcutName } from '@/lib/app-shortcuts'
 import { useShortcut } from '@/lib/keyboard/hooks'
+import { SpringValue } from '@/lib/drawer-motion'
+import { softHapticFeedback } from '@/lib/haptics'
 import { DURATIONS_S, EASINGS } from '@/lib/motion'
 import { cn } from '@/lib/utils'
 
@@ -132,7 +135,7 @@ const OVERLAY_HEADER_BUTTON_CLASS = 'md:size-7'
  */
 // The focus ring sits inside the button: Done ends 8px from the screen's
 // edge, so the global ring (2px outside) ran off the sheet.
-const SHEET_BAR_BUTTON_CLASS = 'relative z-20 touch-hit h-(--phone-control) min-w-(--phone-control) bg-transparent! text-(--color-accent)! active:opacity-50 focus-visible:-outline-offset-2'
+export const SHEET_BAR_BUTTON_CLASS = 'relative z-20 touch-hit h-(--phone-control) min-w-(--phone-control) bg-transparent! text-(--color-accent)! active:opacity-50 focus-visible:-outline-offset-2'
 
 export function OverlayHeader({
   title,
@@ -400,12 +403,16 @@ export function AppOverlay({
 }: AppOverlayProps) {
   const reduced = useReducedMotion()
   const isMobile = useIsMobile()
-  const dragControls = useDragControls()
+  const phone = useIsPhone()
+  const panelRef = useRef<HTMLDivElement>(null)
   // An overlay: ⌘K / ⌘P / ⌘, may swap it for another one.
   const layer = useModalFocus(open, onEscape ?? onClose, initialFocus, { kind: 'overlay', allowSwitch })
   useShortcut(toggleShortcut ? chordOf(APP_SHORTCUTS[toggleShortcut]) : null, () => { onClose() }, { layer })
 
-  const sheet = isMobile && variant === 'modal' && !reduced
+  // On a phone the palette is a sheet too, never a card floating under the
+  // header (design/phone.md → no floating menus on a phone).
+  const asModal = variant === 'modal' || phone
+  const sheet = isMobile && asModal && !reduced
   const panelVariants = reduced ? MODAL_VARIANTS_REDUCED : sheet ? SHEET_VARIANTS : MODAL_VARIANTS
   const panelTransition = reduced
     ? { duration: 0 }
@@ -416,13 +423,41 @@ export function AppOverlay({
     ? { duration: 0 }
     : { duration: sheet ? DURATIONS_S.base : DURATIONS_S.fast, ease: sheet ? EASINGS.sheet : EASINGS.inOut }
 
-  const onSheetDragEnd = (_: unknown, info: PanInfo) => {
-    if (info.offset.y > SHEET_CLOSE_DISTANCE || info.velocity.y > SHEET_CLOSE_VELOCITY) onClose()
-  }
+  // The phone sheet closes as a bottom sheet does: a pull on the grabber, the
+  // bar, or content with nothing above to scroll back to. The pull writes the
+  // panel's ``translate``; framer-motion keeps ``transform`` for the slide in
+  // and out, so a release that closes leaves from where the finger let go.
+  const latestClose = useRef(onClose)
+  useEffect(() => { latestClose.current = onClose })
+  const pull = useMemo(() => new SpringValue((value) => {
+    const panel = panelRef.current
+    if (panel) panel.style.translate = value > 0 ? `0 ${value}px` : ''
+  }, { min: 0, restDistance: 0.5, restSpeed: 5 }), [])
+  useEffect(() => {
+    if (open) pull.set(0)
+    return () => pull.cancel()
+  }, [open, pull])
+  const drag = useMemo<SheetDrag>(() => ({
+    canExpand: () => false,
+    begin: () => pull.cancel(),
+    move: (dy) => pull.set(dy),
+    end(dy, velocity) {
+      if (dy > SHEET_CLOSE_DISTANCE || velocity > SHEET_CLOSE_VELOCITY) {
+        softHapticFeedback()
+        latestClose.current()
+        return
+      }
+      pull.settle(0, velocity)
+    },
+    cancel: () => pull.settle(0),
+    expand: () => {},
+  }), [pull])
+  usePullToClose(panelRef, drag, open && sheet)
+  const grabberPull = useHandlePull(drag, open && sheet)
 
   // Pass sizing token as a CSS variable so media-query rules can reference it.
   const inlineStyle: React.CSSProperties =
-    variant === 'modal' ? ({ '--overlay-max-width': maxWidth } as React.CSSProperties) : {}
+    asModal ? ({ '--overlay-max-width': maxWidth } as React.CSSProperties) : {}
 
   return (
     <AnimatePresence>
@@ -444,6 +479,7 @@ export function AppOverlay({
           {/* Panel */}
           <m.div
             key="panel"
+            ref={panelRef}
             data-swipe-ignore
             role="dialog"
             aria-modal="true"
@@ -456,21 +492,13 @@ export function AppOverlay({
             initial={panelVariants.hidden}
             animate={{ ...panelVariants.visible, transition: panelTransition }}
             exit={{ ...panelVariants.exit, transition: panelExit }}
-            // Phone sheet: the grabber pulls it down; the body keeps scrolling.
-            drag={sheet ? 'y' : false}
-            dragListener={false}
-            dragControls={dragControls}
-            dragConstraints={{ top: 0, bottom: 0 }}
-            dragElastic={{ top: 0, bottom: 0.6 }}
-            onDragEnd={sheet ? onSheetDragEnd : undefined}
             className={[
               // ── Shared ──────────────────────────────────────────────────────
               'z-50 flex flex-col overflow-hidden',
               'bg-(--bg-page) shadow-(--shadow-depth)',
               // ── Variant — no mobile-viewport; overlays track the visual
               //   viewport naturally as position:fixed ──────────────────────
-              variant === 'modal'   ? 'app-overlay-modal'   : '',
-              variant === 'palette' ? 'app-overlay-palette' : '',
+              asModal ? 'app-overlay-modal' : 'app-overlay-palette',
               className,
             ].join(' ')}
           >
@@ -479,7 +507,8 @@ export function AppOverlay({
                 aria-hidden="true"
                 data-slot="sheet-grabber"
                 className="absolute inset-x-0 top-0 z-10 flex h-4 cursor-grab touch-none justify-center pt-1.5"
-                onPointerDown={(e) => dragControls.start(e)}
+                data-sheet-handle=""
+                {...grabberPull}
               >
                 <span className="h-1 w-9 rounded-full bg-(--color-border-strong)" />
               </div>

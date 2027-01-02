@@ -3,6 +3,7 @@ import { describe, expect, it } from 'bun:test'
 import { APP_SHORTCUTS, type AppShortcutName } from '@/lib/app-shortcuts'
 import { formatChord } from '@/lib/keyboard/chord'
 import { shortcutHelp } from '@/lib/keyboard/help'
+import { VIM_KEY_TABLE } from '@/lib/keyboard/vim-key-table'
 
 const find = (os: 'macos' | 'windows' | 'ios', label: string, desktopApp = false) =>
   shortcutHelp(os, { desktopApp }).flatMap((group) => group.entries).find((entry) => entry.label === label)
@@ -49,6 +50,7 @@ describe('shortcutHelp', () => {
 
     expect(find('macos', 'Menu for the focused item')?.keys).toEqual(['⇧F10'])
     expect(find('macos', 'Open Changes')?.keys).toEqual(['⌘⇧G'])
+    expect(find('macos', 'Previous and next tab in the strip')?.keys).toEqual(['←', '→'])
     expect(find('macos', 'Move the focused tab')?.keys).toEqual(['⌥⇧←', '⌥⇧→'])
     expect(find('macos', 'Next and previous tab (desktop app)')?.keys).toEqual(['⌃Tab', '⌃⇧Tab', '⌘⇧]', '⌘⇧['])
     expect(find('windows', 'Tab 1 to 8, and the last (desktop app)')?.keys).toEqual(['Ctrl+1', 'Ctrl+9'])
@@ -112,6 +114,7 @@ describe('shortcutHelp', () => {
   it('lists the sidebar row keys', () => {
     expect(find('macos', 'Previous and next sidebar row')?.keys).toEqual(['↑', '↓'])
     expect(find('macos', 'First and last sidebar row')?.keys).toEqual(['Home', 'End'])
+    expect(find('macos', 'Enter an open sidebar workspace')?.keys).toEqual(['→'])
     // Sidebar rows take no delete key, and nothing else does either.
     expect(find('macos', 'Delete the focused item')).toBeUndefined()
   })
@@ -146,5 +149,37 @@ describe('shortcutHelp', () => {
     expect(find('windows', 'Next session that needs you')?.keys).toEqual(['Ctrl+J'])
     // A browser has no global shortcuts to list.
     expect(find('windows', 'Show OpenAgentd')).toBeUndefined()
+  })
+})
+
+describe('shortcutHelp — Vim mode', () => {
+  it('lists the mode as its own group only while it is on, with the keys as typed', () => {
+    const off = shortcutHelp('macos').map((group) => group.title)
+    expect(off).not.toContain('Vim keybindings')
+    const on = shortcutHelp('macos', { vimMode: true })
+    expect(on.map((group) => group.title)).toContain('Vim keybindings')
+    // It sits after Moving around, before Terminal.
+    expect(on.map((group) => group.title).indexOf('Vim keybindings')).toBe(on.map((group) => group.title).indexOf('Moving around') + 1)
+    const entries = on.find((group) => group.title === 'Vim keybindings')?.entries ?? []
+    // The sheet lists the one key table, Space drawn by name.
+    expect(entries.slice(0, VIM_KEY_TABLE.length)).toEqual(VIM_KEY_TABLE.map((entry) => ({
+      label: entry.label,
+      keys: entry.keys.map((key) => (key === ' ' ? 'Space' : key)),
+    })))
+    // LazyVim's window moves are Control chords, outside the bare-key table.
+    expect(entries.slice(VIM_KEY_TABLE.length)).toEqual([
+      { label: 'Move to the area left, below, above or right', keys: ['⌃H', '⌃J', '⌃K', '⌃L'] },
+    ])
+    expect(entries).toContainEqual({ label: 'Write a message', keys: ['i'] })
+    expect(entries).toContainEqual({ label: 'Go to the first item', keys: ['g', 'g'] })
+    expect(entries).toContainEqual({ label: 'Go to the previous session', keys: ['H'] })
+    expect(entries).toContainEqual({ label: 'Go to the next session', keys: ['L'] })
+    expect(entries).toContainEqual({ label: 'Move to the previous area', keys: ['w', 'h'] })
+    expect(entries).toContainEqual({ label: 'Move to the next area', keys: ['w', 'l'] })
+    expect(entries).toContainEqual({ label: 'Cycle to the next area', keys: ['w', 'w'] })
+    expect(entries).toContainEqual({ label: 'Go to the next canvas tab', keys: ['g', 't'] })
+    expect(entries).toContainEqual({ label: 'Go to the previous canvas tab', keys: ['g', 'T'] })
+    expect(entries).toContainEqual({ label: 'Open the last canvas tab', keys: ['g', '9'] })
+    expect(entries).toContainEqual({ label: 'Leader key', keys: ['Space'] })
   })
 })

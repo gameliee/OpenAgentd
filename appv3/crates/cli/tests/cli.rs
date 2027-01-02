@@ -466,3 +466,42 @@ fn top_level_help_lists_the_new_commands_in_their_groups() {
         assert!(out.lines().any(|l| l.trim_start().starts_with(name)), "{name} missing:\n{out}");
     }
 }
+
+/// In the desktop app no command finds the server, and starting another one
+/// would not help the agent: its own tools reach the app.
+#[test]
+fn without_a_server_an_agent_is_sent_to_its_tool_and_a_person_to_server_start() {
+    let sb = Sandbox::new();
+    for (cmd, tool) in [("mcp", "`mcp` tool"), ("schedule", "`schedule` tool"), ("workspace", "`team` tool")] {
+        let o = sb.run(&[cmd, "list"]);
+        assert!(code(&o) == 1 && stderr(&o).contains("agentd server start"), "{cmd}: {}", stderr(&o));
+        let o = sb.run_with(&[cmd, "list"], &[("AGENTD_AGENT", "1")]);
+        assert!(code(&o) == 1 && stderr(&o).contains(tool) && !stderr(&o).contains("server start"), "{cmd}: {}", stderr(&o));
+    }
+}
+
+/// The app falls back to defaults on a file it cannot read, so only this
+/// says why an edit had no effect.
+#[test]
+fn doctor_names_the_mistake_in_a_settings_or_shortcuts_file() {
+    let sb = Sandbox::new();
+    let config = |o: &Output| {
+        let v: serde_json::Value = serde_json::from_str(&stdout(o)).unwrap_or_else(|e| panic!("{e}: {}", stdout(o)));
+        v["checks"].as_array().unwrap().iter().filter(|c| c["section"] == "Config").map(|c| format!("{} {}", c["status"], c["message"])).collect::<Vec<_>>().join("\n")
+    };
+    sb.write("config/settings.yaml", "schema_version: 1\ngoals:\n  max_turns: 20\n");
+    sb.write("config/keybindings.json", r#"{"schema_version": 1, "bindings": [{"command": "app.newTab", "key": "Mod+U"}]}"#);
+    let lines = config(&sb.run(&["doctor", "--json"]));
+    assert!(lines.contains("\"ok\" \"Settings: ") && lines.contains("\"ok\" \"Shortcuts: "), "{lines}");
+
+    sb.write("config/settings.yaml", "schema_version: 1\ngoals:\n  max_turns: many\n");
+    sb.write("config/keybindings.json", r#"{"schema_version": 1, "bindings": [{"command": "app.newTab", "key": "U"}]}"#);
+    let o = sb.run(&["doctor", "--json"]);
+    let lines = config(&o);
+    assert_eq!(code(&o), 1);
+    assert!(lines.contains("\"failed\" \"Settings: ") && lines.contains("many"), "{lines}");
+    assert!(lines.contains("\"failed\" \"Shortcuts: ") && lines.contains("needs Mod"), "{lines}");
+    // Long lines wrap in the terminal.
+    let text = stdout(&sb.run(&["doctor"])).split_whitespace().collect::<Vec<_>>().join(" ");
+    assert!(text.contains("Shortcuts: ") && text.contains("needs Mod"), "{text}");
+}

@@ -7,7 +7,7 @@ use serde_json::{json, Map, Value};
 
 /// What a `tool_end` says about a result that stayed on the server; the
 /// replay says the same.
-pub(super) const OMITTED_RESULT_KEYS: [&str; 2] = ["result_bytes", "script_run"];
+pub(super) const OMITTED_RESULT_KEYS: [&str; 3] = ["result_bytes", "script_run", "exit_code"];
 
 #[derive(Debug, Clone, PartialEq)]
 enum ToolPhase {
@@ -66,6 +66,11 @@ impl ToolCallReplay {
 
     pub(super) fn has_started(&self) -> bool {
         self.phase.started()
+    }
+
+    /// Announced by `agent` under one of `ids` and never started.
+    pub(super) fn only_announced(&self, agent: &str, ids: &[Value]) -> bool {
+        self.phase == ToolPhase::Announced && self.agent == agent && self.id.as_deref().is_some_and(|id| ids.iter().any(|i| i == id))
     }
 
     fn claim_agent(&mut self, agent: &str) {

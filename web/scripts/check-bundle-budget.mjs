@@ -40,7 +40,7 @@ export function measureBundle(directory) {
 // Surfaces kept out of the startup path (`web/src/lib/lazy-surface.tsx`):
 // each loads on first use or while the app is idle after it starts. A static
 // import from startup code would quietly put it back; this check fails then.
-export const LAZY_SURFACES = ['SettingsModal', 'TelemetryOverlay', 'settings.plugins', 'SchedulerPanel', 'SchedulerDockView', 'MCPAppResult', 'RunPicker', 'PlanTabView', 'ResultTabView', 'TerminalFindBar', 'TerminalSubPanel', 'CommitTabView', 'AppBackendDialog', 'SessionMcpServers', 'KeyboardShortcutsSheet', 'ServersScreen', 'DiffTabView', 'RelocateWorkspaceDialog', 'ScriptView', 'WorkspacePanel', 'DashboardView', 'PhoneDashboard']
+export const LAZY_SURFACES = ['SettingsModal', 'TelemetryOverlay', 'settings.plugins', 'SchedulerPanel', 'SchedulerDockView', 'MCPAppResult', 'RunPicker', 'PlanTabView', 'ResultTabView', 'TerminalFindBar', 'TerminalSubPanel', 'CommitTabView', 'AppBackendDialog', 'SessionMcpServers', 'KeyboardShortcutsSheet', 'ServersScreen', 'DiffTabView', 'RelocateWorkspaceDialog', 'ScriptView', 'WorkspacePanel', 'DashboardView', 'PhoneDashboard', 'MermaidBlock', 'DesignFeedbackViews', 'PlanCommentsViews', 'OpenWorkspaceView']
 
 // The startup path loads everything not behind a dynamic import. History:
 // features had grown it from 2.37 MB / 705 kB gzip (early October) to
@@ -194,7 +194,148 @@ export const LAZY_SURFACES = ['SettingsModal', 'TelemetryOverlay', 'settings.plu
 // The Dropdown scroll, shortcut hints, install links and the sidebar fold
 // were each measured alone; together they measure 2.0177 MB / 682.2 kB
 // raw / gzip, so the limits rose to that.
-export const LIMITS = { eagerBytes: 2_017_700, eagerGzipBytes: 682_200, largestChunkBytes: 1_015_600 }
+// `tauriDownload` saying whether the file was saved (the recovery code's
+// Download reports it) added 20 bytes raw to the index chunk (2.0177 MB,
+// 1.0156 MB); the shared download helper is startup code, so the limits rose.
+// The static theme wash added 39 bytes raw to the index chunk: the docked
+// composer's `data-composer-dock` marker and the phone loading skeleton's
+// opaque header are startup code, so the limits rose by that much.
+// The treg search source (its settings row, key field, cost note and the
+// settings index entries that name it) added 13 bytes to startup and to the
+// index chunk; the row is drawn in Settings and the settings index is read at
+// startup, so they stay eager. With the theme wash it measures 2017772 bytes
+// (index chunk 1015672, 682207 gzip on CI) on Bun 1.4.0; the limits leave a
+// few bytes of slack for Bun 1.4.4, which measures 2 bytes more.
+// Folding automation runs in the sidebar added 5.3 kB raw / 1.6 kB gzip
+// (2023088 bytes, 683809 gzip, the index chunk 1020565): the run-count chip,
+// the runs fold and its query, the "Task · Run N" title and the event
+// handling that re-reads a folded list. They are the sidebar and its feed
+// on the first screen, as the agent fold above, so the limits rose by that much.
+// The Automations rework added 0.2 kB raw / 0.4 kB gzip to startup
+// (2023325 bytes, 684201 gzip): the task's run state in the shared task
+// types and summary, which the Sessions screen's Automations row reads at
+// startup. The list and detail stay in the lazy SchedulerPanel chunks.
+// Workspace group sections and the "N older workspaces" fold left startup
+// 0.2 kB smaller raw but 29 bytes larger gzip (2023143 bytes, 684230 gzip):
+// the sidebar's tree on the first screen, so the gzip limit rose by that much.
+// The phone terminal rework (steering the cursor, the ⋯ key, a second page
+// of keys with Ctrl/Alt lock, pinch for text size; the line field gone) added
+// 0.1 kB raw / 0.1 kB gzip to startup (2023459 bytes, 684319 gzip): the
+// terminal's touch and key code that the startup chunk already carried.
+// The Preview console's Send to agent added 0.1 kB raw / 0.1 kB gzip to
+// startup (2023590 bytes, 684419 gzip): the chat's handler that puts the
+// errors into the composer and returns a phone to the chat, and its props
+// through the canvas. The console itself stays in the lazy Preview chunk.
+// Dropping the .html file tab's rendered view (pages render in the Preview
+// tab) moved the theme preference modules out of the index chunk into two
+// small startup chunks of their own, which costs 1.1 kB raw / 1.0 kB gzip of
+// chunk wrapping (2024678 bytes, 685436 gzip); the code itself is 0.15 kB
+// more (Open in Preview, and chat links to a page opening it there).
+// One owner for every phone swipe (the shared left-edge back swipe, the canvas
+// going back by it, a swipe inside a sheet ignored, a revealed row shut by a
+// tap elsewhere, Back closing a search first) added 1.6 kB raw / 0.43 kB gzip
+// (2026308 bytes, 685863 gzip): the phone stack and the chat's gestures run on
+// the first screen, so the limits rose by that much.
+// Android Back through the shell (the page says what Back does next and its
+// top page follows the predictive back gesture; the Android-only half loads
+// lazily) and the viewport's re-measure on rotation added 1.1 kB raw /
+// 0.41 kB gzip (2027460 bytes, 686273 gzip) to the first screen.
+// One way to close every phone sheet (a pull on the bar or the content of a
+// full sheet, shared with the bottom sheet) and the sheets' shared title added
+// 0.45 kB raw / 0.1 kB gzip (2027910 bytes, 686403 gzip) to the first screen.
+// The phone audit's status and wording fixes (a stopped turn's mark in the
+// transcript, toasts placed above a phone's composer, the canvas list's
+// computer group, Needs you said once) added 2.8 kB raw / 0.41 kB gzip
+// (2030261 bytes, 686712 gzip); the notification prompt loads lazily.
+// Merged with the Settings half of the same audit (one bar for every pushed
+// page, form sheets, the provider page) and the tap-safe keyboard collapse:
+// 2034366 bytes, 688170 gzip, largest chunk 1021734.
+// The hosted model's offer (`HostedModelOption`, its account calls and cache
+// scope) loads only when the server has it on. What stays in startup is the
+// card's lazy wrapper, the readiness rule and the provider kind: 737 bytes raw
+// and 217 gzip, so the limits rose by that much.
+// Dropping its data when the account changes (`queries/hosted-account`) has to
+// run at startup, with no card open; it shares the usage cache's chunk, which
+// Rolldown then folds into the index chunk (1.0236 MB; the same bytes were
+// already in startup): 2.0195 MB / 682.4 kB. It also takes the hosted model's
+// models out of the held registry and puts back what a cancelled read leaves
+// in error, so the limits rose to 2.0201 MB / 682.7 kB.
+// A stopped run that counts down to the hosted model's reset (`useNowMs`,
+// now in hooks), leads with Switch model while the hosted model refuses, and
+// has Copy details, with the reset time kept on the error block: the stop
+// card takes the composer's place, so it is startup code. With the rename to
+// "hosted model" that added 1.7 kB raw / 0.6 kB gzip (2.0217 MB / 683.2 kB,
+// the index chunk 1.0253 MB), so the limits rose by that much.
+// Sharing "Reply in chat" with the transcript, so the error the stop card
+// shows is said once and comes back to the transcript with the box, added
+// 244 bytes raw / 154 gzip to the index chunk.
+// The hosted model's one-time allowance ("About 62M of 100M tokens left",
+// "Ends in 18d") and its ended refusal added 459 bytes raw / 210 gzip
+// (2.0224 MB / 683.6 kB, the index chunk 1.0256 MB): the tray popup's
+// providerView is its own entry (375 bytes), the usage schema is read at
+// startup (60), and the stop card's refusal codes are startup code (18), so
+// the limits rose by that much.
+// Rebased onto the Settings audit and the swipe and sheet work above, the
+// hosted model measures 2038982 bytes, 689958 gzip, largest chunk 1031649.
+// Refreshing the Automations list when a run ends or waits is startup code
+// (the global event stream): 2039103 bytes, largest chunk 1031761.
+// The reliability work (a failed panel kept in its own area, the silence check,
+// "Not sent yet", palette and approval announcements) went 0.5 kB over
+// eagerGzipBytes. The cards for Preview comments and plan comments, drawn only
+// in a message or draft that carries them, moved behind lazySurface instead,
+// as pasted text did.
+// Taking back a cut reply's text before its retry went 107 bytes over
+// eagerGzipBytes; the Open workspace… dialog, drawn only once opened, moved
+// behind lazySurface instead.
+// The Dashboard's clock and unread chats went 29 bytes over eagerGzipBytes;
+// the Create worktree dialog, drawn only once opened, moved behind
+// lazySurface instead.
+// Vim mode (bare j/k reading and r preview reload) keeps its bindings, the
+// scroll target and the preview messages in a chunk loaded the first time a
+// device turns it on. What stays on the startup path is the per-device flag,
+// the type-to-focus skip and the loader that fetches that chunk: 0.1 kB gzip
+// over, so the gzip limit rose by 0.2 kB.
+// Vim mode's key gate keeps the one key table, its handlers, the write
+// hint, the motion mapping and the prefix machine in a lazy chunk shared
+// with the preview view's forwarded keys. Startup keeps the dispatcher's
+// gate hook (a bare key outside a field is always swallowed), the editable
+// guard's viewer switch, the type-to-focus skip and the transcript's
+// arrow/Home/End step: 0.6 kB raw / 0.17 kB gzip over, so eagerBytes and
+// eagerGzipBytes rose by that much.
+// Vim mode's leader key setting keeps one printable character and its check
+// in the startup display prefs store; on the Vim slice it measures 2,018,553
+// bytes raw, 682,698 gzip and a 1,015,589 largest chunk on Bun 1.4.5.
+// Vim mode's reach-areas (sidebar's Right into a group, viewers' three-line
+// j/k step and the preview page's bare-key flag) keep the table, handlers,
+// write hint, prefix machine and preview forwarding in lazy chunks; startup
+// keeps the dispatcher's gate hook, the editable guard's viewer switch, the
+// type-to-focus skip, the transcript step, the sidebar's tree step and the
+// terminal's F6 passthrough. With the leader key setting on the Vim slice it
+// measures 2,018,845 bytes raw, 682,725 gzip and a 1,015,879 largest chunk on
+// Bun 1.4.5, so the limits rose to the values below.
+// Vim mode's movement keys (gg/G, H/L sessions, gt/gT and g1-g9 canvas tabs)
+// keep the new handlers in the lazy Vim chunks; startup keeps the sidebar's
+// session-step registration so H and L work from any area. It measures
+// 2,019,303 bytes raw, 682,840 gzip and a 1,016,337 largest chunk on Bun
+// 1.4.5, so the limits rose to the values below.
+// H/L's returned focus adds to the sidebar hook that steps sessions, which
+// loads at startup. It measures 2,020,150 bytes raw, 683,141
+// gzip and a 1,017,184 largest chunk on Bun 1.4.5, so the limits rose to the
+// values below.
+// Vim mode's find, focus, overlay and reload keys keep the new table entries,
+// find handlers, composer-Esc rule and window reload in lazy chunks; startup
+// keeps only the tiny find-target registry hook the chat, terminal and viewers
+// register with, the shared reloadWindow helper the palette and R call, and
+// the find bar's marker attribute. Combined with the movement and H/L focus
+// startup bytes on this slice it measures 2,020,791 bytes raw, 683,382 gzip
+// and a 1,017,721 largest chunk on Bun 1.4.5, so the limits rose to the values
+// below.
+// Bringing the Vim slice onto main puts its startup code (the paragraphs on
+// Vim mode above) on top of main's: 2016960 bytes raw, 690568 gzip and a
+// 1018280 largest chunk on Bun 1.4.5. With Vim mode's load-time typing fix
+// (its availability check is startup code) it measures 690732 gzip, so the
+// gzip limit rose by 0.8 kB.
+export const LIMITS = { eagerBytes: 2_039_140, eagerGzipBytes: 690_800, largestChunkBytes: 1_031_800 }
 
 /** Each lazy surface must have a chunk of its own, outside the startup path. */
 export function lazySurfaceFailures(directory, names = LAZY_SURFACES) {

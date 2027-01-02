@@ -22,14 +22,16 @@ import { apiUrl } from '@/api/base-url'
 import { withTokenParam } from '@/api/auth'
 import { cn } from '@/lib/utils'
 import { useImageBox } from '@/lib/image-size'
+import { lazySurface } from '@/lib/lazy-surface'
 import { useImageReveal } from '@/hooks/useImageReveal'
 import { ImageLightbox } from '@/components/ImageLightbox'
 import { CodeBlock } from '@/components/CodeBlock'
 import { FileRefCode, MarkdownLink } from '@/components/FileRefLink'
 import { tokenizeCode } from '@/utils/code-highlight'
-import { MermaidBlock } from '@/utils/MermaidBlock'
 import { type SafeHtmlOptions, renderSafeHtml, renderSafeWrapper, safeHtmlMarkdownExtension } from '@/utils/readme-html'
 import { isVideoSrc } from '@/utils/workspace'
+import { isRemoteMediaSrc, useRemoteMediaAsked } from '@/utils/remote-media'
+import { RemoteHtmlImage, RemoteMediaPlaceholder } from '@/components/media/RemoteMedia'
 import { useSmoothStream } from '@/hooks/useSmoothStream'
 import { createMarkdownChunker } from '@/utils/markdown-chunks'
 import {
@@ -128,6 +130,8 @@ export function fixNestedFences(content: string): string {
 }
 
 const STREAMING_MERMAID_LANGUAGE = 'mermaid-complete'
+// Out of the startup bundle, like the renderer it loads to draw with.
+const MermaidBlock = lazySurface(() => import('@/utils/MermaidBlock'), 'MermaidBlock')
 
 /**
  * Mark only closed Mermaid fences during a stream, so a finished diagram is
@@ -208,7 +212,14 @@ const HighlightedCode = memo(function HighlightedCode({
 
   return (
     <CodeBlock language={language} rawText={code} runnable={!isStreaming}>
-      {content}
+      {/*
+        Keyed live/done so the spans land under a new parent when the stream
+        ends: replacing one string child with thousands of spans in place
+        makes React rescan the block's siblings for every insertion (O(n²),
+        a visible freeze on a long block). The key stays off ``CodeBlock``,
+        so its scroll position and Copy button survive.
+      */}
+      <span key={isStreaming ? 'live' : 'done'}>{content}</span>
     </CodeBlock>
   )
 })
@@ -401,6 +412,9 @@ function MarkdownImage({
 }) {
   const [lightboxOpen, setLightboxOpen] = useState(false)
   const [errored, setErrored] = useState(false)
+  // Media from another site loads only when the person asks (see
+  // `utils/remote-media`).
+  const [remoteAsked, askForRemote] = useRemoteMediaAsked(src ?? '')
   const box = useImageBox(src)
   // A remembered size already holds the box, so the image fades into it;
   // a first load shows its own placeholder until the pixels land instead.
@@ -425,6 +439,12 @@ function MarkdownImage({
         )}
       </span>
     )
+  }
+
+  // Media from another site loads only when the person asks; the video
+  // placeholder leads to the same player.
+  if (isRemoteMediaSrc(src) && !remoteAsked) {
+    return <RemoteMediaPlaceholder kind={isVideoSrc(src) ? 'video' : 'image'} src={src} alt={alt} onLoad={askForRemote} />
   }
 
   // Videos travel through the same ``![alt](path)`` markdown as images but
@@ -824,6 +844,7 @@ function useSafeHtmlOptions(): SafeHtmlOptions {
   return {
     resolveSrc: (src) => (resolveMedia ? resolveMedia(src) : resolveImageSrc(src, sessionId) ?? src),
     link: MarkdownLink as SafeHtmlOptions['link'],
+    remoteImage: RemoteHtmlImage as SafeHtmlOptions['remoteImage'],
   }
 }
 

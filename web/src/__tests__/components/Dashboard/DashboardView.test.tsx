@@ -4,6 +4,7 @@
  * menu narrows the Dashboard, a finished session stays as Done, and with
  * nothing running it says so.
  */
+import { useState } from 'react'
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'bun:test'
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
@@ -12,6 +13,10 @@ import { DashboardView } from '@/components/Dashboard/DashboardView'
 import { PEEK_DELAY_MS } from '@/components/Dashboard/SessionCard'
 import { resetRememberedPan } from '@/components/Dashboard/usePan'
 import { useDashboardCanvasStore } from '@/stores/useDashboardCanvasStore'
+import { useDisplayPrefsStore } from '@/stores/useDisplayPrefsStore'
+import { ViewerFind } from '@/components/viewers/ViewerFind'
+import { installVimModeBindings } from '@/lib/keyboard/vim-bindings'
+import { useUnreadStore } from '@/stores/useUnreadStore'
 import type { SessionResponse } from '@/api/types'
 import { queryKeys } from '@/queries/keys'
 
@@ -29,16 +34,20 @@ afterEach(() => {
   cleanup()
   resetRememberedPan()
   useDashboardCanvasStore.setState({ request: null })
+  useUnreadStore.setState({ ids: [], failed: [] })
 })
 
 const row = (id: string, workspace: string, activity: SessionResponse['activity'], extra: Partial<SessionResponse> = {}): SessionResponse => ({
   id, title: `Task ${id}`, agent_name: null, created_at: new Date().toISOString(), updated_at: null, workspace, activity, ...extra,
 })
 
+const recentKey = queryKeys.session.sessions.chats()
+
 function setup(active: SessionResponse[], props: Parameters<typeof DashboardView>[0] = {}) {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: Infinity } } })
   const setActive = (rows: SessionResponse[]) => client.setQueryData(queryKeys.session.sessions.active(), { pages: [{ data: rows, has_more: false, next_cursor: null }], pageParams: [null] })
   setActive(active)
+  client.setQueryData(recentKey, { pages: [{ data: [], has_more: false, next_cursor: null }], pageParams: [null] })
   client.setQueryData(queryKeys.coding.tree(), { chat: { path: '/chat', name: 'Chat' }, repositories: [{ path: '/r/oad', name: 'openagentd', worktrees: [{ path: '/wt/lsp', name: 'lsp', managed: true, kind: 'worktree' }] }] })
   client.setQueryData(queryKeys.coding.status('/r/oad'), { workspace: '/r/oad', name: 'oad', is_git_repo: true, branch: 'main' })
   client.setQueryData(queryKeys.coding.status('/wt/lsp'), { workspace: '/wt/lsp', name: 'lsp', is_git_repo: true, branch: 'oad/lsp-switch' })
@@ -182,6 +191,42 @@ describe('Dashboard', () => {
     expect(closed).toBe(1)
   })
 
+  // With Vim mode on, Escape closes find; in the canvas beside the Dashboard it
+  // must not take the whole canvas with it.
+  it('leaves Escape to an open find bar in the canvas in Vim mode, then closes the canvas', async () => {
+    width = 1000
+    let closed = 0
+    function FileInCanvas() {
+      const [open, setOpen] = useState(true)
+      return (
+        <div data-review-dock="">
+          <div data-focus-region="dock">
+            <div tabIndex={-1} data-testid="file">needle</div>
+            {open && <ViewerFind texts={['needle']} root={() => null} onReveal={() => {}} onClose={() => setOpen(false)} returnFocus={() => {}} label="Find in file" />}
+          </div>
+        </div>
+      )
+    }
+    useDisplayPrefsStore.getState().setVimMode(true)
+    const dispose = installVimModeBindings()
+    try {
+      setup(busy, { chat: { sessionId: 'c' }, canvasReady: true, canvasOpen: true, onCloseCanvas: () => { closed += 1 } })
+      await screen.findByText('Task c')
+      render(<FileInCanvas />)
+      const file = screen.getByTestId('file')
+      file.focus()
+      act(() => { fireEvent.keyDown(file, { key: 'Escape' }) })
+      expect(screen.queryByRole('searchbox')).toBeNull()
+      expect(closed).toBe(0)
+      file.focus()
+      act(() => { fireEvent.keyDown(file, { key: 'Escape' }) })
+      expect(closed).toBe(1)
+    } finally {
+      dispose()
+      useDisplayPrefsStore.getState().setVimMode(false)
+    }
+  })
+
   it('narrows to a repository from its name, and Clear shows everything again', async () => {
     width = 1000
     setup([...busy, row('q', '/chat', 'working')])
@@ -198,6 +243,32 @@ describe('Dashboard', () => {
     act(() => setActive(busy.slice(0, 2)))
     await waitFor(() => expect(document.querySelector('[data-dashboard-card][data-state="done"]')).toBeTruthy())
     expect(screen.getByText('Done')).toBeTruthy()
+  })
+
+  it('shows a finished chat nobody has read as Done, until it is read', async () => {
+    width = 1000
+    // Finished while the Dashboard was closed: only the recent chats and the unread mark know it.
+    useUnreadStore.setState({ ids: ['u'], failed: [] })
+    const { client } = setup(busy)
+    act(() => { client.setQueryData(recentKey, { pages: [{ data: [row('u', '/r/oad', 'idle')], has_more: false, next_cursor: null }], pageParams: [null] }) })
+    expect((await screen.findByText('Task u')).closest('[data-dashboard-card]')!.getAttribute('data-state')).toBe('done')
+    act(() => useUnreadStore.setState({ failed: ['u'] }))
+    expect(screen.getByRole('img', { name: 'Failed' })).toBeTruthy()
+    act(() => useUnreadStore.getState().markRead('u'))
+    await waitFor(() => expect(screen.queryByText('Task u')).toBeNull())
+  })
+
+  it('drops a chat that just finished as soon as it is read', async () => {
+    width = 1000
+    const { setActive } = setup(busy)
+    await screen.findByText('Task c')
+    act(() => {
+      useUnreadStore.getState().markUnread('c')
+      setActive(busy.slice(0, 2))
+    })
+    await waitFor(() => expect(document.querySelector('[data-dashboard-card][data-state="done"]')).toBeTruthy())
+    act(() => useUnreadStore.getState().markRead('c'))
+    await waitFor(() => expect(screen.queryByText('Task c')).toBeNull())
   })
 
   it('says nothing is running when nothing is', async () => {

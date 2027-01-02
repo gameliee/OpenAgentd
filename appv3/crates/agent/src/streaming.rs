@@ -41,15 +41,21 @@ impl From<AgentError> for ModelError {
 /// measurable rate.
 const MIN_GENERATION: Duration = Duration::from_millis(100);
 
-/// When one streamed model call produced its output, for the `chat` span's
-/// time to first chunk and output speed.
-#[derive(Debug, Clone, Copy, Default)]
+/// What one streamed model call tells the `chat` span besides its message:
+/// when it produced output (time to first chunk and output speed) and the
+/// response id.
+#[derive(Debug, Clone, Default)]
 pub struct StreamTiming {
     /// From issuing the request (the attempt whose output was kept) to the
     /// first chunk carrying output: text, reasoning, or a tool-call delta.
     pub ttft: Option<Duration>,
     /// From the first to the last chunk carrying output.
     pub generation: Option<Duration>,
+    /// The server's `id` of the stream that was accepted, when the provider
+    /// reports it ([`LlmProvider::reports_response_id`]), the stream finished
+    /// and ran to its end, and every chunk named the same one. `None`
+    /// otherwise, so an id on the span is never the wrong response's.
+    pub response_id: Option<String>,
 }
 
 impl StreamTiming {
@@ -73,6 +79,8 @@ struct Spent {
     http: i64,
     /// Transport failures retried (of the stream's network limit).
     network: i64,
+    /// Stream cuts retried (of [`MAX_STREAM_CUT_ATTEMPTS`] attempts).
+    stream_cut: i64,
     /// Quota resets waited out (of [`MAX_QUOTA_WAITS`]).
     quota_waits: i64,
     /// Credential switches (of [`MAX_CREDENTIAL_SWITCHES`]).
@@ -86,6 +94,7 @@ impl Spent {
             Wait::Quota { .. } => self.quota_waits += 1,
             Wait::Http { .. } => self.http += 1,
             Wait::Network { .. } => self.network += 1,
+            Wait::StreamCut { .. } => self.stream_cut += 1,
         }
     }
 }
@@ -100,13 +109,15 @@ enum Wait {
     Http { status: u16, retry_after: i64, delay: f64 },
     /// A short flat wait before retrying a transport failure.
     Network { error_type: String, delay: f64 },
+    /// A short flat wait before retrying a reply cut before its ending.
+    StreamCut { delay: f64 },
 }
 
 impl Wait {
     fn seconds(&self) -> f64 {
         match self {
             Wait::Quota { wait, .. } => *wait,
-            Wait::Http { delay, .. } | Wait::Network { delay, .. } => *delay,
+            Wait::Http { delay, .. } | Wait::Network { delay, .. } | Wait::StreamCut { delay, .. } => *delay,
         }
     }
 }
@@ -144,6 +155,9 @@ const KEPT: &str = "Your messages and the files changed so far are kept.";
 /// says what happened in plain words; the transport's text goes to its
 /// details.
 fn final_error(err: &ProviderError, label: &str) -> ModelError {
+    if err.status().and_then(|status| hosted_refusal(label, status, err.body())) == Some(HostedRefusal::Busy) {
+        return AgentError::Unavailable { message: format!("{HOSTED_BUSY_MESSAGE} {KEPT}"), details: err.to_string(), status: Some(429), provider: Some(label.to_string()) }.into();
+    }
     if err.status() == Some(429) {
         return AgentError::RateLimit("The configured LLM provider is rate-limited or quota-exhausted.".into()).into();
     }
@@ -153,7 +167,24 @@ fn final_error(err: &ProviderError, label: &str) -> ModelError {
         Some(said) => format!("{err}\n{said}"),
         None => err.to_string(),
     };
-    AgentError::Unavailable { message: format!("It answered with an error {MAX_RETRIES} times in a row{http}. {KEPT}"), details, status, provider: Some(label.to_string()) }.into()
+    // The sentence names the provider that kept failing, so the card says
+    // who failed even after a reload, when only the stored text is left.
+    let who = provider_display(label).unwrap_or_else(|| "It".to_string());
+    AgentError::Unavailable { message: format!("{who} answered with an error {MAX_RETRIES} times in a row{http}. {KEPT}"), details, status, provider: Some(label.to_string()) }
+        .into()
+}
+
+/// The provider's display name from a "provider:model" label, for the
+/// sentence a person reads: the catalog's name when it knows the provider,
+/// else the id. `None` when the label names no provider (a model the
+/// provider picks itself).
+fn provider_display(label: &str) -> Option<String> {
+    let (id, _) = label.split_once(':')?;
+    if id.is_empty() {
+        return None;
+    }
+    let name = appv3_providers::catalog::find(id).and_then(|e| e.get("label").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()).map(str::to_string));
+    Some(name.unwrap_or_else(|| id.to_string()))
 }
 
 /// Decides how a call recovers from `err`, given what it has `spent`. Pure
@@ -163,12 +194,18 @@ fn plan_recovery(err: &ProviderError, spent: Spent, network_limit: Option<i64>, 
     match err {
         ProviderError::Http { status, body, .. } => {
             let status = *status;
+            let hosted = hosted_refusal(label, status, body);
+            if let Some(error) = hosted.as_ref().and_then(hosted_final) {
+                tracing::warn!("llm_provider_hosted_refusal model={label} status={status} refusal={hosted:?}");
+                return Plan::fail(error.into());
+            }
             if !is_retryable_http(status, body) {
                 tracing::warn!("llm_provider_error model={} status={} body={}", label, status, crate::util::head_chars(body, 500));
                 return Plan::fail(classify_http(status, body, label).into());
             }
             let mut rate_limit = None;
-            let retry_after = if status == 429 {
+            // A busy hosted model is a short wait, never a quota wait.
+            let retry_after = if status == 429 && hosted.is_none() {
                 // Every credential is cooling down: wait for the first one to
                 // recover, not necessarily the one that failed.
                 let every_account = every_account();
@@ -228,6 +265,28 @@ fn plan_recovery(err: &ProviderError, spent: Spent, network_limit: Option<i64>, 
                 return Plan { rate_limit: None, recovery: Recovery::Exhausted { error_type, status_code: None, max_attempts: limit, error } };
             }
             Plan { rate_limit: None, recovery: Recovery::Wait(Wait::Network { error_type, delay: network_retry_delay() }) }
+        }
+        // A reply that ended before its ending is its own failure, not a
+        // transport one: a provider or proxy that drops the ending would
+        // otherwise regenerate the whole reply every few seconds until the
+        // user stops it. The attempts are bounded, and the turn then fails
+        // saying so in plain words.
+        ProviderError::StreamCut(msg) => {
+            if spent.stream_cut + 1 >= MAX_STREAM_CUT_ATTEMPTS {
+                let error = AgentError::Unavailable {
+                    message: format!(
+                        "The reply was cut off before it finished {MAX_STREAM_CUT_ATTEMPTS} times in a row, and the provider or a proxy in front of it may not be sending the end of replies. {KEPT}"
+                    ),
+                    details: msg.clone(),
+                    status: None,
+                    provider: Some(label.to_string()),
+                };
+                return Plan {
+                    rate_limit: None,
+                    recovery: Recovery::Exhausted { error_type: "StreamCut".into(), status_code: None, max_attempts: MAX_STREAM_CUT_ATTEMPTS, error: error.into() },
+                };
+            }
+            Plan { rate_limit: None, recovery: Recovery::Wait(Wait::StreamCut { delay: network_retry_delay() }) }
         }
         ProviderError::Unconfigured(m) => Plan::fail(AgentError::Unconfigured(m.clone()).into()),
         ProviderError::Auth(m) => Plan::fail(AgentError::Auth { message: m.clone(), status: None, provider: None }.into()),
@@ -449,6 +508,18 @@ impl<'a> RetryStream<'a> {
                     ..Default::default()
                 }
             }
+            Wait::StreamCut { delay } => {
+                tracing::warn!("llm_provider_retry model={} error=StreamCut attempt={}/{} delay={:.1}s", self.label, self.spent.stream_cut + 1, MAX_STREAM_CUT_ATTEMPTS, delay);
+                ProviderStatus {
+                    status: "retrying".into(),
+                    model: Some(self.label.clone()),
+                    attempt: Some(self.spent.stream_cut + 1),
+                    max_attempts: Some(MAX_STREAM_CUT_ATTEMPTS),
+                    delay_seconds: Some(*delay),
+                    error_type: Some("StreamCut".into()),
+                    ..Default::default()
+                }
+            }
         };
         self.notify_retry(status).await;
         if self.sleep(wait.seconds()).await {
@@ -607,9 +678,11 @@ pub async fn fit_request_images(messages: Vec<ChatMessage>, label: &str) -> Vec<
 
 /// `stream_and_assemble`.
 /// Providers that route or cache by conversation and need the session id
-/// as the `session_id` kwarg (Codex `session-id`, Grok Build `x-grok-conv-id`).
+/// as the `session_id` kwarg (Codex `session-id`, Grok Build `x-grok-conv-id`)
+/// or its cache root as `prompt_cache_key` (the hosted model keeps a session
+/// on one server by it).
 pub fn routes_by_session(provider_name: Option<&str>) -> bool {
-    matches!(provider_name, Some("codex" | "grok"))
+    matches!(provider_name, Some("codex" | "grok" | appv3_providers::hosted_model::PROVIDER_ID))
 }
 
 pub async fn stream_and_assemble(a: StreamArgs<'_>) -> Result<(AssistantMessage, Option<Usage>, StreamTiming), ModelError> {
@@ -626,6 +699,11 @@ pub async fn stream_and_assemble(a: StreamArgs<'_>) -> Result<(AssistantMessage,
     // (request issued, first output chunk) and the last output chunk.
     let mut first_output: Option<(Instant, Instant)> = None;
     let mut last_output: Option<Instant> = None;
+    // The id every chunk of the current attempt carries; `id_mixed` once two
+    // chunks differ. `ran_to_end` is set only by the stream's own end.
+    let mut response_id: Option<String> = None;
+    let mut id_mixed = false;
+    let mut ran_to_end = false;
 
     let mut wire = Vec::with_capacity(a.messages.len() + 1);
     wire.push(ChatMessage::system(a.system_prompt));
@@ -646,6 +724,9 @@ pub async fn stream_and_assemble(a: StreamArgs<'_>) -> Result<(AssistantMessage,
     // The loop below races the interrupt and hard-cancel, so Stop always
     // ends a call that is waiting for the network to come back.
     let mut rs = RetryStream::new(a.provider.clone(), a.label, &wire, tools, kwargs, Some((a.hooks, a.ctx)), effective_interrupt.clone()).retry_network_indefinitely();
+    for h in a.hooks {
+        h.on_model_attempt(a.ctx).await;
+    }
     loop {
         if effective_interrupt.as_ref().map(|e| e.is_set()).unwrap_or(false) {
             break;
@@ -656,7 +737,10 @@ pub async fn stream_and_assemble(a: StreamArgs<'_>) -> Result<(AssistantMessage,
             _ = wait_opt(a.hard_cancel) => return Err(AgentError::Cancelled.into()),
             r = rs.next() => r?,
         };
-        let Some(item) = item else { break };
+        let Some(item) = item else {
+            ran_to_end = !effective_interrupt.as_ref().is_some_and(|e| e.is_set());
+            break;
+        };
         let chunk = match item {
             RetryItem::Restart => {
                 tracing::warn!("agent_stream_restart_reset agent={} dropped_content_len={} dropped_tool_calls={}", a.agent_name, full.len(), buf.len());
@@ -671,10 +755,21 @@ pub async fn stream_and_assemble(a: StreamArgs<'_>) -> Result<(AssistantMessage,
                 stop_details = None;
                 first_output = None;
                 last_output = None;
+                response_id = None;
+                id_mixed = false;
+                for h in a.hooks {
+                    h.on_model_attempt(a.ctx).await;
+                }
                 continue;
             }
             RetryItem::Chunk(c) => c,
         };
+        if !chunk.id.is_empty() {
+            match &response_id {
+                None => response_id = Some(chunk.id.clone()),
+                Some(id) => id_mixed |= *id != chunk.id,
+            }
+        }
         let has_output = chunk.choices.first().is_some_and(|c| {
             let d = &c.delta;
             d.content.as_deref().is_some_and(|s| !s.is_empty())
@@ -771,10 +866,13 @@ pub async fn stream_and_assemble(a: StreamArgs<'_>) -> Result<(AssistantMessage,
             dropped.push(json!({"index": i, "reason": "missing_name"}));
             continue;
         }
-        if !b.arguments.is_empty() && serde_json::from_str::<Value>(&b.arguments).is_err() {
-            tracing::warn!("drop_partial_tool_call_bad_json agent={} idx={} name={} chars={}", a.agent_name, i, b.name, b.arguments.len());
+        let bad_json = if b.arguments.is_empty() { None } else { serde_json::from_str::<Value>(&b.arguments).err() };
+        if let Some(e) = bad_json {
+            tracing::warn!("drop_partial_tool_call_bad_json agent={} idx={} name={} chars={} error={}", a.agent_name, i, b.name, b.arguments.len(), e);
+            // `error` is serde's message: where the JSON broke (line and
+            // column), never the argument text.
             dropped.push(json!({
-                "index": i, "reason": "bad_json", "name": b.name,
+                "index": i, "reason": "bad_json", "name": b.name, "error": e.to_string(),
                 "arguments_prefix": crate::util::head_chars(&b.arguments, 200),
             }));
             continue;
@@ -824,12 +922,20 @@ pub async fn stream_and_assemble(a: StreamArgs<'_>) -> Result<(AssistantMessage,
         agent_name: Some(a.agent_name.to_string()),
         meta,
     };
-    let timing = match (first_output, last_output) {
-        (Some((requested, first)), Some(last)) => StreamTiming { ttft: Some(first - requested), generation: Some(last - first) },
+    let mut timing = match (first_output, last_output) {
+        (Some((requested, first)), Some(last)) => StreamTiming { ttft: Some(first - requested), generation: Some(last - first), response_id: None },
         _ => StreamTiming::default(),
     };
+    // Only a stream that finished (a finish reason, then its own end) names a
+    // whole response, and only a provider that reads the id off the server's
+    // reply (not one that makes its own) names the server's.
+    timing.response_id = response_id.filter(|_| ran_to_end && finish.is_some() && !id_mixed && a.provider.reports_response_id());
     Ok((msg, last_usage, timing))
 }
 
+#[cfg(test)]
+mod response_id_tests;
+#[cfg(test)]
+mod retried_reply_tests;
 #[cfg(test)]
 mod tests;

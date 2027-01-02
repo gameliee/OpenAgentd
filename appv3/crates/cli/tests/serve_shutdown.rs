@@ -55,10 +55,85 @@ fn terminate(child: &mut Child) {
     let _ = child.wait();
 }
 
+/// The desktop's clean stop on Windows: it holds its end of the
+/// approval-key pipe open for the server's life and closes it to ask for
+/// the normal graceful shutdown, instead of the kill a parent has to resort
+/// to. The watcher runs only with the desktop's own request
+/// (`--approval-key-stdin` plus the stop environment), and only on a pipe:
+/// a start without them never stops because of its input closing.
+#[test]
+fn stops_when_input_closes() {
+    let root = tempfile::tempdir().unwrap();
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_agentd"));
+    cmd.args(["server", "serve", "--host", "127.0.0.1", "--port", "0", "--handshake", "--approval-key-stdin"]).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
+    sandbox(&mut cmd, root.path());
+    cmd.env("OPENAGENTD_STOP_ON_STDIN_CLOSE", "1");
+    let mut child = cmd.spawn().expect("spawn agentd");
+    let mut stdin = child.stdin.take().unwrap();
+    // The key line the desktop writes first; the watcher starts after it.
+    stdin.write_all(b"not-a-real-approval-key\n").unwrap();
+    let (_stdout, port) = handshake(&mut child);
+    assert_eq!(http_get(port, "/api/health/live", None).0, 200);
+
+    // The pipe stays open: the server keeps running.
+    std::thread::sleep(Duration::from_millis(300));
+    assert!(child.try_wait().unwrap().is_none(), "the server stopped while its input was open");
+    assert_eq!(http_get(port, "/api/health/live", None).0, 200);
+
+    // Closing the desktop's end runs the normal shutdown.
+    drop(stdin);
+    let (status, elapsed, stderr) = wait_for_exit(&mut child);
+    assert!(status.success(), "{status:?}\n{stderr}");
+    assert!(elapsed < Duration::from_secs(5), "shutdown took {elapsed:?}\n{stderr}");
+    assert!(stderr.contains("server_shutdown"), "shutdown hooks did not run:\n{stderr}");
+}
+
+#[test]
+fn the_input_close_does_not_stop_a_server_without_the_desktop_stop_request() {
+    // No stop environment: the pipe close means nothing. A server started
+    // by a person, a service manager or an older desktop runs on.
+    let root = tempfile::tempdir().unwrap();
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_agentd"));
+    cmd.args(["server", "serve", "--host", "127.0.0.1", "--port", "0", "--handshake", "--approval-key-stdin"]).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
+    sandbox(&mut cmd, root.path());
+    let mut child = cmd.spawn().expect("spawn agentd");
+    let mut stdin = child.stdin.take().unwrap();
+    stdin.write_all(b"not-a-real-approval-key\n").unwrap();
+    let (_stdout, port) = handshake(&mut child);
+    drop(stdin);
+    std::thread::sleep(Duration::from_millis(500));
+    assert!(child.try_wait().unwrap().is_none(), "the server stopped although the desktop never asked");
+    assert_eq!(http_get(port, "/api/health/live", None).0, 200);
+    terminate(&mut child);
+}
+
+#[test]
+fn the_input_close_does_not_stop_a_server_whose_input_was_closed_at_start() {
+    // The stop request with stdin already closed (a service manager): the
+    // watch is for a pipe only; /dev/null answers end-of-file at once and
+    // must not stop the server.
+    let root = tempfile::tempdir().unwrap();
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_agentd"));
+    cmd.args(["server", "serve", "--host", "127.0.0.1", "--port", "0", "--handshake", "--approval-key-stdin"]).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
+    sandbox(&mut cmd, root.path());
+    cmd.env("OPENAGENTD_STOP_ON_STDIN_CLOSE", "1");
+    let mut child = cmd.spawn().expect("spawn agentd");
+    let (_stdout, port) = handshake(&mut child);
+    std::thread::sleep(Duration::from_millis(500));
+    assert!(child.try_wait().unwrap().is_none(), "the server stopped although its input was never a pipe");
+    assert_eq!(http_get(port, "/api/health/live", None).0, 200);
+    terminate(&mut child);
+}
+
 /// Sends SIGTERM and waits for the exit; its status, how long it took, and stderr.
 fn sigterm_and_wait(child: &mut Child) -> (ExitStatus, Duration, String) {
-    let started = Instant::now();
     nix::sys::signal::kill(nix::unistd::Pid::from_raw(child.id() as i32), nix::sys::signal::Signal::SIGTERM).unwrap();
+    wait_for_exit(child)
+}
+
+/// Waits for the exit; its status, how long it took, and stderr.
+fn wait_for_exit(child: &mut Child) -> (ExitStatus, Duration, String) {
+    let started = Instant::now();
     let status = loop {
         if let Some(st) = child.try_wait().unwrap() {
             break st;
@@ -99,6 +174,23 @@ fn sigterm_with_an_open_event_stream_exits_promptly_after_shutdown_hooks() {
     // quit, so an open SSE stream must not hold the drain open.
     assert!(elapsed < Duration::from_millis(1500), "shutdown took {elapsed:?}\n{stderr}");
     assert!(stderr.contains("server_shutdown"), "shutdown hooks did not run:\n{stderr}");
+}
+
+/// Whoever quits the server kills it after 5 s. A request that does not end
+/// must leave the sessions time to stop and save.
+#[test]
+fn sigterm_with_a_request_that_never_ends_still_runs_the_shutdown_hooks_soon() {
+    let root = tempfile::tempdir().unwrap();
+    let (mut child, _stdout, port) = spawn_server(root.path(), None);
+    let mut stuck = TcpStream::connect(("127.0.0.1", port)).unwrap();
+    stuck.write_all(b"POST /api/agent/commands HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: application/json\r\nContent-Length: 100\r\n\r\n{").unwrap();
+    // Answered after the stuck one arrived, so the server has both.
+    assert_eq!(http_get(port, "/api/health/live", None).0, 200);
+    let (status, elapsed, stderr) = sigterm_and_wait(&mut child);
+
+    assert!(status.success(), "{status:?}\n{stderr}");
+    assert!(stderr.contains("server_shutdown"), "shutdown hooks did not run:\n{stderr}");
+    assert!(elapsed < Duration::from_millis(2500), "shutdown took {elapsed:?}\n{stderr}");
 }
 
 #[test]
@@ -280,9 +372,9 @@ fn shell_calling_provider(command: &'static str) -> (String, std::sync::Arc<std:
 }
 
 /// The desktop app keeps `agentd` inside its bundle and puts nothing on
-/// PATH. Commands the agent runs still get the running binary's folder, at
-/// the end of PATH, so `agentd plugin check` and `add` work there; with
-/// zsh this goes through the rc snapshot, whose login shell rebuilds PATH.
+/// PATH. Commands the agent runs still get the running binary's folder, first
+/// on PATH, so they run this version's `agentd`; with zsh this goes through
+/// the rc snapshot, whose login shell rebuilds PATH.
 #[test]
 fn the_agents_shell_gets_the_running_agentd_when_path_has_none() {
     let dir = std::fs::canonicalize(env!("CARGO_BIN_EXE_agentd")).unwrap().parent().unwrap().display().to_string();
@@ -300,8 +392,8 @@ fn the_agents_shell_gets_the_running_agentd_when_path_has_none() {
         assert_eq!(st, 202, "{body}");
         wait_until("the shell output to reach the model", Duration::from_secs(30), || chats.lock().unwrap().len() >= 2);
         let second = chats.lock().unwrap()[1].clone();
-        // The output is JSON-escaped in the request: PATH, then a newline.
-        assert!(second.contains(&format!(":{dir}\\n")), "{shell}: PATH does not end with {dir}:\n{second}");
+        // The output is JSON-escaped in the request: a newline, then PATH.
+        assert!(second.contains(&format!("\\n{dir}:")), "{shell}: PATH does not start with {dir}:\n{second}");
         terminate(&mut child);
     }
 }

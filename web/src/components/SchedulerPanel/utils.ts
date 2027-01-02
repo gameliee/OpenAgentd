@@ -12,9 +12,6 @@ export const FIELD_LABEL = 'mb-2 block text-xs text-(--color-text)'
 export const FIELD_HINT = 'mt-2 text-meta leading-relaxed text-(--color-text-muted)'
 export const FIELD_ERROR = 'mt-2 text-meta leading-relaxed text-(--color-error)'
 
-export const TASK_LONG_PRESS_MS = 520
-export const TASK_LONG_PRESS_MOVE_TOLERANCE = 10
-
 /** Interval units the forms offer, largest first. */
 export const INTERVAL_UNITS = [
   { value: 'days', label: 'days', seconds: 86_400 },
@@ -44,12 +41,12 @@ export function formatInterval(seconds: number): string {
  * "once at Oct 24, 09:00". A cron expression with no short description stays
  * the expression ("cron 0 9 1 6 *", see ``isCronLabel``).
  */
-export function formatScheduleLabel(task: Pick<ScheduledTaskResponse, 'schedule_type' | 'at_datetime' | 'every_seconds' | 'cron_expression' | 'timezone'>): string {
+export function formatScheduleLabel(task: Pick<ScheduledTaskResponse, 'schedule_type' | 'at_datetime' | 'every_seconds' | 'cron_expression' | 'timezone'>, now = Date.now()): string {
   if (task.schedule_type === 'at' && task.at_datetime) {
     // Render in the task's saved timezone, not the browser's — otherwise
     // a task scheduled for "9 AM in New York" displays a different time
     // when viewed from a Vietnam-based browser.
-    return `once at ${formatInTimezone(task.at_datetime, task.timezone)}`
+    return `once at ${formatInTimezone(task.at_datetime, task.timezone, new Date(now))}`
   }
   if (task.schedule_type === 'every' && task.every_seconds) {
     return `every ${formatInterval(task.every_seconds)}`
@@ -137,19 +134,23 @@ export function nextRunLabel(task: Pick<ScheduledTaskResponse, 'next_fire_at'>, 
  * expression with no words reads "Custom schedule": a row never shows one.
  */
 export function automationSummary(
-  task: Pick<ScheduledTaskResponse, 'schedule_type' | 'at_datetime' | 'every_seconds' | 'cron_expression' | 'timezone' | 'workspace' | 'status' | 'enabled' | 'last_run_at' | 'last_error' | 'next_fire_at'>,
+  task: Pick<ScheduledTaskResponse, 'schedule_type' | 'at_datetime' | 'every_seconds' | 'cron_expression' | 'timezone' | 'workspace' | 'status' | 'enabled' | 'last_run_at' | 'last_error' | 'next_fire_at' | 'runs'>,
   now = Date.now(),
+  /** Leave out the workspace: the heading over the row names it. */
+  { workspace = true }: { workspace?: boolean } = {},
 ): string {
-  const label = formatScheduleLabel(task)
+  const label = formatScheduleLabel(task, now)
   const schedule = isCronLabel(label) ? 'Custom schedule' : sentenceCase(label)
   const parts = [schedule]
-  if (task.workspace) parts.push(workspaceLabel(task.workspace))
+  if (workspace && task.workspace) parts.push(workspaceLabel(task.workspace))
   parts.push(automationResult(task, now))
   return parts.join(' · ')
 }
 
-function automationResult(task: Pick<ScheduledTaskResponse, 'status' | 'enabled' | 'last_run_at' | 'last_error' | 'next_fire_at'>, now: number): string {
-  if (task.status === 'running') return 'running now'
+function automationResult(task: Pick<ScheduledTaskResponse, 'status' | 'enabled' | 'last_run_at' | 'last_error' | 'next_fire_at' | 'runs'>, now: number): string {
+  // What needs the user, then what is happening, before how it last went.
+  if (task.runs?.needs_you) return 'a run waits on you'
+  if (task.status === 'running' || task.runs?.running) return 'running now'
   if (task.status === 'paused' || (task.status === 'pending' && !task.enabled)) return 'paused'
   const last = task.last_run_at ? new Date(task.last_run_at).getTime() : Number.NaN
   if (Number.isFinite(last)) {

@@ -48,6 +48,9 @@ desktop-first and walk styles back down.
 - `mac-traffic-inset` (82px) — left inset, from the stage panel's edge, that
   clears the macOS traffic lights (they end 74px in, plus an 8px gap).
 - `content-max` (768px) — reading measure for transcripts and prose.
+  Settings → Session view → Chat width: Full lifts it for the transcript only,
+  which then fills the chat panel, text included; a prompt stays within 38rem,
+  a tool row (not its open output) within the measure, and the composer and its cards keep the measure.
   The Plan tab's review footer (comments, Approve and Reply in chat) keeps
   the plan's text column (`oa-review-column`), not the canvas's
   width: its band and top line run full width, its content lines up with
@@ -195,15 +198,27 @@ dock. Phones keep their navigation stack ([`phone.md`](phone.md)).
   `Ctrl+Tab`, `Mod+Shift+[`/`]`) act on the strip.
 - **The terminal surface has one menu.** Right-click with a pointer opens
   it (`terminal-menu.ts`) with every row and its keys. On touch a hold
-  selects the word under the finger in place (xterm's own selection, so
-  copy runs the desktop's code); a drag before lifting, or either handle
-  after, widens it. A bar over the selection offers Copy, Paste, Add to
-  chat and ⋯ (on blank space: Paste, Select all, ⋯); ⋯ opens Select all,
-  Find, the line field switch and Clear as a sheet. The surface owns its
-  touches (`use-terminal-touch.ts`): tap types, drag scrolls, hold selects;
-  two fingers do nothing. The touch key bar is one row that never changes
-  or scrolls: Esc, Tab, Ctrl, ^C, the arrows, Enter and, at the
-  right end, the keyboard key fit a 390pt phone with the soft keyboard up
-  or down. It shows on a
+  and lift selects the word under the finger in place (xterm's own
+  selection, so copy runs the desktop's code); either handle widens it. A
+  bar over the selection offers Copy, Paste, Add to chat and ⋯ (on blank
+  space: Paste, Select all, ⋯). The surface owns its touches
+  (`use-terminal-touch.ts`): a tap types, but a tap that only clears a
+  selection does nothing else; a drag scrolls; a hold then a drag steers the
+  cursor with arrow keys (one per cell sideways, one per two rows up or
+  down, locked to the first axis), a small pad in the corner lighting the
+  direction; two fingers pinching set the terminal's text size on this
+  device (10–20px, "Text size N" while it changes; the ⋯ sheet's Larger
+  and Smaller text do the same with one finger). No gesture has a mode. The touch key
+  bar is one row, the same with the soft keyboard up or down: two pages of
+  44px keys that swipe sideways (two dots under them; the page is
+  remembered on the device), Esc, Tab, Ctrl, ^C, the arrows and Enter, then
+  Alt, ⇧Tab, `| / ~ -`, Home and End; under the right thumb, on both pages,
+  ⋯ (Paste, Find, Select all, Larger and Smaller text, Text size from
+  Settings once one was picked, and Clear as a sheet, the same as the
+  selection bar's ⋯) and the keyboard key. Keys use words, not icons, except
+  the arrows, Enter, ⋯ and the keyboard. An arrow sends on lift or repeats
+  while held, so a swipe that starts on it sends nothing. Ctrl and Alt arm
+  for one key; a quick second tap locks them (a bar under the word) until
+  tapped again. It shows on a
   phone, and on a tablet while the soft keyboard is up for the terminal.
-  Terminal text follows Text size.
+  Terminal text follows Text size unless a size was picked on the device.

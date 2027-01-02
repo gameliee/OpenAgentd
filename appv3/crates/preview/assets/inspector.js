@@ -5,8 +5,8 @@
  * talks to the review dock through postMessage and never touches the app:
  * the page runs on its own loopback origin.
  *
- * Page -> dock:  ready, location, select, console, mode, shortcut (Alt+C, Cmd/Ctrl+W)
- * Dock -> page:  hello, set-mode, pins, show-pin, reload, navigate, history
+ * Page -> dock:  ready, location, select, console, mode, shortcut (Alt+C, Cmd/Ctrl+W), scroll, end
+ * Dock -> page:  hello, set-mode, pins, show-pin, reload, scroll, navigate, history
  *
  * Every message carries { ns: 'openagentd-preview', v: 1 }. Messages are
  * accepted only from window.parent, and only when the parent is the top
@@ -693,21 +693,44 @@
     return tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || !!el.isContentEditable;
   }
 
+  var SPACE_ACTIVATED = 'button,summary,a[href],[role="button"],[role="switch"],[role="tab"],[role="menuitem"],[role="menuitemcheckbox"],[role="menuitemradio"],[role="checkbox"],[role="radio"],[role="option"],[role="link"]';
+
+  function spaceActivates(el) {
+    return !!el && el.nodeType === 1 && typeof el.closest === 'function' && !!el.closest(SPACE_ACTIVATED);
+  }
+
+  // The real key target: the window listener sees an element inside a shadow
+  // root retargeted to its host, so read the event's composed path instead.
+  function keyTarget(event) {
+    var path = typeof event.composedPath === 'function' ? event.composedPath() : null;
+    return path && path.length ? path[0] : event.target;
+  }
+
   var isMac = /Mac|iPhone|iPad|iPod/.test(navigator.platform || navigator.userAgent || '');
 
   // Key presses in the page never reach the dock. Once the dock sends its
   // keymap (the app's shortcuts), chords the page left alone are forwarded
   // after the page's own handlers, plus unhandled Escape; the dock replays
-  // them as if pressed in the app. Before that (an older dock), only the
-  // fixed Cmd/Ctrl+W and Alt+C below are forwarded.
+  // them as if pressed in the app. While Vim mode is on, the keymap's `bare`
+  // flag also forwards any bare printable key the page left unhandled, never
+  // from a field or a control that Space activates, and a keymap marked `vim`
+  // reports `end` when a key was not forwarded, so the dock ends its pending
+  // prefix wait. Before a keymap arrives (an older dock), only the fixed
+  // Cmd/Ctrl+W and Alt+C below are forwarded.
   var KEYS_NS = 'openagentd-keys';
   var keymap = null;
+
+  function isModifierKey(key) {
+    return key === 'Shift' || key === 'Control' || key === 'Alt' || key === 'Meta' || key === 'AltGraph';
+  }
 
   function setKeymap(value) {
     if (!value || typeof value !== 'object' || !Array.isArray(value.chords)) return;
     keymap = {
       mac: value.mac === true,
       escape: value.escape === true,
+      vim: value.vim === true,
+      bare: value.bare === true,
       chords: value.chords.filter(function (c) { return c && typeof c.key === 'string'; }).slice(0, 64),
     };
   }
@@ -716,6 +739,7 @@
     var primary = keymap.mac ? event.metaKey : event.ctrlKey;
     var other = keymap.mac ? event.ctrlKey : event.metaKey;
     var key = event.key.length === 1 ? event.key.toLowerCase() : event.key;
+    var origin = keyTarget(event);
     for (var i = 0; i < keymap.chords.length; i++) {
       var c = keymap.chords[i];
       // A `ctrl` chord is the Control key on every OS (⌃`, ⌃⌥←), with Cmd up.
@@ -723,23 +747,51 @@
         if (!event.ctrlKey || event.metaKey) continue;
       } else if (other || primary !== !!c.mod) continue;
       if (event.altKey !== !!c.alt || event.shiftKey !== !!c.shift) continue;
-      // Like the dock: chords without Cmd/Ctrl are typing inside a field.
-      if (!c.mod && !c.ctrl && isEditable(event.target)) continue;
-      if (c.code ? event.code === c.code : key === c.key) return true;
+      // Like the dock: chords without Cmd/Ctrl are typing inside a field,
+      // and bare Space on a focused control belongs to that control.
+      if (!c.mod && !c.ctrl) {
+        if (isEditable(origin)) continue;
+        if (!c.alt && !c.shift && key === ' ' && spaceActivates(origin)) continue;
+      }
+      if (c.outsideFields && isEditable(origin)) continue;
+      // A window move is found by letter on a layout without Latin letters,
+      // as the dock finds it.
+      var typed = c.outsideFields && !/^[a-z]$/i.test(event.key) && /^Key[A-Z]$/.test(event.code) ? event.code.slice(3).toLowerCase() : key;
+      if (c.code ? event.code === c.code : typed === c.key) return true;
     }
     return false;
   }
 
+  // A bare printable key the Vim key gate owns: one character, or a glyph
+  // that is not an ASCII key name (Enter, ArrowDown, F5, Dead). Fields and
+  // controls that Space activates keep their keys.
+  function bareKeyHit(event) {
+    if (!keymap.bare) return false;
+    if (event.metaKey || event.ctrlKey || event.altKey) return false;
+    var key = event.key;
+    if (!key) return false;
+    if (key.length > 1 && /^[A-Za-z][A-Za-z0-9_]*$/.test(key)) return false;
+    var origin = keyTarget(event);
+    if (isEditable(origin)) return false;
+    if (key === ' ' && spaceActivates(origin)) return false;
+    return true;
+  }
+
   function onKeyForward(event) {
-    if (!keymap || event.defaultPrevented || event.isComposing) return;
-    var escape = keymap.escape && event.key === 'Escape' && !event.metaKey && !event.ctrlKey && !event.altKey && !event.shiftKey;
-    if (!escape && !keymapHit(event)) return;
-    event.preventDefault();
-    try {
-      w.parent.postMessage({ ns: KEYS_NS, v: 1, type: 'key', key: event.key, code: event.code, metaKey: event.metaKey, ctrlKey: event.ctrlKey, shiftKey: event.shiftKey, altKey: event.altKey }, '*');
-    } catch (_) {
-      /* the dock went away */
+    if (!keymap || event.isComposing) return;
+    if (!event.defaultPrevented) {
+      var escape = keymap.escape && event.key === 'Escape' && !event.metaKey && !event.ctrlKey && !event.altKey && !event.shiftKey;
+      if (escape || keymapHit(event) || bareKeyHit(event)) {
+        event.preventDefault();
+        try {
+          w.parent.postMessage({ ns: KEYS_NS, v: 1, type: 'key', key: event.key, code: event.code, metaKey: event.metaKey, ctrlKey: event.ctrlKey, shiftKey: event.shiftKey, altKey: event.altKey, field: isEditable(keyTarget(event)) }, '*');
+        } catch (_) {
+          /* the dock went away */
+        }
+        return;
+      }
     }
+    if (keymap.vim && !isModifierKey(event.key)) post({ type: 'end' });
   }
 
   // Cmd+W (macOS) / Ctrl+W: without forwarding, the desktop app's
@@ -764,7 +816,7 @@
       return;
     }
     // Alt+C (⌥C) toggles Design picking in the dock, even while focus is in the page.
-    if (event.altKey && !event.metaKey && !event.ctrlKey && event.code === 'KeyC' && !isEditable(event.target)) {
+    if (event.altKey && !event.metaKey && !event.ctrlKey && event.code === 'KeyC' && !isEditable(keyTarget(event))) {
       event.preventDefault();
       event.stopPropagation();
       post({ type: 'shortcut', name: 'toggle-design' });
@@ -851,6 +903,28 @@
 
   w.addEventListener('scroll', renderPins, { capture: true, passive: true });
   w.addEventListener('resize', renderPins);
+
+  // ── Reading direction ─────────────────────────────────────────────────
+  // A phone's toolbar shrinks while the page is read downward and comes
+  // back on the way up, as Safari's does. Only a change of direction is
+  // sent, after a deliberate move (SCROLL_STEP_PX); near the top counts as up.
+  var SCROLL_STEP_PX = 24;
+  var scrollMarks = new WeakMap();
+  var scrollDir = 'up';
+  w.addEventListener('scroll', function (event) {
+    var box = event.target === doc ? doc.scrollingElement || doc.documentElement : event.target;
+    if (!box || typeof box.scrollTop !== 'number') return;
+    var top = box.scrollTop;
+    var mark = scrollMarks.get(box);
+    if (mark === undefined) mark = 0;
+    var dir = top <= SCROLL_STEP_PX ? 'up' : null;
+    if (!dir && Math.abs(top - mark) < SCROLL_STEP_PX) return;
+    if (!dir) dir = top > mark ? 'down' : 'up';
+    scrollMarks.set(box, top);
+    if (dir === scrollDir) return;
+    scrollDir = dir;
+    post({ type: 'scroll', dir: dir });
+  }, { capture: true, passive: true });
 
   // ── Navigation ────────────────────────────────────────────────────────
 
@@ -1248,6 +1322,21 @@
     return 'Scrolled to ' + Math.round(w.scrollY || 0) + 'px.';
   }
 
+  // Vim mode's j/k: the dock asks for a few text lines, the page knows its
+  // own line height. The browser clamps at both ends.
+  function dockScroll(lines) {
+    var count = typeof lines === 'number' && isFinite(lines) ? lines : 0;
+    if (!count) return;
+    var root = doc.body || doc.documentElement;
+    var style = root && w.getComputedStyle ? w.getComputedStyle(root) : null;
+    var line = style ? parseFloat(style.lineHeight) : NaN;
+    if (!isFinite(line) || line <= 0) {
+      var size = style ? parseFloat(style.fontSize) : NaN;
+      line = isFinite(size) && size > 0 ? size * 1.5 : 16;
+    }
+    w.scrollBy(0, line * count);
+  }
+
   function actNavigate(to) {
     if (to === 'back' || to === 'forward' || to === 'reload') {
       setTimeout(function () {
@@ -1481,6 +1570,11 @@
         break;
       case 'reload':
         w.location.reload();
+        break;
+      case 'scroll':
+        if (data.to === 'top') w.scrollTo(0, 0);
+        else if (data.to === 'bottom') w.scrollTo(0, doc.documentElement ? doc.documentElement.scrollHeight : 0);
+        else dockScroll(data.lines);
         break;
       case 'navigate':
         if (typeof data.path === 'string' && data.path.charAt(0) === '/' && data.path.charAt(1) !== '/') w.location.assign(data.path);

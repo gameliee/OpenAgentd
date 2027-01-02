@@ -1,9 +1,9 @@
 /**
  * TaskDetailView — the task's own pane: header actions (Run now and Edit task
  * in words, the rest in a ⋯ menu with Delete last), state tiles, and the
- * Runs in / Schedule / Dates sections.
+ * status strip, Recent runs, Does, and Where and when, then the dates line.
  */
-import { afterEach, beforeEach, describe, expect, it, mock } from 'bun:test'
+import { afterEach, beforeEach, describe, expect, it, mock, spyOn } from 'bun:test'
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import type { ScheduledTaskResponse } from '@/api/types'
@@ -168,8 +168,9 @@ describe('TaskDetailView header', () => {
 describe('TaskDetailView tiles', () => {
   it('shows Status as a chip, Last run, Next run and Runs, with no Enabled tile', () => {
     renderDetail()
-    const labels = Array.from(screen.getByRole('region', { name: 'Runs' }).querySelectorAll('dt')).map((dt) => dt.textContent)
-    expect(labels).toEqual(['Status', 'Last run', 'Next run', 'Runs'])
+    // First in the detail, what is checked most: the status and the next run.
+    const labels = Array.from(screen.getByRole('region', { name: 'Status' }).querySelectorAll('dt')).map((dt) => dt.textContent)
+    expect(labels).toEqual(['Status', 'Next run', 'Last run', 'Runs'])
     expect(screen.queryByText('Enabled')).toBeNull()
 
     const chip = within(tile('Status')).getByText('Scheduled').closest('[data-slot="chip"]')
@@ -241,15 +242,20 @@ describe('TaskDetailView schedule', () => {
   })
 
   it('says a one-off task as "Once at" its date', () => {
-    renderDetail({ schedule_type: 'at', every_seconds: null, at_datetime: '2024-10-24T09:00:00Z' })
-    expect(row('When').textContent).toBe('WhenOnce at Oct 24, 2024, 09:00')
+    const now = spyOn(Date, 'now').mockReturnValue(Date.parse('2026-10-24T12:00:00Z'))
+    try {
+      renderDetail({ schedule_type: 'at', every_seconds: null, at_datetime: '2024-10-24T09:00:00Z' })
+      expect(row('When').textContent).toBe('WhenOnce at Oct 24, 2024, 09:00')
+    } finally {
+      now.mockRestore()
+    }
   })
 })
 
-describe('TaskDetailView "Runs in"', () => {
+describe('TaskDetailView "Where and when"', () => {
   it('names the workspace by its folder and says where replies go', () => {
     renderDetail({ workspace: '/Users/me/code/linkly', session_id: 'auto' })
-    expect(screen.getByText('Runs in')).toBeInTheDocument()
+    expect(screen.getByText('Where and when')).toBeInTheDocument()
     expect(screen.queryByText('Delivery')).toBeNull()
     expect(screen.queryByText('Coding agent')).toBeNull()
     expect(row('Workspace').textContent).toContain('linkly')
@@ -267,11 +273,12 @@ describe('TaskDetailView "Runs in"', () => {
 })
 
 describe('TaskDetailView dates', () => {
-  it('calls the dates section "Dates", with only Created and Updated', () => {
+  it('says when it was made in one line at the end, and when it was edited only if it was', () => {
     renderDetail()
-    expect(screen.getByText('Dates')).toBeInTheDocument()
-    expect(screen.queryByText('History')).toBeNull()
-    expect(screen.getByText('Created', { selector: 'span' })).toBeInTheDocument()
-    expect(screen.getByText('Updated', { selector: 'span' })).toBeInTheDocument()
+    expect(screen.queryByText('Dates')).toBeNull()
+    expect(screen.getByText(/^Created /).textContent).not.toContain('edited')
+    cleanup()
+    renderDetail({ updated_at: '2026-07-14T00:00:00Z' })
+    expect(screen.getByText(/^Created /).textContent).toContain(' · edited ')
   })
 })
